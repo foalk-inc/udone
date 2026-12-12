@@ -393,13 +393,27 @@ func writeFile(outDir, rel, code string) error {
 
 // cachedCompiler compiles each file once, though the build reads the app's
 // modules twice: to check the import map, then to bundle them.
+//
+// If c says what its output depends on besides the file, by a CacheKey
+// method, and dir and esbuild are not empty, it also keeps what c compiles in
+// dir, by a hash of esbuild's version, that key, the file's name and its
+// source, so that the next build reads a file it has not changed instead of
+// compiling it again.
 type cachedCompiler struct {
-	c    compiler
-	mu   sync.Mutex
-	done map[string]string
+	c       compiler
+	dir     string
+	esbuild string // the version of esbuild, as esbuildVersion gives it
+	mu      sync.Mutex
+	done    map[string]string
 }
 
 var _ compiler = (*cachedCompiler)(nil)
+
+// keyed is a compiler whose output depends only on the file and on what
+// CacheKey returns, given the same esbuild; an empty key keeps nothing.
+type keyed interface {
+	CacheKey() string
+}
 
 func (cc *cachedCompiler) Compile(ctx context.Context, name string, source []byte) (string, error) {
 	key := name + "\x00" + string(source)
@@ -409,9 +423,21 @@ func (cc *cachedCompiler) Compile(ctx context.Context, name string, source []byt
 	if ok {
 		return code, nil
 	}
-	code, err := cc.c.Compile(ctx, name, source)
-	if err != nil {
-		return "", err // not kept: it may be the context's
+	kept := cc.path(name, source)
+	if kept != "" {
+		if b, err := os.ReadFile(kept); err == nil {
+			code = string(b)
+			ok = true
+		}
+	}
+	if !ok {
+		var err error
+		if code, err = cc.c.Compile(ctx, name, source); err != nil {
+			return "", err // not kept: it may be the context's
+		}
+		if kept != "" {
+			keep(kept, []byte(code))
+		}
 	}
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
@@ -420,4 +446,17 @@ func (cc *cachedCompiler) Compile(ctx context.Context, name string, source []byt
 	}
 	cc.done[key] = code
 	return code, nil
+}
+
+// path is where cc keeps what compiling source as name gives, or "" if it
+// keeps nothing.
+func (cc *cachedCompiler) path(name string, source []byte) string {
+	k, ok := cc.c.(keyed)
+	if !ok || cc.dir == "" || cc.esbuild == "" || k.CacheKey() == "" {
+		return ""
+	}
+	key := sha256.New()
+	key.Write([]byte(cc.esbuild + "\x00" + k.CacheKey() + "\x00" + name + "\x00"))
+	key.Write(source)
+	return filepath.Join(cc.dir, hex.EncodeToString(key.Sum(nil))+".js")
 }

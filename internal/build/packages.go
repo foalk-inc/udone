@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
+	"github.com/foalk-inc/udone/internal/files"
 	"github.com/foalk-inc/udone/internal/importmap"
 )
 
@@ -287,26 +288,11 @@ func esbuildVersion() string {
 	return ""
 }
 
-// keep writes code to name, for a later build, by a rename so that no build
-// reads it half written. Failing only makes that build slower, so it is not
-// reported.
+// keep writes code to name, for a later build. Failing only makes that build
+// slower, so it is not reported.
 func keep(name string, code []byte) {
-	if os.MkdirAll(filepath.Dir(name), 0o755) != nil {
-		return
-	}
-	f, err := os.CreateTemp(filepath.Dir(name), "*.tmp")
-	if err != nil {
-		return
-	}
-	_, err = f.Write(code)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), name)
-	}
-	if err != nil {
-		_ = os.Remove(f.Name()) // not actionable: a leftover only takes space
+	if os.MkdirAll(filepath.Dir(name), 0o755) == nil {
+		_, _ = files.Replace(name, code) // not actionable: see above
 	}
 }
 
