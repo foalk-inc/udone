@@ -40,6 +40,10 @@ const assetNamespace = "udone-asset"
 // styleNamespace holds empty modules for imported style sheets.
 const styleNamespace = "udone-style"
 
+// packageSheet starts, in styles, a style sheet of a package, by the specifier
+// the app imports it by.
+const packageSheet = "npm:"
+
 // styleMark starts the external path for dynamic CSS imports, which bundle
 // replaces with Promise.resolve({}).
 const styleMark = "udone-style:"
@@ -59,7 +63,8 @@ type bundled struct {
 	// it, relative to the output: script, or a file that imports it.
 	entries map[string]string
 	// styles are the style sheets the app's modules import, relative to the
-	// app, in the order they apply.
+	// app or, after packageSheet, by the specifier of a package's, in the
+	// order they apply.
 	styles []string
 	// files are what write writes: code by its name relative to the output.
 	files map[string]string
@@ -221,6 +226,12 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			switch {
 			case !ok && (args.Path == "." || args.Path == ".." || strings.HasPrefix(args.Path, "./") || strings.HasPrefix(args.Path, "../")):
 				return api.OnResolveResult{}, fmt.Errorf("%s imports %q, which is not a file of the app", importer, args.Path)
+			case !ok && path.Ext(args.Path) == ".css" && len(args.With) == 0 && !strings.HasPrefix(args.Path, "/") && !strings.Contains(args.Path, ":"):
+				// A style sheet of a package, linked from index.html too.
+				if args.Kind == api.ResolveJSDynamicImport {
+					return api.OnResolveResult{Path: styleMark + packageSheet + args.Path, External: true}, nil
+				}
+				return api.OnResolveResult{Path: packageSheet + args.Path, Namespace: styleNamespace, SideEffects: api.SideEffectsFalse}, nil
 			case !ok:
 				// Packages, for the import map, and URLs.
 				if !strings.HasPrefix(args.Path, ".") && !strings.HasPrefix(args.Path, "/") && !strings.Contains(args.Path, "://") {

@@ -69,17 +69,73 @@ func TestMake_UnknownPlugin(t *testing.T) {
 	assert.ErrorContains(t, err, "\n  tailwind       compile Tailwind CSS 4")
 }
 
-// A package's style sheet is not a module, with the plugins or without.
+// The app imports a package's style sheet as bundlers let it: the import map
+// sends it to a module that adds it to the page, and the record holds the
+// files the sheet pulls in too, which build hosts beside it.
 func TestMake_PackageStyleSheet(t *testing.T) {
 	app, pkgDir := bundlerApp(t)
-	require.NoError(t, os.WriteFile(filepath.Join(pkgDir, "greet", "style.css"), []byte(`p {}`), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(pkgDir, "greet", "package.json"), []byte(`{"name": "greet", "version": "1.0.0"}`), 0o644))
+	write := func(name, content string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(pkgDir, "greet", name), []byte(content), 0o644))
+	}
+	write("package.json", `{"name": "greet", "version": "1.0.0"}`)
+	write("style.css", `@import "./base.css"; p { background: url(./bg.png) } @font-face { src: url("font.woff2?#iefix") } a { background: url(data:image/png;base64,AA) }`)
+	write("base.css", `body { background: url(./missing.png) }`)
+	write("bg.png", "png")
+	write("font.woff2", "font")
 	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "main.ts"), []byte(`import "greet/style.css";`), 0o644))
 	c := jsx.Compiler{ImportSource: "react"}
 
-	_, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
+	made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
 
-	assert.ErrorContains(t, err, "a .css file of a package")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"greet/style.css"}, made.Styles)
+	assert.Equal(t, "greet@1.0.0/style.css", made.Imports["greet/style.css"])
+	for _, file := range []string{"style.css", "base.css", "bg.png", "font.woff2"} {
+		assert.Contains(t, made.Production.Integrity, "greet@1.0.0/"+file)
+	}
+	assert.NotContains(t, made.Integrity, "greet@1.0.0/missing.png", "the browser does not find it either")
+	assert.NotContains(t, made.Production.Preload, "greet@1.0.0/style.css", "a style sheet is not a module")
+	head, err := made.Head("/npm/", func(path string) string { return "/@udone/" + path }, "development")
+	require.NoError(t, err)
+	assert.Contains(t, head, `"greet/style.css":"/@udone/css/greet/style.css.js"`)
+	file, integrity, ok := made.Style("greet/style.css")
+	assert.True(t, ok)
+	assert.Equal(t, "greet@1.0.0/style.css", file)
+	assert.Equal(t, made.Integrity[file], integrity)
+}
+
+// What only bundlers make of a package's style sheet is an error.
+func TestMake_PackageStyleSheet_Unsupported(t *testing.T) {
+	tests := map[string]struct {
+		main, index, want string
+	}{
+		"imported by the package": {
+			main: `import { greet } from "greet"; console.log(greet);`, index: `import "./style.css"; export const greet = 1;`,
+			want: `greet/index.js imports "./style.css", a .css file of a package, which a browser cannot load as a module`,
+		},
+		"a CSS module": {
+			main: `import "greet/style.module.css";`, index: `export const greet = 1;`,
+			want: `src/main.ts imports "greet/style.module.css": CSS modules are not supported`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app, pkgDir := bundlerApp(t)
+			for file, content := range map[string]string{
+				"package.json": `{"name": "greet", "version": "1.0.0"}`, "index.js": tt.index,
+				"style.css": `p {}`, "style.module.css": `.a {}`,
+			} {
+				require.NoError(t, os.WriteFile(filepath.Join(pkgDir, "greet", file), []byte(content), 0o644))
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(app, "src", "main.ts"), []byte(tt.main), 0o644))
+			c := jsx.Compiler{ImportSource: "react"}
+
+			_, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
+
+			assert.ErrorContains(t, err, tt.want)
+		})
+	}
 }
 
 // A style sheet the page links is not among what the modules import, and
