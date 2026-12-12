@@ -75,6 +75,11 @@ type Map struct {
 	// Exports names what the CommonJS file of each specifier in CommonJS
 	// exports, found statically, so that ES modules can import them by name.
 	Exports map[string][]string `json:"exports,omitempty"`
+	// Relative lists, sorted, the CommonJS files that an ES module of a
+	// package imports by a relative path, as eventemitter3's index.mjs
+	// imports "./index.js". The import map sends the URL of each to a
+	// wrapper of its own, as for a CommonJS specifier, keyed by the file.
+	Relative []string `json:"relative,omitempty"`
 	// Preload, in the production map only, lists, sorted, the ES module files
 	// its entries reach through static imports. A page can declare them up
 	// front, so the browser need not find them one import at a time. A file
@@ -156,6 +161,16 @@ func (r *Map) Head(prefix string, udone func(path string) string, nodeEnv string
 	}
 	for written, file := range r.Redirects {
 		imports[prefix+written] = prefix + file
+	}
+	// After the redirects: an import map does not map the URL it maps to
+	// again, so one that names a relative CommonJS file goes to its wrapper.
+	for _, file := range r.Relative {
+		for written, to := range r.Redirects {
+			if to == file {
+				imports[prefix+written] = udone(WrapperPath(file))
+			}
+		}
+		imports[prefix+file] = udone(WrapperPath(file))
 	}
 	for file, hash := range r.Integrity {
 		integrity[prefix+file] = hash
@@ -523,7 +538,18 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 					made.Redirects[from] = to
 				}
 				if isCommonJS(imp.Path) {
-					return nil, fmt.Errorf("%s imports %q, which is CommonJS: only a bare import can load it, through the %s plugin", file, imp.Original, CommonJSPlugin)
+					if !commonJS {
+						need(CommonJSPlugin, fmt.Sprintf("%s imports %q", file, imp.Original))
+						continue
+					}
+					target, err := versioned(imp.Path)
+					if err != nil {
+						return nil, err
+					}
+					if !slices.Contains(made.Relative, target) {
+						made.Relative = append(made.Relative, target)
+					}
+					entries[target] = true
 				}
 				continue
 			}
@@ -564,6 +590,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		return nil, needPlugins(plugins, needed)
 	}
 	slices.Sort(made.CommonJS)
+	slices.Sort(made.Relative)
 	if made.Slow, err = slow(pkgDir, app, fromPackages, slices.Collect(maps.Keys(meta.Inputs)), conditions, define); err != nil {
 		return nil, err
 	}

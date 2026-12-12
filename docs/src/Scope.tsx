@@ -52,6 +52,11 @@ const handled: readonly Handled[] = [
     body: "A loader in the page runs them as published.",
   },
   {
+    name: "An ES module of a package that imports a CommonJS file by a relative path (commonjs plugin)",
+    body: "As eventemitter3, and so recharts, does: the import map sends the file to a wrapper, as for a CommonJS package.",
+    since: "0.5.0",
+  },
+  {
     name: "Packages in a build",
     body:
       "Written into the output, minified with their license comments kept, so the page loads them from its own host, still one file per package file. Each CommonJS file becomes an ES module that runs its code when it is first required, so the page needs no loader, and a file that only passes on another file's exports is left out.",
@@ -130,11 +135,6 @@ const notHandled: readonly NotHandled[] = [
     name: "Two versions of one package",
     body: "An error for now.",
     link: { href: `${repo}/issues/23`, label: "Issue" },
-  },
-  {
-    name: "An ES module that imports a CommonJS file by a relative path",
-    body: "An error for now. It stops recharts, among others.",
-    link: { href: `${repo}/issues/62`, label: "Issue" },
   },
 ];
 

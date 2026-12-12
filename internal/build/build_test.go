@@ -417,6 +417,55 @@ exports.hello = helper.greeting;`,
 	assert.NotContains(t, string(page), "old@1.0.0/index.js")
 }
 
+// The CommonJS file that an ES module of a package imports by a relative
+// path exports what its wrapper would, so the import needs no import map.
+func TestBuild_CommonJSRelative(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	made := &importmap.Record{
+		Lock:    importmap.LockID([]byte(testLock)),
+		Plugins: []string{importmap.CommonJSPlugin},
+		Production: importmap.Map{
+			Imports:   map[string]string{"ee": "ee@1.0.0/index.mjs"},
+			Integrity: map[string]string{"ee@1.0.0/index.mjs": "", "ee@1.0.0/index.js": "", "ee@1.0.0/impl.js": ""},
+			Requires: map[string]map[string]string{
+				"ee@1.0.0/index.js": {"./impl.js": "ee@1.0.0/impl.js"},
+				"ee@1.0.0/impl.js":  {},
+			},
+			Exports:  map[string][]string{"ee@1.0.0/index.js": {"EventEmitter"}},
+			Relative: []string{"ee@1.0.0/index.js"},
+			Fetch:    []string{"ee@1.0.0/impl.js", "ee@1.0.0/index.js"},
+		},
+	}
+	app := apptest.App(t, map[string]string{
+		"index.html":   testPage,
+		"src/main.tsx": `import EventEmitter from "ee"; console.log(new EventEmitter());`,
+	})
+	_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
+	require.NoError(t, err)
+	tree := packageTree(t, app, map[string]string{
+		"ee@1.0.0/index.mjs": `import EventEmitter from "./index.js"; export { EventEmitter }; export default EventEmitter;`,
+		// It only forwards, but the ES module imports the file itself.
+		"ee@1.0.0/index.js": `module.exports = require("./impl.js");`,
+		"ee@1.0.0/impl.js":  `function EventEmitter() {} module.exports = EventEmitter; module.exports.EventEmitter = EventEmitter;`,
+	})
+	out := filepath.Join(app, "dist")
+
+	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
+
+	require.NoError(t, err)
+	dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
+	require.NoError(t, err)
+	require.Len(t, dirs, 1)
+	file, err := os.ReadFile(filepath.Join(dirs[0], "ee@1.0.0", "index.js"))
+	require.NoError(t, err, "a file an ES module imports is kept, though it forwards")
+	assert.Regexp(t, `export\{[^}]*\bas default\b`, string(file))
+	assert.Regexp(t, `export\{[^}]*\bas EventEmitter\b`, string(file))
+	page, err := os.ReadFile(filepath.Join(out, "index.html"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(page), "cjs/ee", "the import needs no wrapper")
+}
+
 func TestBuild_Packages(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()

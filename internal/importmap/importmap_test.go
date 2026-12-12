@@ -266,6 +266,50 @@ func TestMake_CommonJS(t *testing.T) {
 	})
 }
 
+// An ES module of a package may import a CommonJS file of its own by a
+// relative path, as eventemitter3's index.mjs imports "./index.js".
+func TestMake_CommonJSRelative(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	ee, _ := npmtest.Package(t, "ee", "1.0.0", map[string]string{
+		"package.json": `{"name":"ee","version":"1.0.0","main":"index.js","exports":{".":{"import":"./index.mjs","require":"./index.js"}}}`,
+		"index.js":     `function EventEmitter() {} EventEmitter.prototype.on = function () {}; module.exports = EventEmitter; module.exports.EventEmitter = EventEmitter;`,
+		"index.mjs":    `import EventEmitter from "./index.js"; export { EventEmitter }; export default EventEmitter;`,
+	})
+	packages := []npm.Package{ee}
+	cache := t.TempDir()
+	tree := filepath.Join(cache, "tree")
+	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, packages))
+	app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": `import EventEmitter from "ee"; console.log(new EventEmitter());`})
+
+	t.Run("without the plugin", func(t *testing.T) {
+		_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil)
+
+		assert.ErrorContains(t, err, `commonjs       ee/index.mjs imports "./index.js", to run CommonJS packages`)
+	})
+
+	t.Run("with the plugin", func(t *testing.T) {
+		made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, []string{importmap.CommonJSPlugin})
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ee@1.0.0/index.js"}, made.Relative)
+		assert.Empty(t, made.CommonJS, "the app imports an ES module")
+		assert.Equal(t, []string{"EventEmitter"}, made.Exports["ee@1.0.0/index.js"])
+		assert.Equal(t, []string{"ee@1.0.0/index.js"}, made.Production.Relative)
+		assert.Contains(t, made.Production.Fetch, "ee@1.0.0/index.js", "the page needs it from the start")
+
+		head, err := made.Head("/npm/", func(path string) string { return "/@udone/" + path }, "development")
+		require.NoError(t, err)
+		assert.Contains(t, head, `"/npm/ee@1.0.0/index.js":"/@udone/cjs/ee@1.0.0/index.js.js"`, "the file's URL goes to its wrapper")
+
+		wrapper, ok := made.Wrapper("ee@1.0.0/index.js")
+		require.True(t, ok)
+		assert.Contains(t, wrapper, `import { load } from "../../cjs.js";`)
+		assert.Contains(t, wrapper, `const m = await load("ee@1.0.0/index.js");`)
+		assert.Contains(t, wrapper, `export { _0 as EventEmitter };`)
+	})
+}
+
 func TestMake_PreactCompat(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()

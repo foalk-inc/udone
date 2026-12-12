@@ -485,6 +485,11 @@ func buildExecutableImportMap(m *importmap.Map, nodeEnv string, compiled, files 
 			wrapperCode = wrapperCJSPath.ReplaceAllString(wrapperCode, `from "@udone/cjs.js"`)
 			imports[spec] = dataURL(wrapperCode)
 		}
+		for _, file := range m.Relative {
+			wrapperCode, _ := m.Wrapper(file) // a file of Relative has one
+			wrapperCode = wrapperCJSPath.ReplaceAllString(wrapperCode, `from "@udone/cjs.js"`)
+			imports[defaultCDN+file] = dataURL(wrapperCode)
+		}
 	}
 
 	for spec, barrel := range m.Barrels {

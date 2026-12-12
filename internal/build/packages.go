@@ -80,6 +80,9 @@ func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map) (dir s
 	hosted.CommonJS = slices.DeleteFunc(slices.Clone(hosted.CommonJS), func(specifier string) bool {
 		return direct[hosted.Imports[specifier]]
 	})
+	// Each file of Relative now exports what its wrapper would, so the ES
+	// module that imports it needs no entry in the import map.
+	hosted.Relative = nil
 	whole := sha256.New()
 	for _, file := range slices.Sorted(maps.Keys(codes)) {
 		whole.Write(fmt.Appendf(nil, "%s\x00%d\x00", file, len(codes[file])))
@@ -116,6 +119,9 @@ func withoutForwarders(made *importmap.Map, bodies map[string][]byte) *importmap
 		var specifier string
 		if json.Unmarshal(m[1], &specifier) != nil {
 			continue
+		}
+		if slices.Contains(made.Relative, file) {
+			continue // an ES module imports it by its URL
 		}
 		if target, ok := made.Requires[file][specifier]; ok && target != file {
 			if _, isCJS := made.Requires[target]; isCJS {
@@ -172,6 +178,9 @@ func withoutForwarders(made *importmap.Map, bodies map[string][]byte) *importmap
 		names := append(slices.Clone(hosted.Exports[file]), made.Exports[made.Imports[specifier]]...)
 		slices.Sort(names)
 		hosted.Exports[file] = slices.Compact(names)
+	}
+	for _, file := range made.Relative {
+		hosted.Exports[file] = made.Exports[file]
 	}
 	for _, file := range made.Fetch {
 		if _, ok := to[file]; !ok {
@@ -316,7 +325,8 @@ func keep(name string, code []byte) {
 // module.exports, as the loader's require does. It imports the r of each
 // CommonJS file the code can require, and the namespace of each ES module,
 // and its require returns those, so the code runs when it is first required,
-// as in Node.
+// as in Node. A file of made.Relative also exports what its wrapper would,
+// for the ES module that imports it.
 //
 // The code runs in a function with module, exports, require and process, as
 // the loader runs it. A file that starts with "use strict" is that function's
@@ -373,6 +383,12 @@ return __udone_module.exports;
 		made.ReExport(&b, file)
 	} else {
 		b.WriteString("export { __udone_run as r };\n")
+		if slices.Contains(made.Relative, file) {
+			// An ES module of the package imports the file by its URL, and
+			// so runs it then, as a bundler does.
+			b.WriteString("const m = __udone_run();\n")
+			made.ReExport(&b, file)
+		}
 	}
 	head := b.String()
 	if strict(body) {
