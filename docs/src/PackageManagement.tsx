@@ -58,14 +58,14 @@ export default function PackageManagement() {
         </For>
       </dl>
       <CodeBlock code={record} label="Part of js.importmap.json" />
-      <p data-since="0.2.0">
+      <p>
         Packages written for bundlers sometimes import <code>./util</code> where the file is{" "}
         <code>./util.js</code>, or a folder for its <code>index.js</code>. A browser loads such a
         URL as written, so the record lists these under <code>redirects</code>, and the import map
         sends each to the real file. The packages stay as published, and the hash is the real
         file's.
       </p>
-      <p data-since="0.2.0">
+      <p>
         Some packages, such as icon libraries, have an entry that only re-exports thousands of
         files. A browser would load every one before the page could run. When such a package is
         marked <code>"sideEffects": false</code>, the import map points its name at a small module
@@ -127,7 +127,7 @@ export default function PackageManagement() {
         The per-file sha384 hashes come from those verified packages, and the browser checks each
         file against them when it loads it, from the cache or from the CDN.
       </p>
-      <p data-since="0.4.0">
+      <p>
         <code>build</code>{" "}
         checks each package file against its hash before it minifies it, and gives the file it writes
         a hash of its own, which the browser checks.

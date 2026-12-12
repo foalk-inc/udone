@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { createSignal, onCleanup } from "solid-js";
 
 // The icons are Lucide's (ISC license): copy, check and x.
 const states = {
@@ -14,6 +14,8 @@ const states = {
 // went. It sits on an ink surface.
 export default function CopyButton(props: { text: string }) {
   const [state, setState] = createSignal<keyof typeof states>("idle");
+  let timer: number | undefined;
+  onCleanup(() => clearTimeout(timer));
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(props.text);
@@ -21,7 +23,8 @@ export default function CopyButton(props: { text: string }) {
     } catch {
       setState("failed");
     }
-    setTimeout(() => setState("idle"), 2000);
+    clearTimeout(timer);
+    timer = window.setTimeout(() => setState("idle"), 2000);
   };
   return (
     <button

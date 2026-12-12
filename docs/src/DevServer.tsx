@@ -44,7 +44,7 @@ export default function DevServer() {
         initial values. Preact has no refresh transform yet, so an edit to its components reloads
         the page, as it does for React by default.
       </p>
-      <p data-since="0.4.0">
+      <p>
         With the <a href="/plugins">react-refresh plugin</a>, an edit to a React component keeps
         the state of the components on the page, as React Fast Refresh does with Vite.
       </p>

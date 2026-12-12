@@ -26,7 +26,7 @@ export default function Plugins() {
         is an error.
       </p>
       <CodeBlock code={config} label="package.json" />
-      <p data-since="0.4.0">
+      <p>
         <code>tidy</code>{" "}
         names every plugin your app needs and does not have, with the import or file that needs it,
         and prints the <code>"udone"</code> field that turns them all on.
@@ -82,7 +82,7 @@ export default function Plugins() {
         {" "}
         for now.
       </p>
-      <p data-since="0.4.0">
+      <p>
         <code>build</code>{" "}
         needs no loader: it writes each CommonJS file as an ES module that runs the file's code, with
         the same <code>module</code>, <code>exports</code>, <code>require</code> and{" "}
@@ -115,8 +115,8 @@ export default function Plugins() {
         <code>commonjs</code> beside it.
       </p>
 
-      <h2 data-since="0.4.0">react-refresh</h2>
-      <p data-since="0.4.0">
+      <h2>react-refresh</h2>
+      <p>
         Keeps React state across edits in <code>dev</code>, as React Fast Refresh does. The
         development build of each module registers its components with the runtime of the{" "}
         <code>react-refresh</code> package, which <code>tidy</code> adds to{" "}
@@ -128,7 +128,7 @@ export default function Plugins() {
           It works on the <code>react</code> runtime, which must be on too.
         </span>
       </p>
-      <p data-since="0.4.0">
+      <p>
         udone finds components without Babel, so it knows less than Babel would. A component is a
         top-level function, or a <code>const</code> set to a function, <code>memo</code> or{" "}
         <code>forwardRef</code>, whose name starts with a capital letter. A module is updated in
@@ -138,24 +138,24 @@ export default function Plugins() {
         added to one component resets the others of that module too.
       </p>
 
-      <h2 data-since="0.4.0">tailwind</h2>
-      <p data-since="0.4.0">
+      <h2>tailwind</h2>
+      <p>
         Compiles the style sheets under <code>src</code> that import Tailwind CSS, in{" "}
         <code>dev</code> and in <code>build</code>: directly, or through a sheet of your own that
         they <code>@import</code>, such as <code>./theme.css</code>.
       </p>
-      <div data-since="0.4.0">
+      <div>
         <CodeBlock code={tailwindConfig} label="package.json" />
         <CodeBlock code={tailwindStyles} label="src/app.css" />
       </div>
-      <p data-since="0.4.0">
+      <p>
         udone runs Tailwind's standalone executable of the version in <code>js.lock</code>. The first{" "}
         <code>dev</code> or <code>build</code>{" "}
         downloads it from Tailwind's GitHub release into udone's cache, about 100 MB, once for all
         your apps. <code>js.importmap.json</code>{" "}
         records the hash of the executable for each system, and one that does not match is not run.
       </p>
-      <p data-since="0.4.0">
+      <p>
         A style sheet can import another package's CSS, such as <code>tw-animate-css</code>, once it
         is in <code>package.json</code>. Tailwind is given only the CSS of your packages, so{" "}
         <code>@plugin</code> cannot load a package's JavaScript; the plugins built into Tailwind's
@@ -164,8 +164,8 @@ export default function Plugins() {
         file of your own app runs as Tailwind would run it. Tailwind 3 is not supported.
       </p>
 
-      <h2 data-since="0.4.0">vite-env</h2>
-      <p data-since="0.4.0">
+      <h2>vite-env</h2>
+      <p>
         Gives your modules <code>import.meta.env</code>{" "}
         as Vite defines it; a browser has none. <code>dev</code> and <code>build</code>{" "}
         write in the values of the variables whose names start with <code>VITE_</code>, from{" "}
@@ -176,14 +176,14 @@ export default function Plugins() {
         <code>PROD</code>, <code>SSR</code> and <code>BASE_URL</code>{" "}
         are there too. Only your app's modules are rewritten; packages are served as published.
       </p>
-      <p data-since="0.4.0">
+      <p>
         The values end up in code that anyone can read, so put no secret in a <code>VITE_</code>
         {" "}
         variable. <code>build</code>{" "}
         warns of a name your app reads that has no value. <code>${"{NAME}"}</code>{" "}
         is not expanded in <code>.env</code> files.
       </p>
-      <p data-since="0.4.0">
+      <p>
         Without the plugin, a module that reads <code>import.meta.env</code>{" "}
         is an error. The web's own ways need no plugin: settings that never change can be the
         exports of a module of your own, such as <code>src/config.ts</code>, and settings that

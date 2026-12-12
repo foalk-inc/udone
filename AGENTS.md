@@ -25,7 +25,7 @@ release fails.
 
 ## Publishing the sites
 
-Merging to `main` does not publish udone.dev or docs.udone.dev. Pushing a
+Merging to `main` does not publish udone.dev, docs.udone.dev, or play.udone.dev. Pushing a
 `site-` tag, named by the date, on a commit of `main` does:
 
 ```sh
