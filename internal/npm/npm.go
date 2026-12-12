@@ -4,14 +4,21 @@ package npm
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/foalk-inc/udone/internal/files"
 )
 
 // Registry is the public npm registry.
@@ -32,11 +39,18 @@ type resolver interface {
 	Resolve(ctx context.Context, request []byte) ([]byte, error)
 }
 
+// named is a resolver whose answers depend only on the request and on what ID
+// returns.
+type named interface {
+	ID() string
+}
+
 // Client talks to one registry.
 type Client struct {
 	registry string
 	resolver resolver
 	minAge   time.Duration // versions published more recently are ignored
+	kept     string        // where Resolve keeps what a frozen lock resolves to; "" keeps nothing
 	http     *http.Client
 	log      *slog.Logger
 	// unpacking is held by Fetch and FetchTypes: dev may call them from two
@@ -45,10 +59,12 @@ type Client struct {
 }
 
 // NewClient returns a client for registry (ending in "/") that resolves with
-// r and ignores versions younger than minAge; 0 allows any.
-func NewClient(registry string, r resolver, minAge time.Duration, log *slog.Logger) *Client {
+// r and ignores versions younger than minAge; 0 allows any. If r has an ID
+// method and kept is not empty, what a frozen lock resolves to is kept there,
+// so that the next command with the same lock need not run r.
+func NewClient(registry string, r resolver, minAge time.Duration, kept string, log *slog.Logger) *Client {
 	return &Client{
-		registry: registry, resolver: r, minAge: minAge,
+		registry: registry, resolver: r, minAge: minAge, kept: kept,
 		http: &http.Client{Timeout: 2 * time.Minute}, log: log,
 	}
 }
@@ -69,6 +85,16 @@ func (c *Client) Resolve(ctx context.Context, reqs []string, lock []byte, frozen
 		input["publishedBefore"] = time.Now().Add(-c.minAge).UTC().Format(time.RFC3339)
 		accept = "application/json" // only the full document has publish times
 	}
+	kept := c.keptPath(reqs, lock, frozen)
+	if kept != "" {
+		if response, err := os.ReadFile(kept); err == nil {
+			var result resolution
+			if err := json.Unmarshal(response, &result); err == nil && len(result.Missing) == 0 {
+				c.log.Info("resolved", "packages", len(result.Packages), "rounds", 0, "documents", 0)
+				return result.Packages, []byte(result.Lock), nil
+			}
+		}
+	}
 	packuments := map[string]json.RawMessage{}
 	for round := 1; ; round++ {
 		input["packuments"] = packuments
@@ -80,16 +106,15 @@ func (c *Client) Resolve(ctx context.Context, reqs []string, lock []byte, frozen
 		if err != nil {
 			return nil, nil, err
 		}
-		var result struct {
-			Missing  []string  `json:"missing"`
-			Packages []Package `json:"packages"`
-			Lock     string    `json:"lock"`
-		}
+		var result resolution
 		if err := json.Unmarshal(response, &result); err != nil {
 			return nil, nil, err
 		}
 		if len(result.Missing) == 0 {
 			c.log.Info("resolved", "packages", len(result.Packages), "rounds", round, "documents", len(packuments))
+			if kept != "" {
+				keep(kept, response)
+			}
 			return result.Packages, []byte(result.Lock), nil
 		}
 		for _, name := range result.Missing {
@@ -102,6 +127,36 @@ func (c *Client) Resolve(ctx context.Context, reqs []string, lock []byte, frozen
 			}
 			packuments[name] = body
 		}
+	}
+}
+
+// resolution is the resolver's answer.
+type resolution struct {
+	Missing  []string  `json:"missing"`
+	Packages []Package `json:"packages"`
+	Lock     string    `json:"lock"`
+}
+
+// keptPath is where Resolve keeps what resolving reqs with lock gives, or ""
+// if it keeps nothing. Only a frozen lock is kept: the resolver then answers
+// from the lock alone, so the answer depends on nothing else, not even the
+// time, which bounds a resolution that asks the registry.
+func (c *Client) keptPath(reqs []string, lock []byte, frozen bool) string {
+	r, ok := c.resolver.(named)
+	if !ok || !frozen || lock == nil || c.kept == "" {
+		return ""
+	}
+	key := sha256.New()
+	key.Write([]byte(r.ID() + "\x00" + strings.Join(reqs, "\x00") + "\x00\x00"))
+	key.Write(lock)
+	return filepath.Join(c.kept, hex.EncodeToString(key.Sum(nil))+".json")
+}
+
+// keep writes data to name, for a later command. Failing only makes that
+// command slower, so it is not reported.
+func keep(name string, data []byte) {
+	if os.MkdirAll(filepath.Dir(name), 0o755) == nil {
+		_, _ = files.Replace(name, data) // not actionable: see above
 	}
 }
 

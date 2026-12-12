@@ -325,12 +325,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
-	h, err := wasm.New(ctx, binary, filepath.Join(cacheDir, "wazero"), log)
-	if err != nil {
-		return err
-	}
+	h := wasm.New(ctx, binary, filepath.Join(cacheDir, "wazero"), log)
 	defer func() { err = errors.Join(err, h.Close(context.WithoutCancel(ctx))) }()
-	client := npm.NewClient(npm.Registry, h, cfg.minAge, log)
+	client := npm.NewClient(npm.Registry, h, cfg.minAge, filepath.Join(cacheDir, "resolved"), log)
 
 	manifestPath := filepath.Join(appDir, "package.json")
 	content, err := os.ReadFile(manifestPath)
