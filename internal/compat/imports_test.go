@@ -79,6 +79,14 @@ func TestImports_Rewrite_Refused(t *testing.T) {
 		want string
 	}{
 		"JSON": {code: `import d from "./data.json"; d;`, want: "not a module a browser can run"},
+		"a name of a CSS module": {
+			code: `import { title } from "./card.module.css"; title;`,
+			want: `imports "title" from ./card.module.css, but a CSS module exports only its default, the object of its class names: write import styles from it, and use styles.title`,
+		},
+		"a name of a CSS module, exported": {
+			code: `export { "accent-border" as accent } from "@/card.module.css";`,
+			want: `use styles["accent-border"]`,
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

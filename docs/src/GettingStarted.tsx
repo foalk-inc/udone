@@ -127,8 +127,9 @@ export default function GettingStarted() {
         <code>import styles from "./card.module.css"</code>, then{" "}
         <code>{"<p className={styles.title}>"}</code>. Each name becomes the file's own, as{" "}
         <code>card_1a2b3c4d_title</code>, the same in <code>dev</code> and in a build, so two files never
-        clash. Import it by default, as above; <code>composes</code> from another file, and Tailwind in a
-        CSS module, are not supported.
+        clash. Import it by default, as above: an import of one name, as{" "}
+        <code>{'import { title } from "./card.module.css"'}</code>, is an error that says so.{" "}
+        <code>composes</code> from another file, and Tailwind in a CSS module, are not supported.
       </p>
 
       <h2 data-since="0.5.0">Type errors</h2>
