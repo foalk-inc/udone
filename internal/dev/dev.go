@@ -464,6 +464,12 @@ func (s *server) compiled(ctx context.Context, name string, source []byte, plain
 		}
 	}
 	code, err := string(source), error(nil)
+	if s.tests != nil {
+		// A page that stops waiting, as the browser does with the rest of a
+		// module graph once one of its modules fails, does not fail the
+		// module for the pages that load it next.
+		ctx = context.WithoutCancel(ctx)
+	}
 	if !plain {
 		code, err = s.c.Compile(ctx, path.Base(name), source)
 	}
