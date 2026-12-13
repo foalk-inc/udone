@@ -21,7 +21,7 @@ func testApp(t *testing.T) string {
 		"src/components/index.ts":     "",
 		"src/components/ui/b.tsx":     "",
 		"src/index.css":               "",
-		"src/card.module.css":         "",
+		"src/card.module.css":         ".title {} .kebab-name {}",
 		"src/data.json":               "{}",
 		"src/logo.svg":                "<svg/>",
 		"src/photo.JPG":               "",
@@ -48,7 +48,9 @@ func TestImports_Rewrite(t *testing.T) {
 		"an alias":                            {code: `import "@/lib/utils";`, want: `import "./lib/utils.ts";`},
 		"an alias from below":                 {file: "src/components/ui/b.tsx", code: `import "@/lib/utils";`, want: `import "../../lib/utils.ts";`},
 		"a style sheet":                       {code: `import "./index.css";`, want: `import "./index.css.js";`},
-		"a CSS module":                        {code: `import s from "./card.module.css"; s;`, want: `from "./card.module.css.js"`},
+		"a CSS module adds its sheet":         {code: `import s from "./card.module.css"; s;`, want: "import \"./card.module.css.js\";\n"},
+		"a CSS module's class names":          {code: `import s from "./card.module.css"; s;`, want: `title: "card_`},
+		"a CSS module's names by name":        {code: `import { title, "kebab-name" as k } from "./card.module.css"; console.log(title, k);`, want: `= "card_`},
 		"an asset":                            {code: `import logo from "./logo.svg"; logo;`, want: `new URL("./logo.svg", import.meta.url).href`},
 		"an asset through an alias":           {file: "src/components/ui/b.tsx", code: `import logo from "@/logo.svg"; logo;`, want: `new URL("../../logo.svg", import.meta.url).href`},
 		"import()":                            {code: `import("./App");`, want: `import("./App.tsx");`},
@@ -78,7 +80,8 @@ func TestImports_Rewrite_Refused(t *testing.T) {
 		code string
 		want string
 	}{
-		"JSON": {code: `import d from "./data.json"; d;`, want: "not a module a browser can run"},
+		"a name a CSS module does not give": {code: `import { nope } from "./card.module.css"; nope;`, want: `No matching export in "src/card.module.css" for import "nope"`},
+		"JSON":                              {code: `import d from "./data.json"; d;`, want: "not a module a browser can run"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

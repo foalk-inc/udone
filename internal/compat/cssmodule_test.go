@@ -29,9 +29,8 @@ func TestCSSModule(t *testing.T) {
 	assert.Contains(t, css, `@import "./base.css";`, "what the sheet imports stays for the browser")
 	assert.Contains(t, css, `url(./bg.png)`, "what the sheet refers to stays as written")
 	assert.Contains(t, css, `.keep`, "a global name is kept")
-	assert.Regexp(t, `title: "card_[0-9a-f]{8}_title"`, classes)
-	assert.Regexp(t, `big: "card_[0-9a-f]{8}_title card_[0-9a-f]{8}_big"`, classes)
-	assert.Contains(t, classes, "export {")
+	assert.Regexp(t, `"card_[0-9a-f]{8}_title"`, classes)
+	assert.Regexp(t, `"card_[0-9a-f]{8}_title card_[0-9a-f]{8}_big"`, classes)
 	assert.NotEqual(t, classes, other, "two files of one name keep their classes apart")
 }
 
@@ -43,5 +42,5 @@ func TestCSSModule_ComposesFromAnotherFile(t *testing.T) {
 
 	_, _, err := CSSModule(app, "src/card.module.css", false)
 
-	assert.ErrorContains(t, err, "src/card.module.css: composes from another file is not supported")
+	assert.EqualError(t, err, "src/card.module.css: composes from another file is not supported")
 }

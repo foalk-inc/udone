@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -39,9 +40,6 @@ const assetNamespace = "udone-asset"
 
 // styleNamespace holds empty modules for imported style sheets.
 const styleNamespace = "udone-style"
-
-// cssModuleNamespace holds the class names of the CSS modules the app imports.
-const cssModuleNamespace = "udone-css-module"
 
 // packageSheet starts, in styles, a style sheet of a package, by the specifier
 // the app imports it by.
@@ -148,6 +146,13 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		script, input = made.entries[relEntries[0]], entries[0]
 	}
 	points := []api.EntryPoint{{InputPath: input, OutputPath: strings.TrimSuffix(script, path.Ext(script))}}
+	// esbuild shortens the class names of CSS modules with the identifiers,
+	// and the sheet copyApp writes has them in full, so with CSS modules
+	// about, the identifiers are shortened once the bundle is made.
+	cssModules, err := hasCSSModules(appDir)
+	if err != nil {
+		return nil, err
+	}
 	result := api.Build(api.BuildOptions{
 		EntryPointsAdvanced: points,
 		AbsWorkingDir:       appDir,
@@ -157,26 +162,43 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		// Unescaped, so that relativePaths reads app files' names as they are;
 		// a module script is always UTF-8.
 		Charset:          api.CharsetUTF8,
-		MinifyWhitespace: true, MinifyIdentifiers: true, MinifySyntax: true,
+		MinifyWhitespace: true, MinifyIdentifiers: !cssModules, MinifySyntax: true,
 		LegalComments: api.LegalCommentsNone,
 		LogLevel:      api.LogLevelSilent,
 		TsconfigRaw:   compat.Tsconfig(appDir),
-		Plugins:       []api.Plugin{appModules(ctx, c, env, appDir, relEntries, made)},
+		// CSS modules first, so that what one refers to stays as written.
+		Plugins: []api.Plugin{compat.CSSModulePlugin(appDir), appModules(ctx, c, env, appDir, relEntries, made)},
 	})
 	if len(result.Errors) > 0 {
 		return nil, bundleError(appDir, result.Errors[0])
 	}
 	// Without code splitting, and with every other file external, the one
-	// entry makes one file.
-	if len(result.OutputFiles) != 1 {
-		return nil, fmt.Errorf("bundling the app made %d files, not one", len(result.OutputFiles))
+	// entry makes one file, and one of the sheets of CSS modules, which
+	// copyApp writes on its own.
+	scripts := slices.DeleteFunc(slices.Clone(result.OutputFiles), func(f api.OutputFile) bool {
+		return filepath.Ext(f.Path) == ".css"
+	})
+	if len(scripts) != 1 {
+		return nil, fmt.Errorf("bundling the app made %d files, not one", len(scripts))
 	}
 	styles, err := bundleStyles(result.Metafile, appDir, entries)
 	if err != nil {
 		return nil, err
 	}
 	made.styles = styles
-	code := dynamicStyleImport.ReplaceAllString(string(result.OutputFiles[0].Contents), "Promise.resolve({})")
+	code := string(scripts[0].Contents)
+	if cssModules {
+		minified := api.Transform(code, api.TransformOptions{
+			Loader: api.LoaderJS, Format: api.FormatESModule, Charset: api.CharsetUTF8,
+			MinifyWhitespace: true, MinifyIdentifiers: true, MinifySyntax: true,
+			LegalComments: api.LegalCommentsNone,
+		})
+		if len(minified.Errors) > 0 {
+			return nil, errors.New(minified.Errors[0].Text)
+		}
+		code = string(minified.Code)
+	}
+	code = dynamicStyleImport.ReplaceAllString(code, "Promise.resolve({})")
 	code = relativePaths(code, path.Dir(script))
 	made.script = contentName(script, code)
 	made.files[made.script] = code
@@ -192,6 +214,25 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		made.files[made.entries[entry]] = code
 	}
 	return made, nil
+}
+
+// hasCSSModules reports whether the app has a CSS module under src.
+func hasCSSModules(appDir string) (bool, error) {
+	found := false
+	err := filepath.WalkDir(filepath.Join(appDir, "src"), func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() && compat.IsCSSModule(entry.Name()) {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return found, err
 }
 
 // appModules resolves and loads the app's modules for esbuild, as the
@@ -258,9 +299,9 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 				// The web's own kind of import, of a file copyApp copies.
 				return api.OnResolveResult{Path: pathMark + builtName(rel), External: true}, nil
 			case compat.IsCSSModule(rel):
-				// Its classes are bundled in; its sheet is linked from
+				// Its class names are bundled in; its sheet is linked from
 				// index.html.
-				return api.OnResolveResult{Path: rel, Namespace: cssModuleNamespace}, nil
+				return api.OnResolveResult{Path: compat.CSSModulePath(rel), Namespace: compat.CSSModuleNamespace}, nil
 			case compat.IsAsset(rel):
 				// Bundled in as the asset's URL, which copyApp copies.
 				return api.OnResolveResult{Path: rel, Namespace: assetNamespace}, nil
@@ -278,10 +319,6 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 		b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: styleNamespace}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 			empty := "export default {};\n"
 			return api.OnLoadResult{Contents: &empty, Loader: api.LoaderJS}, nil
-		})
-		b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: cssModuleNamespace}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
-			_, classes, err := compat.CSSModule(appDir, args.Path, true)
-			return api.OnLoadResult{Contents: &classes, Loader: api.LoaderJS}, err
 		})
 		b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: assetNamespace}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 			// Its URL is the file's own, as in dev.
@@ -371,8 +408,8 @@ func bundleStyles(rawMeta, appDir string, entries []string) ([]string, error) {
 		}
 		seen[key] = true
 		sheet, ok := strings.CutPrefix(key, styleNamespace+":")
-		if !ok {
-			sheet, ok = strings.CutPrefix(key, cssModuleNamespace+":")
+		if module, isModule := strings.CutPrefix(key, compat.CSSModuleNamespace+":"); isModule {
+			sheet, ok = compat.CSSModuleFile(module), true
 		}
 		if ok {
 			if !slices.Contains(styles, sheet) {
@@ -412,11 +449,14 @@ func bundleError(appDir string, m api.Message) error {
 	if err, ok := m.Detail.(error); ok && m.PluginName != "" {
 		return err
 	}
-	text := m.Text
+	text := compat.CSSModuleText(m.Text)
 	if m.Location == nil {
 		return errors.New(text)
 	}
 	file := m.Location.File
+	if module, ok := strings.CutPrefix(file, compat.CSSModuleNamespace+":"); ok {
+		file = filepath.Join(appDir, filepath.FromSlash(compat.CSSModuleFile(module)))
+	}
 	if rel, err := filepath.Rel(appDir, file); err == nil && filepath.IsLocal(rel) {
 		file = rel
 	}

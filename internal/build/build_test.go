@@ -728,15 +728,16 @@ func TestBuild_PackageStyleSheet(t *testing.T) {
 	assert.NotContains(t, string(script), "style.css", "the page links it already")
 }
 
-// A CSS module's classes are bundled in, and its sheet, with the same class
-// names, linked from the page; a module that is copied imports both.
+// A CSS module's class names, by default or by name, are bundled in, and its
+// sheet, with the same names, linked from the page; a module that is copied
+// has them too, and imports the module that adds the sheet.
 func TestBuild_CSSModule(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
 	app := testBuildApp(t, map[string]string{
 		"index.html":          testPage,
-		"src/main.tsx":        `import styles from "./card.module.css"; import "./plain.js"; console.log(styles.title);`,
-		"src/plain.js":        `import styles from "./card.module.css"; console.log(styles.title);`,
+		"src/main.tsx":        `import styles, { title } from "./card.module.css"; import "./plain.js"; const somewhatLongName = styles.title; console.log(somewhatLongName, title);`,
+		"src/plain.js":        `import { title } from "./card.module.css"; console.log(title);`,
 		"src/card.module.css": `.title { color: green }`,
 	})
 	out := filepath.Join(app, "dist")
@@ -758,11 +759,31 @@ func TestBuild_CSSModule(t *testing.T) {
 	script, err := os.ReadFile(scripts[0])
 	require.NoError(t, err)
 	assert.Contains(t, string(script), name, "the bundle has the sheet's class names")
-	copied, err := os.ReadFile(filepath.Join(out, "src", "card.module.css.js"))
+	assert.NotContains(t, string(script), "somewhatLongName", "the identifiers are still shortened")
+	plain, err := os.ReadFile(filepath.Join(out, "src", "plain.js"))
 	require.NoError(t, err)
-	assert.Contains(t, string(copied), name)
-	assert.Contains(t, string(copied), `new URL("./card.module.css", import.meta.url)`)
+	assert.Contains(t, string(plain), name)
+	assert.Contains(t, string(plain), `import "./card.module.css.js";`)
+	adds, err := os.ReadFile(filepath.Join(out, "src", "card.module.css.js"))
+	require.NoError(t, err)
+	assert.Contains(t, string(adds), `new URL("./card.module.css", import.meta.url)`)
 	compiled, err := os.ReadFile(filepath.Join(out, "src", "card.module.css"))
 	require.NoError(t, err)
 	assert.Contains(t, string(compiled), name, "what the copied module links has the same names")
+}
+
+// An import of a name a CSS module does not give fails the build, naming the
+// file as the app knows it.
+func TestBuild_CSSModule_MissingName(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":          testPage,
+		"src/main.tsx":        `import { nope } from "./card.module.css"; console.log(nope);`,
+		"src/card.module.css": `.title {}`,
+	})
+
+	err := build(t, ctx, wasmtest.Helper(t).Production(), nil, app, filepath.Join(app, "dist"), importmap.LockID([]byte(testLock)), nil)
+
+	assert.ErrorContains(t, err, `No matching export in "src/card.module.css" for import "nope"`)
 }

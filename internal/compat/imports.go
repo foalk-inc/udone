@@ -201,16 +201,19 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 	// up, and the dev server asks once for each module the page loads.
 	packages := !aliases && !selfReferencing(appDir, dir)
 	var changed atomic.Bool // whether an import is rewritten
+	var mu sync.Mutex
+	var sheets []string // the modules that add the CSS modules it imports to the page
 	result := api.Build(api.BuildOptions{
 		Stdin:         &api.StdinOptions{Contents: code, ResolveDir: dir, Sourcefile: path.Base(file), Loader: api.LoaderJS},
 		AbsWorkingDir: appDir,
+		Outdir:        appDir, // where esbuild would put a CSS module's sheet, which it does not write
 		Bundle:        true, Write: false, TreeShaking: api.TreeShakingFalse,
 		// Not the browser platform, which would replace process.env.NODE_ENV.
 		Platform: api.PlatformNeutral, Format: api.FormatESModule, Charset: api.CharsetUTF8,
 		MinifyWhitespace: minify, MinifySyntax: minify, MinifyIdentifiers: minify,
 		LogLevel:    api.LogLevelSilent,
 		TsconfigRaw: tsconfig,
-		Plugins: []api.Plugin{{Name: "compat", Setup: func(b api.PluginBuild) {
+		Plugins: []api.Plugin{CSSModulePlugin(appDir), {Name: "compat", Setup: func(b api.PluginBuild) {
 			resolve := Resolver(b, appDir)
 			b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				if Probing(args) || args.Kind == api.ResolveEntryPoint {
@@ -248,6 +251,16 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 				case IsAsset(specifier) && len(args.With) == 0:
 					changed.Store(true)
 					return api.OnResolveResult{Path: specifier, Namespace: assetNamespace}, nil
+				case IsCSSModule(specifier) && len(args.With) == 0:
+					// Its class names go into the module; its sheet is
+					// added by the module beside it, as for any sheet.
+					changed.Store(true)
+					mu.Lock()
+					if !slices.Contains(sheets, specifier+".js") {
+						sheets = append(sheets, specifier+".js")
+					}
+					mu.Unlock()
+					return api.OnResolveResult{Path: CSSModulePath(filepath.ToSlash(inApp)), Namespace: CSSModuleNamespace}, nil
 				case ext == ".css" && len(args.With) == 0:
 					specifier += ".js"
 				case !slices.Contains(moduleExts, ext) && len(args.With) == 0:
@@ -273,9 +286,19 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 		return code, nil // what else is wrong with it is the browser's to say
 	}
 	if len(result.Errors) > 0 {
-		return "", errors.New(result.Errors[0].Text)
+		return "", errors.New(CSSModuleText(result.Errors[0].Text))
 	}
-	return string(result.OutputFiles[0].Contents), nil
+	var out strings.Builder
+	for _, sheet := range sheets {
+		quoted, _ := json.Marshal(sheet) // not actionable: a string always marshals
+		out.WriteString("import " + string(quoted) + ";\n")
+	}
+	for _, file := range result.OutputFiles {
+		if path.Ext(filepath.ToSlash(file.Path)) != ".css" { // the sheets of CSS modules, which dev serves on their own
+			out.Write(file.Contents)
+		}
+	}
+	return out.String(), nil
 }
 
 // bare reports whether specifier names a package, as it does unless an alias

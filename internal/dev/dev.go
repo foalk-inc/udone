@@ -369,16 +369,7 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 		// A file of that name is served as it is.
 		_, own := fs.Stat(s.app, name)
 		if info, err := fs.Stat(s.app, sheet); err == nil && !info.IsDir() && errors.Is(own, fs.ErrNotExist) {
-			if !compat.IsCSSModule(sheet) {
-				module(w, compat.StyleModule("./"+path.Base(sheet), ""))
-				return
-			}
-			_, classes, err := s.cssModule(sheet)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			module(w, compat.CSSModuleScript(classes, path.Base(sheet)))
+			module(w, compat.StyleModule("./"+path.Base(sheet), ""))
 			return
 		}
 	}
@@ -428,8 +419,8 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 }
 
 // cssModule compiles the CSS module named name, as compat.CSSModule does, and
-// notes the classes it gives, by which the next change to it tells whether
-// the page must reload to have them.
+// notes the classes it gives the page, by which the next change to it tells
+// whether the modules that import it, which hold the classes, change.
 func (s *server) cssModule(name string) (css, classes string, err error) {
 	if _, err := fs.Stat(s.app, name); err != nil {
 		return "", "", err

@@ -39,6 +39,7 @@ func testServe(tb testing.TB, ctx context.Context) (string, context.CancelFunc, 
 		"src/main.tsx":        importsGreet,
 		"src/a.css":           `p { color: red }`,
 		"src/card.module.css": `.title { color: green }`,
+		"src/card.ts":         `import { title } from "./card.module.css"; export const t = title;`,
 		"src/util.ts":         `export const double = (n: number): number => n * 2;`,
 		"src/plain.js":        `export const plain = 1;`,
 	})
@@ -138,8 +139,11 @@ func TestServe(t *testing.T) {
 		"style sheet as it is": {
 			path: "/src/a.css", wantStatus: http.StatusOK, wantType: "text/css", wantBody: `color: red`,
 		},
-		"module of a CSS module gives its classes": {
-			path: "/src/card.module.css.js", wantStatus: http.StatusOK, wantType: "text/javascript", wantBody: `title: "card_`,
+		"module that imports a CSS module has its class names": {
+			path: "/src/card.ts", wantStatus: http.StatusOK, wantType: "text/javascript", wantBody: `= "card_`,
+		},
+		"module that imports a CSS module adds its sheet": {
+			path: "/src/card.ts", wantStatus: http.StatusOK, wantType: "text/javascript", wantBody: `import "./card.module.css.js";`,
 		},
 		"module of a CSS module links its sheet": {
 			path: "/src/card.module.css.js", wantStatus: http.StatusOK, wantType: "text/javascript", wantBody: `new URL("./card.module.css", import.meta.url)`,

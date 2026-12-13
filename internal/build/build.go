@@ -316,15 +316,7 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 		if _, ok := written[filepath.Join(outDir, filepath.FromSlash(sheet+".js"))]; ok {
 			return fmt.Errorf("%s.js is what an import of %[1]s builds to; rename it", sheet)
 		}
-		code := compat.StyleModule("./"+path.Base(sheet), "")
-		if compat.IsCSSModule(sheet) {
-			_, classes, err := compat.CSSModule(appDir, sheet, false)
-			if err != nil {
-				return err
-			}
-			code = compat.CSSModuleScript(classes, path.Base(sheet))
-		}
-		if err := writeFile(outDir, sheet+".js", code); err != nil {
+		if err := writeFile(outDir, sheet+".js", compat.StyleModule("./"+path.Base(sheet), "")); err != nil {
 			return err
 		}
 	}
