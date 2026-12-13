@@ -12,7 +12,6 @@ import Benchmarks from "../features/bench/Benchmarks.tsx";
 
 const repo = "https://github.com/foalk-inc/udone";
 const docs = "https://docs.udone.dev";
-const play = "https://play.udone.dev";
 
 const session: readonly Line[] = [
   { kind: "cmd", text: "udone new my-app" },
@@ -118,9 +117,6 @@ export default function Home() {
           <div class="hero-actions">
             <ButtonLink variant="primary" href={docs}>
               Get started
-            </ButtonLink>
-            <ButtonLink variant="ghost" href={play}>
-              Try in browser
             </ButtonLink>
             <ButtonLink variant="ghost" href={repo}>
               View on GitHub
