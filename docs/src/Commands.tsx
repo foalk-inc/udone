@@ -212,11 +212,21 @@ export default function Commands() {
         </p>
         <p>
           The modules run in the order the browser would run them unbundled, and each runs once.
-          Modules that the same <code>import()</code>s reach, and that run next to each other in
-          the same order whichever of them runs first, are one chunk, so a chunk's modules always
-          run together, in a row. A module shared by two pages is in a chunk of its own, and so may
-          be a page's module that runs before it: a page can be several small files, which load at
-          the same time.
+          Modules that the same <code>import()</code>s reach are one chunk, so a chunk's modules
+          always run together, in a row; a module that runs code between two of them, in any of
+          those <code>import()</code>s, cuts the chunk there. A module shared by two pages is in a
+          chunk of its own: a page can be several small files, which load at the same time.
+        </p>
+        <p>
+          A module that only declares what it exports, as most components do, cuts nothing: it
+          does nothing when it runs, so it may run earlier or later than unbundled, as long as it
+          runs after what it imports and before what imports it. It counts as such when, with its
+          imports taken out, esbuild finds nothing in it to keep: no call at the top but of what
+          is marked pure, and of Solid's <code>template()</code>; no read at the top of a binding
+          it imports, which the module that exports it may change; and no style sheet, whose place
+          in the cascade depends on when it loads. Solid's <code>delegateEvents()</code> counts
+          only for events the page's own modules do not delegate: for those they do, it does
+          nothing.
         </p>
         <p>
           The page stays one file, as before, when it has several entry scripts, when modules
