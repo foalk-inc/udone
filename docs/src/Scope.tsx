@@ -109,6 +109,11 @@ const handled: readonly Handled[] = [
     body: 'import logo from "./logo.svg" gives the file\'s URL, written as new URL("./logo.svg", import.meta.url).href. No plugin needed.',
   },
   {
+    name: "What goes into a build",
+    body: "index.html, what the page refers to (from index.html, the modules and the style sheets), the packages, and the files asked for by a fixed URL beside index.html, such as favicon.ico, robots.txt, _headers and .well-known/. Nothing else; dev serves the same files. There is no public directory: an asset lives beside the module that uses it.",
+    since: "0.5.0",
+  },
+  {
     name: "import.meta.env (vite-env plugin)",
     body: "The VITE_ variables of .env files and the environment are written into your modules, as Vite does.",
   },
