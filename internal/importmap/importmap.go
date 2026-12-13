@@ -152,9 +152,13 @@ func processShim(nodeEnv string) string {
 // with every package file below prefix and the process shim if a package needs
 // it, with nodeEnv as its NODE_ENV. The CommonJS specifiers point at their
 // Wrapper, and the barrels at theirs: udone gives the URL of each of udone's
-// own files from its path below them, such as WrapperPath.
-func (r *Map) Head(prefix string, udone func(path string) string, nodeEnv string) (string, error) {
-	imports, integrity := map[string]string{}, map[string]string{}
+// own files from its path below them, such as WrapperPath. app maps more
+// specifiers, of the app's own files, to their URLs.
+func (r *Map) Head(prefix string, udone func(path string) string, nodeEnv string, app map[string]string) (string, error) {
+	imports, integrity := maps.Clone(app), map[string]string{}
+	if imports == nil {
+		imports = map[string]string{}
+	}
 	for specifier, file := range r.Imports {
 		imports[specifier] = prefix + file
 	}

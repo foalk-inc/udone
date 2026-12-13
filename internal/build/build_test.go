@@ -237,7 +237,7 @@ func TestBuild_Modules(t *testing.T) {
 				"Lazy.tsx": `export const lazy = "lazy module";`,
 			},
 			// The module is a chunk of its own, which the import() loads.
-			want:    []string{`await import("./Lazy.`},
+			want:    []string{`await import("@udone/chunk/src/Lazy.js")`},
 			wantNot: []string{`"lazy module"`},
 		},
 		"other files": {

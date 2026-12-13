@@ -114,7 +114,11 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if err != nil {
 		return nil, err
 	}
-	head, err := packages.Head("./"+dir, own.url, "production")
+	app := map[string]string{}
+	for specifier, file := range scripts.mapped {
+		app[specifier] = "./" + file
+	}
+	head, err := packages.Head("./"+dir, own.url, "production", app)
 	if err != nil {
 		return nil, err
 	}

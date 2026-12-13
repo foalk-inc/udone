@@ -2,8 +2,6 @@ package build
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -29,9 +27,10 @@ const (
 	// sheetsNamespace holds the module that loads a lazy chunk's style
 	// sheets.
 	sheetsNamespace = "udone-sheets"
-	// chunkMark starts the URL of another chunk, by its index, which split
-	// replaces with the chunk's file once every chunk is named.
-	chunkMark = "udone-chunk:"
+	// chunkSpecifier starts the specifier one chunk imports another by: the
+	// import map maps it to the chunk's file, so that a chunk's name
+	// depends on its own content alone, though chunks import each other.
+	chunkSpecifier = "@udone/chunk/"
 	// lazyMark starts an import() of a module of another chunk, which split
 	// replaces with an import() of the chunk that has it.
 	lazyMark = "udone-lazy:"
@@ -44,7 +43,6 @@ const (
 )
 
 var (
-	chunkURL   = regexp.MustCompile(`"` + regexp.QuoteMeta(chunkMark) + `(\d+)"`)
 	lazyImport = regexp.MustCompile(`import\("` + regexp.QuoteMeta(lazyMark) + `([^"]*)"\)`)
 	starExport = regexp.MustCompile(`(?m)^export \* from ("(?:[^"\\]|\\.)*");$`)
 )
@@ -378,13 +376,13 @@ func (s *splitter) entryCode(k int) string {
 		return string(quoted)
 	}
 	for _, before := range c.before {
-		b.WriteString("import " + quote(chunkMark+strconv.Itoa(before)) + ";\n")
+		b.WriteString("import " + quote(s.specifier(before)) + ";\n")
 	}
 	if c.reexport >= 0 {
 		for _, start := range s.plan.chunks[c.reexport].namespaces {
 			if s.plan.started[start] == k {
 				id := "$" + s.plan.ids[start]
-				b.WriteString("export { " + id + " } from " + quote(chunkMark+strconv.Itoa(c.reexport)) + ";\n")
+				b.WriteString("export { " + id + " } from " + quote(s.specifier(c.reexport)) + ";\n")
 			}
 		}
 		return b.String()
@@ -420,7 +418,7 @@ func (s *splitter) refCode(key string) string {
 		quoted, _ := json.Marshal(name) // not actionable: a string always marshals
 		names = append(names, mangled(s.plan.ids[key], i)+" as "+string(quoted))
 	}
-	from, _ := json.Marshal(chunkMark + strconv.Itoa(s.plan.chunkOf[key])) // not actionable: a string always marshals
+	from, _ := json.Marshal(s.specifier(s.plan.chunkOf[key])) // not actionable: a string always marshals
 	code := "export { " + strings.Join(names, ", ") + " } from " + string(from) + ";\n"
 	for _, star := range s.stars[key] {
 		quoted, _ := json.Marshal(star) // not actionable: a string always marshals
@@ -541,10 +539,9 @@ func splitStyles(meta *metaInputs, made *splitPlan) [][]string {
 	return sheets
 }
 
-// split builds the page as chunks, by plan: see plan. Every chunk is named by
-// a hash: a chunk that imports none of the chunks that import it, by its
-// content, as the other files bundle writes; chunks that import each other,
-// by the content of them all.
+// split builds the page as chunks, by plan: see plan. Each chunk is named by
+// its content, as the other files bundle writes, and the chunks import each
+// other through the import map, by made.mapped.
 func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, entry string, meta *metaInputs, made *bundled) (bool, error) {
 	p, ok := plan(meta, entry)
 	if !ok {
@@ -604,103 +601,25 @@ func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, ent
 			if !ok {
 				target = 0 // a module of the page's chunk
 			}
-			return `import("` + chunkMark + strconv.Itoa(target) + `").then(m=>m.$` + p.ids[key] + `)`
+			return `import("` + s.specifier(target) + `").then(m=>m.$` + p.ids[key] + `)`
 		})
 		codes[k] = relativePaths(code, path.Dir(ch.stem))
 	}
-	files := nameChunks(p.chunks, codes)
 	for k, ch := range p.chunks {
-		made.files[files[k]] = linkChunks(codes[k], path.Dir(ch.stem), files)
+		file := contentName(ch.stem, codes[k])
+		made.files[file] = codes[k]
+		made.mapped[s.specifier(k)] = file
+		if k == 0 {
+			made.script, made.entries[entry] = file, file
+		}
 	}
-	made.script = files[0]
-	made.entries[entry] = files[0]
 	made.styles = sheets[0]
 	return true, nil
 }
 
-// nameChunks names each chunk by a hash, given codes that name the chunks
-// they import by chunkMark: see split.
-func nameChunks(chunks []chunk, codes []string) []string {
-	refs := make([][]int, len(codes))
-	for k, code := range codes {
-		for _, m := range chunkURL.FindAllStringSubmatch(code, -1) {
-			j, _ := strconv.Atoi(m[1])
-			if !slices.Contains(refs[k], j) {
-				refs[k] = append(refs[k], j)
-			}
-		}
-	}
-	files := make([]string, len(codes))
-	// Tarjan's algorithm finds the chunks that import each other, each set
-	// after the sets it imports, so that their names are known.
-	index, low, onStack := make([]int, len(codes)), make([]int, len(codes)), make([]bool, len(codes))
-	for k := range index {
-		index[k] = -1
-	}
-	var stack []int
-	next := 0
-	var connect func(int)
-	connect = func(k int) {
-		index[k], low[k] = next, next
-		next++
-		stack = append(stack, k)
-		onStack[k] = true
-		for _, j := range refs[k] {
-			if index[j] < 0 {
-				connect(j)
-				low[k] = min(low[k], low[j])
-			} else if onStack[j] {
-				low[k] = min(low[k], index[j])
-			}
-		}
-		if low[k] != index[k] {
-			return
-		}
-		var set []int
-		for {
-			j := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			onStack[j] = false
-			set = append(set, j)
-			if j == k {
-				break
-			}
-		}
-		slices.Sort(set)
-		if len(set) == 1 && !slices.Contains(refs[k], k) {
-			files[k] = contentName(chunks[k].stem, linkChunks(codes[k], path.Dir(chunks[k].stem), files))
-			return
-		}
-		sum := sha256.New()
-		for _, j := range set {
-			// Names outside the set are known; inside, the marks stay.
-			sum.Write([]byte(chunks[j].stem + "\x00" + linkChunks(codes[j], path.Dir(chunks[j].stem), files) + "\x00"))
-		}
-		hash := hex.EncodeToString(sum.Sum(nil)[:4])
-		for _, j := range set {
-			ext := path.Ext(chunks[j].stem)
-			files[j] = strings.TrimSuffix(chunks[j].stem, ext) + "." + hash + ext
-		}
-	}
-	for k := range codes {
-		if index[k] < 0 {
-			connect(k)
-		}
-	}
-	return files
-}
-
-// linkChunks replaces in code, written in dir, each chunk that files names
-// with its URL; those not named yet stay marked.
-func linkChunks(code, dir string, files []string) string {
-	return chunkURL.ReplaceAllStringFunc(code, func(found string) string {
-		k, _ := strconv.Atoi(chunkURL.FindStringSubmatch(found)[1])
-		if files[k] == "" {
-			return found
-		}
-		quoted, _ := json.Marshal(relativeURL(dir, files[k])) // not actionable: a string always marshals
-		return string(quoted)
-	})
+// specifier is what other chunks import chunk k by.
+func (s *splitter) specifier(k int) string {
+	return chunkSpecifier + s.plan.chunks[k].stem
 }
 
 // setup resolves and loads, in the build of the chunks, the modules split
@@ -713,7 +632,7 @@ func (s *splitter) setup(b api.PluginBuild, appDir string) {
 	b.OnResolve(api.OnResolveOptions{Filter: `^` + regexp.QuoteMeta(sheetsMark)}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 		return api.OnResolveResult{Path: strings.TrimPrefix(args.Path, sheetsMark), Namespace: sheetsNamespace}, nil
 	})
-	b.OnResolve(api.OnResolveOptions{Filter: `^` + regexp.QuoteMeta(chunkMark)}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+	b.OnResolve(api.OnResolveOptions{Filter: `^` + regexp.QuoteMeta(chunkSpecifier)}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 		return api.OnResolveResult{Path: args.Path, External: true}, nil
 	})
 	b.OnResolve(api.OnResolveOptions{Filter: `^` + regexp.QuoteMeta(packageSheetMark)}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
