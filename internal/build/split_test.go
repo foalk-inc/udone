@@ -138,7 +138,9 @@ func TestBuild_Split(t *testing.T) {
 		for _, lazy := range []string{"run:A", "run:a-first", "run:ab", "run:B", "run:b-own"} {
 			assert.NotContains(t, main, lazy, "only an import() loads it")
 		}
-		assert.NotContains(t, main, `"greet"`, "a package only a route imports loads with the route")
+		assert.NotContains(t, main, `from"greet"`, "a package only a route imports loads with the route")
+		assert.Contains(t, main, `__udoneLoad(["./routes/a.css"],["@udone/chunk/src/routes/a-first.js","@udone/chunk/src/routes/ab.js","greet"]),import("@udone/chunk/src/routes/A.js")`,
+			"the import() starts loading what the route needs at once")
 		page, err := os.ReadFile(filepath.Join(out, "index.html"))
 		require.NoError(t, err)
 		assert.NotContains(t, string(page), `modulepreload" href="./src/`, "no chunk is preloaded: the page's own needs none")

@@ -264,6 +264,9 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 					mu.Lock()
 					made.imports[args.Path] = true
 					mu.Unlock()
+					if s != nil {
+						s.notePackage(appDir, args)
+					}
 				}
 				return api.OnResolveResult{Path: args.Path, External: true}, nil
 			}

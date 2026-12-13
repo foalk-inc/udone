@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/compat"
@@ -136,6 +137,9 @@ type splitPlan struct {
 	// started is, for each module an import() reaches, the chunk that
 	// import() loads: the page's, or the one that runs the module's.
 	started map[string]int
+	// loads lists, for each lazy module an import() starts, the chunks
+	// whose modules it runs, in order.
+	loads map[string][]int
 	// ids name the modules in mangled names.
 	ids map[string]string
 }
@@ -210,6 +214,7 @@ func plan(meta *metaInputs, entry string, awaits map[string]bool) (*splitPlan, b
 		chunkOf: map[string]int{},
 		page:    map[int]bool{0: true},
 		started: map[string]int{},
+		loads:   map[string][]int{},
 		ids:     map[string]string{},
 	}
 	for _, key := range page {
@@ -267,6 +272,7 @@ func plan(meta *metaInputs, entry string, awaits map[string]bool) (*splitPlan, b
 				runs = append(runs, c)
 			}
 		}
+		made.loads[start] = runs
 		own := runs[len(runs)-1] // holds start, which runs last
 		made.chunks[own].namespaces = append(made.chunks[own].namespaces, start)
 		if us := users[start]; len(us) == 1 && us[0] == start {
@@ -384,7 +390,9 @@ func mangled(id string, i int) string {
 // splitter resolves, in the build of the chunks, what each chunk holds and
 // what it imports from others.
 type splitter struct {
-	plan  *splitPlan
+	mu       sync.Mutex
+	packages map[int][]string // what each chunk imports through the import map, but for other chunks
+	plan     *splitPlan
 	names map[string][]string // what each exported module exports itself
 	stars map[string][]string // what each exported module exports all of
 }
@@ -469,7 +477,9 @@ func sheetsCode(sheets []string) string {
 	if len(urls) > 0 {
 		b.WriteString(`await Promise.all([` + strings.Join(urls, ",") + `].map((u) => {
   const href = new URL(u, import.meta.url).href;
-  for (const l of document.querySelectorAll('link[rel="stylesheet"]')) if (l.href === href) return;
+  for (const l of document.querySelectorAll('link[rel="stylesheet"]')) {
+    if (l.href === href) return l.sheet ? undefined : new Promise((done) => { l.addEventListener("load", done); l.addEventListener("error", done); });
+  }
   const link = document.createElement("link");
   link.rel = "stylesheet";
   link.href = href;
@@ -497,6 +507,61 @@ func (s *splitter) importerChunk(appDir string, args api.OnResolveArgs) int {
 	}
 	return s.plan.chunkOf[filepath.ToSlash(rel)]
 }
+
+// notePackage notes the package an import of the chunk being built names.
+func (s *splitter) notePackage(appDir string, args api.OnResolveArgs) {
+	k := s.importerChunk(appDir, args)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.packages == nil {
+		s.packages = map[int][]string{}
+	}
+	if !slices.Contains(s.packages[k], args.Path) {
+		s.packages[k] = append(s.packages[k], args.Path)
+	}
+}
+
+// loadCall is what an import() of the lazy module key becomes: it starts
+// loading, at once, the style sheets and the modules the chunks it runs need,
+// which the browser would find only one chunk after another, then imports it.
+func (s *splitter) loadCall(key string) string {
+	var sheets, modules []string
+	quote := func(v string) string {
+		quoted, _ := json.Marshal(v) // not actionable: a string always marshals
+		return string(quoted)
+	}
+	for _, k := range s.plan.loads[key] {
+		for _, sheet := range s.plan.chunks[k].sheets {
+			if !strings.HasPrefix(sheet, packageSheet) {
+				sheets = append(sheets, quote(pathMark+sheet))
+			}
+		}
+		if k != s.plan.started[key] {
+			modules = append(modules, quote(s.specifier(k)))
+		}
+		for _, specifier := range slices.Sorted(slices.Values(s.packages[k])) {
+			if !slices.Contains(modules, quote(specifier)) {
+				modules = append(modules, quote(specifier))
+			}
+		}
+	}
+	load := ""
+	if len(sheets) > 0 || len(modules) > 0 {
+		load = loadHelper + `([` + strings.Join(sheets, ",") + `],[` + strings.Join(modules, ",") + `]),`
+	}
+	return `(` + load + `import(` + quote(s.specifier(s.plan.started[key])) + `)).then(m=>m.$` + s.plan.ids[key] + `)`
+}
+
+// loadHelper names, in a chunk, the function that loadCall calls; loadCode
+// defines it.
+const loadHelper = "__udoneLoad"
+
+// loadCode links each style sheet of sheets the page does not have, and
+// declares up front each module of modules, by specifier.
+const loadCode = `const ` + loadHelper + `=(sheets,modules)=>{` +
+	`for(const u of sheets){const href=new URL(u,import.meta.url).href;` +
+	`if(![...document.querySelectorAll('link[rel="stylesheet"]')].some(l=>l.href===href)){const l=document.createElement("link");l.rel="stylesheet";l.href=href;document.head.append(l)}}` +
+	`if(typeof import.meta.resolve=="function")for(const m of modules){const l=document.createElement("link");l.rel="modulepreload";l.href=import.meta.resolve(m);document.head.append(l)}};`
 
 // resolve resolves an import of the app's module rel, at file: into the
 // chunk being built if it holds it, else from the chunk that does.
@@ -613,14 +678,19 @@ func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, ent
 			}
 		}
 		code := dynamicStyleImport.ReplaceAllString(codes[k], "Promise.resolve({})")
+		loads := false
 		code = lazyImport.ReplaceAllStringFunc(code, func(found string) string {
 			key := lazyImport.FindStringSubmatch(found)[1]
-			target, ok := p.started[key]
-			if !ok {
-				target = p.chunkOf[key] // a module of the page's chunks
+			if _, ok := p.started[key]; ok {
+				loads = true
+				return s.loadCall(key)
 			}
-			return `import("` + s.specifier(target) + `").then(m=>m.$` + p.ids[key] + `)`
+			// A module of the page's chunks, which the page has loaded.
+			return `import("` + s.specifier(p.chunkOf[key]) + `").then(m=>m.$` + p.ids[key] + `)`
 		})
+		if loads {
+			code = loadCode + code
+		}
 		codes[k] = relativePaths(code, path.Dir(ch.stem))
 	}
 	for k, ch := range p.chunks {
