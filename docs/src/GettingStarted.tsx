@@ -146,8 +146,11 @@ export default function GettingStarted() {
         <code>udone dev</code>{" "}
         checks too, in the background, and prints the errors whenever they change, as{" "}
         <code>type errors now: 2</code>{" "}
-        followed by the errors: the block printed last is where the app stands. The page never
-        waits for it. <code>-check=false</code> turns it off.
+        followed by the errors: the block printed last is where the app stands. It prints the
+        browsers that run the app too, whenever they change, as{" "}
+        <code>Runs in Chrome 123, Edge 123, Firefox 120, Safari 17.5</code>, as{" "}
+        <code>udone check -browsers</code> counts them. The page never waits for it.{" "}
+        <code>-check=false</code> turns it off.
       </p>
 
       <h2>Types in your editor</h2>

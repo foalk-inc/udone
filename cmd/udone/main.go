@@ -545,27 +545,38 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		if err != nil {
 			return err
 		}
-		var checkTypes func(context.Context) ([]string, error)
+		var checkApp func(context.Context) (dev.Checked, error)
 		if cfg.check {
 			// Found once: offline, dev warns once, not at every save.
 			findUdonels := sync.OnceValues(func() (string, error) { return udonels(ctx, cacheDir) })
-			checkTypes = func(ctx context.Context) ([]string, error) {
+			// The browsers are worth a warning, not the type errors: dev checks
+			// the types without web-features when it cannot fetch them.
+			findFeatures := sync.OnceValue(func() string {
+				data, err := webFeatures(ctx, client, cacheDir)
+				if err != nil {
+					log.Warn("no browsers to print: web-features", "err", err)
+					return ""
+				}
+				return filepath.ToSlash(data)
+			})
+			checkApp = func(ctx context.Context) (dev.Checked, error) {
 				ls, err := findUdonels()
 				if err != nil {
-					return nil, err
+					return dev.Checked{}, err
 				}
-				// dev prints type errors only: a baseline is check's, -baseline.
+				// No baseline: that is check's, -baseline.
 				env, err := appEnv(ctx, false)
 				if err != nil {
-					return nil, err
+					return dev.Checked{}, err
 				}
-				return checkLines(ctx, ls, env)
+				env.WebFeatures = findFeatures()
+				return devCheck(ctx, ls, env)
 			}
 		}
 		return dev.Serve(ctx, ln, dev.Options{
 			Compiler: development, Production: production, Styles: watched, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir, PkgDir: pkgDir,
 			LockID: lockID, Packages: packages, Declared: declared, CDN: cfg.cdn, Log: log,
-			Check: checkTypes, Out: os.Stdout,
+			Check: checkApp, Out: os.Stdout,
 		})
 	}
 

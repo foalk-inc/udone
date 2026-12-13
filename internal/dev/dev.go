@@ -55,12 +55,17 @@ type Options struct {
 	Declared npm.Manifest
 	CDN      string
 	Log      *slog.Logger
-	// Check type-checks the app, returning one line per error, as udone check
-	// prints them. Serve calls it in the background when it starts and after a
-	// source changes, and prints the errors to Out when they change. Nil
-	// checks nothing.
-	Check func(ctx context.Context) ([]string, error)
-	Out   io.Writer // for the type errors
+	// Check checks the app. Serve calls it in the background when it starts
+	// and after a source changes, and prints what it found to Out when it
+	// changes. Nil checks nothing.
+	Check func(ctx context.Context) (Checked, error)
+	Out   io.Writer // for what Check finds
+}
+
+// Checked is what Options.Check found in the app.
+type Checked struct {
+	Errors   []string // the type errors, one a line, as udone check prints them
+	Browsers string   // the browsers that run the app, as "Runs in Chrome 111, Safari 16.4"; empty: unknown
 }
 
 type server struct {
@@ -262,12 +267,13 @@ func ask(asked chan struct{}) {
 // maxTypeErrors is how many type errors dev prints; udone check prints all.
 const maxTypeErrors = 10
 
-// check type-checks the app whenever asked, until ctx is done, and prints
-// the type errors to out when they are not those it printed last: the block
-// printed last is the app's errors now. A failure to check is a warning,
-// given once until it changes.
-func (s *server) check(ctx context.Context, check func(context.Context) ([]string, error), out io.Writer) {
-	var printed []string
+// check checks the app whenever asked, until ctx is done, and prints what
+// it found to out when it is not what it printed last: the type errors as a
+// block, and the browsers that run the app as a line, so that the block and
+// the line printed last are where the app stands. A failure to check is a
+// warning, given once until it changes.
+func (s *server) check(ctx context.Context, check func(context.Context) (Checked, error), out io.Writer) {
+	var printed Checked
 	var failed string
 	for {
 		select {
@@ -275,7 +281,7 @@ func (s *server) check(ctx context.Context, check func(context.Context) ([]strin
 			return
 		case <-s.checks:
 		}
-		lines, err := check(ctx)
+		found, err := check(ctx)
 		if ctx.Err() != nil {
 			return
 		}
@@ -287,13 +293,23 @@ func (s *server) check(ctx context.Context, check func(context.Context) ([]strin
 			continue
 		}
 		failed = ""
-		if slices.Equal(lines, printed) {
+		var b strings.Builder
+		if !slices.Equal(found.Errors, printed.Errors) {
+			b.WriteString(typeErrors(found.Errors))
+		}
+		if found.Browsers == "" {
+			found.Browsers = printed.Browsers // unknown now: what was printed stands
+		}
+		if found.Browsers != printed.Browsers {
+			b.WriteString(found.Browsers + "\n")
+		}
+		printed = found
+		if b.Len() == 0 {
 			continue
 		}
-		if _, err := io.WriteString(out, typeErrors(lines)); err != nil {
+		if _, err := io.WriteString(out, b.String()); err != nil {
 			s.log.Debug("type check", "err", err) // not actionable: the terminal has gone
 		}
-		printed = lines
 	}
 }
 
