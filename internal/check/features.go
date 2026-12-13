@@ -125,8 +125,19 @@ func (f finder) status(id *ast.Node) (baseline.Status, bool) {
 // type the object's type extends, then by where it is declared. A member of
 // the global object, such as window.fetch, is also looked up as a global.
 func (f finder) keys(id *ast.Node, symbol *ast.Symbol) []string {
-	name := id.Text()
 	parent := id.Parent
+	switch {
+	case ast.IsPropertyAccessExpression(parent) && parent.Name() == id:
+		return f.memberKeys(parent.Expression(), id.Text(), symbol)
+	case symbol.Parent == nil: // a global, such as fetch or ResizeObserver
+		return globalKeys(id.Text(), ast.IsNewExpression(parent) && parent.Expression() == id)
+	}
+	return nil
+}
+
+// memberKeys are those that may name name, a member of object whose symbol
+// is symbol, most specific first, as keys says.
+func (f finder) memberKeys(object *ast.Node, name string, symbol *ast.Symbol) []string {
 	var keys []string
 	add := func(owner string) {
 		owner = strings.TrimSuffix(owner, "Constructor") // ArrayConstructor holds Array's statics
@@ -135,39 +146,42 @@ func (f finder) keys(id *ast.Node, symbol *ast.Symbol) []string {
 			keys = append(keys, "javascript.builtins.TypedArray."+name)
 		}
 	}
-	switch {
-	case ast.IsPropertyAccessExpression(parent) && parent.Name() == id:
-		object := parent.Expression()
-		if ast.IsIdentifier(object) {
-			if s := f.checker.GetSymbolAtLocation(object); s != nil && s.Parent == nil && f.inLib(s) {
-				add(object.Text()) // a global, such as console or CSS
-			}
-		} else if ast.IsPropertyAccessExpression(object) && ast.IsIdentifier(object.Expression()) {
-			if s := f.checker.GetSymbolAtLocation(object.Expression()); s != nil && s.Parent == nil && f.inLib(s) {
-				add(object.Expression().Text() + "." + object.Name().Text())
-			}
+	if ast.IsIdentifier(object) {
+		if s := f.checker.GetSymbolAtLocation(object); s != nil && s.Parent == nil && f.inLib(s) {
+			add(object.Text()) // a global, such as console or CSS
 		}
-		for _, owner := range f.typeNames(f.checker.GetTypeAtLocation(object)) {
-			add(owner)
+	} else if ast.IsPropertyAccessExpression(object) && ast.IsIdentifier(object.Expression()) {
+		if s := f.checker.GetSymbolAtLocation(object.Expression()); s != nil && s.Parent == nil && f.inLib(s) {
+			add(object.Expression().Text() + "." + object.Name().Text())
 		}
-		if symbol.Parent != nil {
-			if symbol.Parent.Parent != nil && symbol.Parent.Parent.Name != "" {
-				add(symbol.Parent.Parent.Name + "." + symbol.Parent.Name)
-			}
-			add(symbol.Parent.Name)
+	}
+	for _, owner := range f.typeNames(f.checker.GetTypeAtLocation(object)) {
+		add(owner)
+	}
+	if symbol.Parent != nil {
+		if symbol.Parent.Parent != nil && symbol.Parent.Parent.Name != "" {
+			add(symbol.Parent.Parent.Name + "." + symbol.Parent.Name)
 		}
-		// Declared by the global object itself, or by a mixin of it, such as
-		// WindowOrWorkerGlobalScope.
-		if symbol.Parent == nil || strings.HasSuffix(symbol.Parent.Name, "GlobalScope") {
-			keys = append(keys, "api."+name, "javascript.builtins."+name)
-		}
-	case symbol.Parent == nil: // a global, such as fetch or ResizeObserver
-		if ast.IsNewExpression(parent) && parent.Expression() == id {
-			add(name) // its constructor
-		}
+		add(symbol.Parent.Name)
+	}
+	// Declared by the global object itself, or by a mixin of it, such as
+	// WindowOrWorkerGlobalScope.
+	if symbol.Parent == nil || strings.HasSuffix(symbol.Parent.Name, "GlobalScope") {
 		keys = append(keys, "api."+name, "javascript.builtins."+name)
 	}
 	return keys
+}
+
+// globalKeys are those that may name the global name, its constructor first
+// when constructed. browser-compat-data names a global of window alone, such
+// as requestIdleCallback, by Window, and one of workers too, such as fetch,
+// by itself.
+func globalKeys(name string, constructed bool) []string {
+	var keys []string
+	if constructed {
+		keys = append(keys, "api."+name+"."+name, "javascript.builtins."+name+"."+name)
+	}
+	return append(keys, "api."+name, "javascript.builtins."+name, "api.Window."+name)
 }
 
 // typeNames are the names of t's interfaces from TypeScript's own

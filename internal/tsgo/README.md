@@ -9,4 +9,4 @@ go run ./internal/tsgo/sync                      # again at VERSION
 go run ./internal/tsgo/sync -version <version>   # at another version, recorded in VERSION
 ```
 
-udone's own changes to the copy are in `patches/`, which sync applies after copying, in order. There is one: `hover.patch` lets udonels add the Baseline of a web feature to TypeScript's hover. Keep them small, and change the copy only through them.
+udone's own changes to the copy are in `patches/`, which sync applies after copying, in the order of their names: `1-hover.patch` lets udonels add the Baseline of a web feature to TypeScript's hover, and `2-completion.patch` to its completions. Keep them small, and change the copy only through them: make a change as a patch with `git diff` from the root of udone's module, against the copy sync makes without it.

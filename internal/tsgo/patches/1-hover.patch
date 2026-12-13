@@ -1,5 +1,6 @@
 diff --git a/internal/tsgo/ls/udone_position.go b/internal/tsgo/ls/udone_position.go
 new file mode 100644
+index 0000000..500000c
 --- /dev/null
 +++ b/internal/tsgo/ls/udone_position.go
 @@ -0,0 +1,27 @@
@@ -75,6 +76,7 @@ index c78db4b..869a522 100644
  func (s *Server) handlePrepareRename(ctx context.Context, languageService *ls.LanguageService, params *lsproto.PrepareRenameParams) (lsproto.PrepareRenameResponse, error) {
 diff --git a/internal/tsgo/lsp/udone_hover.go b/internal/tsgo/lsp/udone_hover.go
 new file mode 100644
+index 0000000..2f7cee1
 --- /dev/null
 +++ b/internal/tsgo/lsp/udone_hover.go
 @@ -0,0 +1,30 @@
@@ -95,7 +97,7 @@ new file mode 100644
 +// Where hover gives nothing, or TypeScript has no hover in Markdown to add to,
 +// it is resp.
 +func withHover(ctx context.Context, resp lsproto.HoverResponse, hover func(context.Context, *ls.LanguageService, *lsproto.HoverParams) string, languageService *ls.LanguageService, params *lsproto.HoverParams) lsproto.HoverResponse {
-+	if hover == nil || resp.Hover == nil || resp.Hover.Contents.MarkupContent == nil {
++	if hover == nil || resp.Hover == nil || resp.Hover.Contents.MarkupContent == nil || resp.Hover.Contents.MarkupContent.Kind != lsproto.MarkupKindMarkdown {
 +		return resp
 +	}
 +	more := hover(ctx, languageService, params)

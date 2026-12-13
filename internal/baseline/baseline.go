@@ -287,6 +287,20 @@ func (s Status) baselineName() string {
 	return "Baseline"
 }
 
+// Brief is a few words on how available s is, for where there is room for
+// little, as beside a completion: "Baseline 2025" when newly available,
+// "Limited availability" when not in every browser of Baseline, and nothing
+// when widely available, as most of the web platform is.
+func (s Status) Brief() string {
+	switch s.Level {
+	case Newly:
+		return s.baselineName()
+	case Limited:
+		return "Limited availability"
+	}
+	return ""
+}
+
 // year is the year of date, or empty when it has none.
 func year(date string) string {
 	date = strings.TrimPrefix(date, "≤")

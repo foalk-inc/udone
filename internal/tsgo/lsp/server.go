@@ -58,6 +58,9 @@ type ServerOptions struct {
 	// Hover, when set, gives Markdown to show after TypeScript's own hover,
 	// or nothing. (udone)
 	Hover func(ctx context.Context, languageService *ls.LanguageService, params *lsproto.HoverParams) string
+	// Completion, when set, may add to the items of TypeScript's completion
+	// list, in place. (udone)
+	Completion func(ctx context.Context, languageService *ls.LanguageService, params *lsproto.CompletionParams, items []*lsproto.CompletionItem)
 }
 
 func NewServer(opts *ServerOptions) *Server {
@@ -81,6 +84,7 @@ func NewServer(opts *ServerOptions) *Server {
 		npmInstall:            opts.NpmInstall,
 		spawn:                 opts.Spawn,
 		hover:                 opts.Hover,
+		completion:            opts.Completion,
 		startWatchdog:         opts.SetParentProcessID,
 		initComplete:          make(chan struct{}),
 		progressDelay:         opts.ProgressDelay,
@@ -255,6 +259,8 @@ type Server struct {
 	startWatchdog func(parentPID int)
 
 	flakeLogging lsproto.DiagnosticFlakeLogLevel
+
+	completion func(context.Context, *ls.LanguageService, *lsproto.CompletionParams, []*lsproto.CompletionItem) // udone
 }
 
 func (s *Server) Session() *project.Session { return s.session }
@@ -2118,12 +2124,17 @@ func (s *Server) handleTypeDefinition(ctx context.Context, ls *ls.LanguageServic
 }
 
 func (s *Server) handleCompletion(ctx context.Context, languageService *ls.LanguageService, params *lsproto.CompletionParams) (lsproto.CompletionResponse, error) {
-	return languageService.ProvideCompletion(
+	resp, err := languageService.ProvideCompletion(
 		ctx,
 		params.TextDocument.Uri,
 		params.Position,
 		params.Context,
 	)
+	if err != nil {
+		return resp, err
+	}
+	withCompletion(ctx, resp, s.completion, languageService, params) // udone
+	return resp, nil
 }
 
 func (s *Server) handleCompletionItemResolve(ctx context.Context, params *lsproto.CompletionItem, reqMsg *lsproto.RequestMessage) (lsproto.CompletionResolveResponse, error) {

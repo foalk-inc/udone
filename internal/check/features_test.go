@@ -46,7 +46,8 @@ const data = `{
     "css.properties.container-type": {"kind": "feature", "name": "css.properties.container-type", "status": {"by_compat_key": {"css.properties.container-type": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "css.properties.container-type.inline-size": {"kind": "feature", "name": "css.properties.container-type.inline-size", "status": {"by_compat_key": {"css.properties.container-type.inline-size": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "css.types.color.light-dark": {"kind": "feature", "name": "css.types.color.light-dark", "status": {"by_compat_key": {"css.types.color.light-dark": {"baseline": "high", "support": {"chrome": "1"}}}}},
-    "css.properties.color": {"kind": "feature", "name": "css.properties.color", "status": {"by_compat_key": {"css.properties.color": {"baseline": "high", "support": {"chrome": "1"}}}}}
+    "css.properties.color": {"kind": "feature", "name": "css.properties.color", "status": {"by_compat_key": {"css.properties.color": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "api.Window.requestIdleCallback": {"kind": "feature", "name": "api.Window.requestIdleCallback", "status": {"by_compat_key": {"api.Window.requestIdleCallback": {"baseline": "high", "support": {"chrome": "1"}}}}}
   }
 }`
 
@@ -302,7 +303,7 @@ func TestCheck_Needs(t *testing.T) {
 }
 
 func TestFeatureAt(t *testing.T) {
-	const main = "const n = [1].at(0);\ndocument.startViewTransition();\nlet o: ResizeObserver | undefined;\nconsole.info(n, o);\nexport {};"
+	const main = "const n = [1].at(0);\ndocument.startViewTransition();\nlet o: ResizeObserver | undefined;\nconsole.info(n, o);\nrequestIdleCallback(() => {});\nexport {};"
 	tests := map[string]struct {
 		at   string // the text at whose start, plus offset, the editor hovers
 		off  int
@@ -313,6 +314,7 @@ func TestFeatureAt(t *testing.T) {
 		"its object, not a feature": {at: "document", off: 2},
 		"a type":                    {at: "ResizeObserver", off: 1},
 		"a literal":                 {at: "0)", off: 0},
+		"a global of window alone":  {at: "requestIdleCallback", want: "api.Window.requestIdleCallback"},
 		// As TypeScript's own hover, whose text this follows: an editor
 		// asks for the character after a name too.
 		"just after a method": {at: "(0)", want: "javascript.builtins.Array.at"},

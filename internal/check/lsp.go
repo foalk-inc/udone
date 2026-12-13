@@ -19,7 +19,9 @@ import (
 // as Check does: the packages in the lock's tree, as the app's node_modules,
 // and udone's options in place of the app's tsconfig.json, so the app needs
 // no file for it. With c.Features, a hover over a feature of the web platform
-// also shows its Baseline, as caniuse.com does. logs gets the server's own log.
+// also shows its Baseline, as caniuse.com does, and a completion of one notes
+// it when the feature is not yet widely available. logs gets the server's own
+// log.
 func Serve(ctx context.Context, c Config, in io.Reader, out, logs io.Writer) error {
 	app := filepath.ToSlash(c.AppDir)
 	// The server looks for tsconfig.json; udone's stands in for the app's,
@@ -39,6 +41,14 @@ func Serve(ctx context.Context, c Config, in io.Reader, out, logs io.Writer) err
 		// packages, never from npm at the editor's request.
 		Hover: func(ctx context.Context, languageService *ls.LanguageService, params *lsproto.HoverParams) string {
 			return featureHover(ctx, languageService, params, c.Features)
+		},
+		Completion: func(ctx context.Context, languageService *ls.LanguageService, params *lsproto.CompletionParams, items []*lsproto.CompletionItem) {
+			if c.Features == nil {
+				return
+			}
+			if file, pos, ok := languageService.FileAndPosition(params.TextDocument.Uri, params.Position); ok {
+				FeatureCompletions(ctx, languageService.GetProgram(), file, pos, items, c.Features)
+			}
 		},
 	})
 	err = s.Run(ctx)

@@ -2,6 +2,7 @@ package check_test
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/foalk-inc/udone/internal/apptest"
+	"github.com/foalk-inc/udone/internal/baseline"
 	"github.com/foalk-inc/udone/internal/check"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -103,30 +105,9 @@ func TestServe(t *testing.T) {
 	// before console.log, as an editor counts the hover's position.
 	main := "import { add } from \"kit\";\nconst n: string = add(1, 2);\nconsole.log(n);\nconst s = \"😀\"; console.log(s);\n"
 	app := apptest.App(t, map[string]string{"src/main.ts": main})
-	serverIn, toServer := io.Pipe()
-	fromServer, serverOut := io.Pipe()
-	done := make(chan error, 1)
-	go func() {
-		err := check.Serve(t.Context(), check.Config{AppDir: app, PkgDir: tree, Features: features(t)}, serverIn, serverOut, io.Discard)
-		done <- errors.Join(err, serverOut.Close())
-	}()
-	c := &client{t: t, in: toServer, out: bufio.NewReader(fromServer)}
+	c := serve(t, check.Config{AppDir: app, PkgDir: tree, Features: features(t)})
 	file := uri(filepath.Join(app, "src", "main.ts"))
-
-	id := c.request("initialize", map[string]any{
-		"processId": nil,
-		"rootUri":   uri(app),
-		"capabilities": map[string]any{
-			"textDocument": map[string]any{
-				"hover": map[string]any{"contentFormat": []string{"markdown", "plaintext"}},
-			},
-		},
-	})
-	c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
-	c.send(map[string]any{"method": "initialized", "params": map[string]any{}})
-	c.send(map[string]any{"method": "textDocument/didOpen", "params": map[string]any{
-		"textDocument": map[string]any{"uri": file, "languageId": "typescript", "version": 1, "text": main},
-	}})
+	c.open(file, main)
 
 	t.Run("the type errors, as check finds them", func(t *testing.T) {
 		id := c.request("textDocument/diagnostic", map[string]any{"textDocument": map[string]any{"uri": file}})
@@ -167,18 +148,91 @@ func TestServe(t *testing.T) {
 		})
 	}
 
-	id = c.request("shutdown", nil)
-	c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
-	c.send(map[string]any{"method": "exit"})
+}
+
+// serve starts the server for c's app, as an editor does, and stops it at the
+// end of the test, as an editor does when it exits.
+func serve(t *testing.T, conf check.Config) *client {
+	t.Helper()
+	serverIn, toServer := io.Pipe()
+	fromServer, serverOut := io.Pipe()
+	done := make(chan error, 1)
+	// Not t.Context, which ends before the cleanup that ends the server as
+	// an editor does.
+	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		// What the server still writes, which would otherwise block it.
-		_, err := io.Copy(io.Discard, fromServer)
-		assert.NoError(t, err)
+		err := check.Serve(ctx, conf, serverIn, serverOut, io.Discard)
+		done <- errors.Join(err, serverOut.Close())
 	}()
-	select {
-	case err := <-done:
-		assert.NoError(t, err)
-	case <-time.After(30 * time.Second):
-		t.Fatal("the server did not stop at exit")
+	c := &client{t: t, in: toServer, out: bufio.NewReader(fromServer)}
+	id := c.request("initialize", map[string]any{
+		"processId": nil,
+		"rootUri":   uri(conf.AppDir),
+		"capabilities": map[string]any{
+			"textDocument": map[string]any{
+				"hover":      map[string]any{"contentFormat": []string{"markdown", "plaintext"}},
+				"completion": map[string]any{"completionItem": map[string]any{"labelDetailsSupport": true}},
+			},
+		},
+	})
+	c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+	c.send(map[string]any{"method": "initialized", "params": map[string]any{}})
+	t.Cleanup(func() {
+		defer cancel()
+		id := c.request("shutdown", nil)
+		c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+		c.send(map[string]any{"method": "exit"})
+		go func() {
+			// What the server still writes, which would otherwise block it.
+			_, err := io.Copy(io.Discard, fromServer)
+			assert.NoError(t, err)
+		}()
+		select {
+		case err := <-done:
+			assert.NoError(t, err)
+		case <-time.After(30 * time.Second):
+			t.Fatal("the server did not stop at exit")
+		}
+	})
+	return c
+}
+
+// open opens the document at uri, with text, as an editor does.
+func (c *client) open(uri, text string) {
+	c.send(map[string]any{"method": "textDocument/didOpen", "params": map[string]any{
+		"textDocument": map[string]any{"uri": uri, "languageId": "typescript", "version": 1, "text": text},
+	}})
+}
+
+func TestServe_Completion(t *testing.T) {
+	main := "document.\nexport {};\n"
+	app := apptest.App(t, map[string]string{"src/main.ts": main})
+	d, err := baseline.Parse([]byte(availability))
+	require.NoError(t, err)
+	c := serve(t, check.Config{AppDir: app, PkgDir: t.TempDir(), Features: d})
+	file := uri(filepath.Join(app, "src", "main.ts"))
+	c.open(file, main)
+
+	id := c.request("textDocument/completion", map[string]any{
+		"textDocument": map[string]any{"uri": file}, "position": map[string]any{"line": 0, "character": 9},
+		"context": map[string]any{"triggerKind": 2, "triggerCharacter": "."},
+	})
+	m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+
+	var list struct {
+		Items []struct {
+			Label        string
+			LabelDetails *struct{ Description string }
+		}
 	}
+	require.NoError(t, json.Unmarshal(m.Result, &list), string(m.Result))
+	descriptions := map[string]string{}
+	for _, item := range list.Items {
+		if item.LabelDetails != nil {
+			descriptions[item.Label] = item.LabelDetails.Description
+		}
+	}
+	assert.Equal(t, "Baseline 2025", descriptions["startViewTransition"])
+	assert.Equal(t, "Limited availability", descriptions["adoptNode"])
+	assert.NotContains(t, descriptions, "createElement", "a feature widely available is left as it is")
 }
