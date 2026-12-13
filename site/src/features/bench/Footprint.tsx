@@ -72,7 +72,7 @@ export default function Footprint() {
         <Tree title="udone" entries={udoneTree} />
       </div>
       <div class="footprint-copy">
-        <h3>No node_modules</h3>
+        <h3>Disk per worktree</h3>
         <p class="footprint-times">
           {times.toLocaleString("en")}× less on disk
         </p>
