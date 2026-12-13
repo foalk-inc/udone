@@ -162,10 +162,19 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		LegalComments: api.LegalCommentsNone,
 		LogLevel:      api.LogLevelSilent,
 		TsconfigRaw:   compat.Tsconfig(appDir),
-		Plugins:       []api.Plugin{appModules(ctx, c, env, appDir, relEntries, made)},
+		Plugins:       []api.Plugin{appModules(ctx, c, env, appDir, relEntries, made, nil)},
 	})
 	if len(result.Errors) > 0 {
 		return nil, bundleError(appDir, result.Errors[0])
+	}
+	if len(entries) == 1 {
+		var meta metaInputs
+		if err := json.Unmarshal([]byte(result.Metafile), &meta); err != nil {
+			return nil, err
+		}
+		if ok, err := split(ctx, c, env, appDir, outDir, relEntries[0], &meta, made); err != nil || ok {
+			return made, err
+		}
 	}
 	// Without code splitting, and with every other file external, the one
 	// entry makes one file.
@@ -198,11 +207,15 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 // appModules resolves and loads the app's modules for esbuild, as the
 // browser would find them: by the exact file an import names. It notes in
 // made the packages they import, as importmap.WalkApp finds them, and whether
-// it rewrote one.
-func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string, entries []string, made *bundled) api.Plugin {
+// it rewrote one. With s, it builds the chunks s plans, each holding only its
+// own modules.
+func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string, entries []string, made *bundled, s *splitter) api.Plugin {
 	var mu sync.Mutex
 	return api.Plugin{Name: "app", Setup: func(b api.PluginBuild) {
 		resolve := compat.Resolver(b, appDir)
+		if s != nil {
+			s.setup(b, appDir)
+		}
 		b.OnResolve(api.OnResolveOptions{Filter: `^app$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 			if args.Kind != api.ResolveEntryPoint {
 				return api.OnResolveResult{}, nil
@@ -271,6 +284,8 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 					return api.OnResolveResult{Path: styleMark + rel, External: true}, nil
 				}
 				return api.OnResolveResult{Path: rel, Namespace: styleNamespace, SideEffects: api.SideEffectsFalse}, nil
+			case module(file) && s != nil:
+				return s.resolve(appDir, rel, file, args), nil
 			case module(file):
 				return api.OnResolveResult{Path: file}, nil
 			}

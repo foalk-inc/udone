@@ -236,8 +236,9 @@ func TestBuild_Modules(t *testing.T) {
 				"main.tsx": `const { lazy } = await import("./Lazy.tsx"); console.log(lazy);`,
 				"Lazy.tsx": `export const lazy = "lazy module";`,
 			},
-			want:    []string{`"lazy module"`},
-			wantNot: []string{"Lazy."},
+			// The module is a chunk of its own, which the import() loads.
+			want:    []string{`await import("./Lazy.`},
+			wantNot: []string{`"lazy module"`},
 		},
 		"other files": {
 			files: map[string]string{
@@ -257,7 +258,7 @@ func TestBuild_Modules(t *testing.T) {
 		},
 		"modules without import or export": {
 			files: map[string]string{
-				"main.tsx":      `import "./vendor/umd.js"; import("./side.js");`,
+				"main.tsx":      `import "./vendor/umd.js"; import "./side.js";`,
 				"vendor/umd.js": `(function (root, f) { if (typeof module === "object" && module.exports) module.exports = f(); else root.Lib = f(); })(globalThis, () => 1);`,
 				"side.js":       `console.log("side", this);`,
 			},
