@@ -83,8 +83,9 @@ type Map struct {
 	Relative []string `json:"relative,omitempty"`
 	// Styles lists, sorted, the specifiers in Imports whose file is a style
 	// sheet, as "react-day-picker/style.css", which the app imports as
-	// bundlers let it. The import map sends each to a module that adds the
-	// sheet to the page, at StylePath.
+	// bundlers let it, or a style sheet of the app @imports. The import map
+	// sends each to a module that adds the sheet to the page, at StylePath;
+	// Sheet points the app's @import at the file.
 	Styles []string `json:"styles,omitempty"`
 	// Preload, in the production map only, lists, sorted, the ES module files
 	// its entries reach through static imports. A page can declare them up
@@ -267,6 +268,10 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	if err != nil {
 		return nil, err
 	}
+	sheets, err := sheetEntries(appDir)
+	if err != nil {
+		return nil, err
+	}
 	type found struct {
 		barrel *Barrel
 		entry  string
@@ -275,8 +280,9 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	barrels := map[string]found{}       // by specifier; a nil barrel loads as it is
 	fromPackages := map[string]string{} // by specifier, a package that imports it
 	result := api.Build(api.BuildOptions{
-		EntryPoints:   starts,
-		AbsWorkingDir: pkgDir,
+		EntryPoints:         starts,
+		EntryPointsAdvanced: sheets,
+		AbsWorkingDir:       pkgDir,
 		NodePaths:     []string{pkgDir},
 		Bundle:        true, Write: false, Metafile: true, Outdir: "unused",
 		Platform: api.PlatformBrowser, Format: api.FormatESModule,
@@ -286,7 +292,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		TsconfigRaw: compat.Tsconfig(appDir),
 		Plugins: []api.Plugin{{Name: "compiled", Setup: func(b api.PluginBuild) {
 			resolveApp := compat.Resolver(b, appDir)
-			styleSheetsAlone(b, pkgDir)
+			styleSheetsAlone(b, appDir, pkgDir)
 			if slices.Contains(plugins, PreactCompatPlugin) {
 				b.OnResolve(api.OnResolveOptions{Filter: compatFilter}, toPreactCompat(b))
 			}
@@ -499,7 +505,26 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 			shown = importer
 		}
 		if ofApp && path.Ext(file) == ".css" {
-			continue // the browser, or Tailwind, loads what it refers to
+			// The browser, or Tailwind, loads what it refers to; but for the
+			// packages' sheets it @imports, dev and build point it at their
+			// files, which the record has in Styles.
+			for _, imp := range input.Imports {
+				if imp.Kind != "import-rule" || imp.External || !filepath.IsLocal(imp.Path) {
+					continue // not a package's
+				}
+				target, err := versioned(imp.Path)
+				if err != nil {
+					return nil, err
+				}
+				if old, ok := made.Imports[imp.Original]; ok && old != target {
+					return nil, fmt.Errorf("%q resolves to both %s and %s", imp.Original, old, target)
+				}
+				made.Imports[imp.Original] = target
+				if !slices.Contains(made.Styles, imp.Original) {
+					made.Styles = append(made.Styles, imp.Original)
+				}
+			}
+			continue
 		}
 		if compat.IsAsset(file) {
 			if !ofApp {
@@ -791,11 +816,16 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 	if err != nil {
 		return nil, err
 	}
+	sheets, err := sheetEntries(appDir)
+	if err != nil {
+		return nil, err
+	}
 	var mu sync.Mutex
 	found := map[string]bool{}
 	result := api.Build(api.BuildOptions{
-		EntryPoints:   entries,
-		AbsWorkingDir: appDir,
+		EntryPoints:         entries,
+		EntryPointsAdvanced: sheets,
+		AbsWorkingDir:       appDir,
 		Bundle:        true, Write: false, Metafile: true, Outdir: "unused",
 		EntryNames: "[dir]/[name]-[hash]", // a.ts and a.tsx must not collide
 		Platform:   api.PlatformBrowser, Format: api.FormatESModule,
@@ -804,7 +834,7 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 		TsconfigRaw: compat.Tsconfig(appDir),
 		Plugins: []api.Plugin{{Name: "imports", Setup: func(b api.PluginBuild) {
 			resolveApp := compat.Resolver(b, appDir)
-			styleSheetsAlone(b, "")
+			styleSheetsAlone(b, appDir, "")
 			b.OnResolve(api.OnResolveOptions{Filter: `^[^./]`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				switch args.Kind {
 				case api.ResolveEntryPoint:
@@ -959,15 +989,21 @@ func referenced(file, url string) (string, bool) {
 }
 
 // styleSheetsAlone keeps the walk from following what a style sheet refers to:
-// the browser, or Tailwind, loads that, not the import map. But a style
-// sheet of a package below pkgDir, unless it is "", is walked through its
-// relative @import rules, so that the record has each sheet it pulls in.
-func styleSheetsAlone(b api.PluginBuild, pkgDir string) {
+// the browser, or Tailwind, loads that, not the import map. But a plain
+// style sheet of the app below appDir is walked through its @import rules of
+// packages' sheets, as sheetImport resolves them, and a style sheet of a
+// package below pkgDir, unless it is "", through its relative ones, so that
+// the record has each sheet the app's sheets pull in.
+func styleSheetsAlone(b api.PluginBuild, appDir, pkgDir string) {
 	b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 		switch args.Kind {
 		case api.ResolveCSSImportRule:
-			if rel, err := filepath.Rel(pkgDir, args.Importer); pkgDir != "" && err == nil && filepath.IsLocal(rel) && strings.HasPrefix(args.Path, ".") {
-				return api.OnResolveResult{}, nil
+			if rel, err := filepath.Rel(pkgDir, args.Importer); pkgDir != "" && err == nil && filepath.IsLocal(rel) {
+				if strings.HasPrefix(args.Path, ".") {
+					return api.OnResolveResult{}, nil
+				}
+			} else if result, ok, err := sheetImport(appDir, pkgDir, args); ok {
+				return result, err
 			}
 			return api.OnResolveResult{Path: args.Path, External: true}, nil
 		case api.ResolveCSSURLToken, api.ResolveCSSComposesFrom:
