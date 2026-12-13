@@ -37,7 +37,7 @@ func makeIcons(t *testing.T, manifest, entry, main string) *importmap.Record {
 	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, []npm.Package{p}))
 	app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": main})
 
-	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{p}, nil)
+	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{p}, nil, nil)
 
 	require.NoError(t, err)
 	return made
@@ -202,10 +202,36 @@ func TestMake_Barrel_ImportedByAPackage(t *testing.T) {
 		"src/main.tsx": `import { A } from "icons"; import { widget } from "widget"; console.log(A, widget);`,
 	})
 
-	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil)
+	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil, nil)
 
 	require.NoError(t, err)
 	assert.Empty(t, made.Barrels)
 	assert.Empty(t, made.Production.Barrels)
 	assert.Equal(t, "icons@1.0.0/index.js", made.Imports["icons"])
+}
+
+// A JSR package that is a barrel gets its wrapper under the name the app
+// imports it by.
+func TestMake_Barrel_JSR(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	p, _ := npmtest.Package(t, "@jsr/x__icons", "1.0.0", map[string]string{
+		"package.json": `{"name":"@jsr/x__icons","type":"module","exports":"./index.js","sideEffects":false}`,
+		"index.js":     barrelEntry,
+		"a.js":         `export default "a";`,
+		"b.js":         `export default "b";`,
+		"helper.js":    `export const helper = 1;`,
+	})
+	cache := t.TempDir()
+	tree := filepath.Join(cache, "tree")
+	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, []npm.Package{p}))
+	app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": `import { A } from "@x/icons"; console.log(A);`})
+	jsr := map[string]string{"@x/icons": "@jsr/x__icons"}
+
+	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{p}, jsr, nil)
+
+	require.NoError(t, err)
+	require.Contains(t, made.Barrels, "@x/icons")
+	assert.Equal(t, "@jsr/x__icons@1.0.0/a.js", made.Imports["udone:@jsr/x__icons/a.js"])
+	assert.NotContains(t, made.Integrity, "@jsr/x__icons@1.0.0/b.js", "the app does not use B")
 }

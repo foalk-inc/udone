@@ -23,8 +23,33 @@ import (
 	"github.com/foalk-inc/udone/internal/offline"
 )
 
-// Registry is the public npm registry.
-const Registry = "https://registry.npmjs.org/"
+// Registries are where packages are resolved and fetched from, each URL
+// ending in "/".
+type Registries struct {
+	NPM string // every package but JSR's
+	// JSR is JSR's npm-compatible registry, of the packages named JSRScope.
+	JSR string
+}
+
+// Public are the public registries.
+var Public = Registries{NPM: "https://registry.npmjs.org/", JSR: "https://npm.jsr.io/"}
+
+// JSRScope is the scope JSR's registry publishes its packages under.
+const JSRScope = "@jsr/"
+
+// of is the registry of the package name.
+func (r Registries) of(name string) string {
+	if strings.HasPrefix(name, JSRScope) {
+		return r.JSR
+	}
+	return r.NPM
+}
+
+// OfJSR reports whether p is a package of JSR's registry, which CDNs such as
+// jsDelivr do not serve.
+func OfJSR(p Package) bool {
+	return strings.HasPrefix(p.Name, JSRScope)
+}
 
 // Package is one resolved package version.
 type Package struct {
@@ -49,26 +74,26 @@ type named interface {
 	ID() string
 }
 
-// Client talks to one registry.
+// Client talks to the registries.
 type Client struct {
-	registry string
-	resolver resolver
-	minAge   time.Duration // versions published more recently are ignored
-	kept     string        // where Resolve keeps what a frozen lock resolves to; "" keeps nothing
-	http     *http.Client
-	log      *slog.Logger
+	registries Registries
+	resolver   resolver
+	minAge     time.Duration // versions published more recently are ignored
+	kept       string        // where Resolve keeps what a frozen lock resolves to; "" keeps nothing
+	http       *http.Client
+	log        *slog.Logger
 	// unpacking is held by Fetch and FetchTypes: dev may call them from two
 	// goroutines at once, which would unpack into one directory.
 	unpacking sync.Mutex
 }
 
-// NewClient returns a client for registry (ending in "/") that resolves with
-// r and ignores versions younger than minAge; 0 allows any. If r has an ID
-// method and kept is not empty, what a frozen lock resolves to is kept there,
-// so that the next command with the same lock need not run r.
-func NewClient(registry string, r resolver, minAge time.Duration, kept string, log *slog.Logger) *Client {
+// NewClient returns a client for registries that resolves with r and ignores
+// versions younger than minAge; 0 allows any. If r has an ID method and kept
+// is not empty, what a frozen lock resolves to is kept there, so that the next
+// command with the same lock need not run r.
+func NewClient(registries Registries, r resolver, minAge time.Duration, kept string, log *slog.Logger) *Client {
 	return &Client{
-		registry: registry, resolver: r, minAge: minAge, kept: kept,
+		registries: registries, resolver: r, minAge: minAge, kept: kept,
 		http: &http.Client{Timeout: 2 * time.Minute}, log: log,
 	}
 }
@@ -80,7 +105,11 @@ func (c *Client) Resolve(ctx context.Context, reqs []string, lock []byte, frozen
 	if reqs == nil {
 		reqs = []string{} // no dependencies: the resolver expects a list, not null
 	}
-	input := map[string]any{"reqs": reqs, "frozen": frozen}
+	input := map[string]any{
+		"reqs": reqs, "frozen": frozen,
+		// js.lock records the tarball of each package of JSR's registry.
+		"registries": map[string]string{strings.TrimSuffix(JSRScope, "/"): c.registries.JSR},
+	}
 	if lock != nil {
 		input["lock"] = string(lock)
 	}
@@ -125,13 +154,30 @@ func (c *Client) Resolve(ctx context.Context, reqs []string, lock []byte, frozen
 			if _, ok := packuments[name]; ok {
 				return nil, nil, fmt.Errorf("resolver asked for %s twice", name)
 			}
-			body, err := c.get(ctx, c.registry+url.PathEscape(name), accept)
+			body, err := c.get(ctx, c.registries.of(name)+url.PathEscape(name), accept)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, notOnNPM(name, err)
 			}
 			packuments[name] = body
 		}
 	}
+}
+
+// notOnNPM says, of a scoped package that the npm registry does not have, how
+// to declare it if it is a package of JSR.
+func notOnNPM(name string, err error) error {
+	var status statusError
+	if !errors.As(err, &status) || status != http.StatusNotFound || !strings.HasPrefix(name, "@") || strings.HasPrefix(name, JSRScope) {
+		return err
+	}
+	return fmt.Errorf(`%w (if %s is a package of JSR, declare it in package.json as "%s": "jsr:<range>")`, err, name, name)
+}
+
+// statusError is a response's status that asking again does not change.
+type statusError int
+
+func (s statusError) Error() string {
+	return fmt.Sprintf("%d %s", int(s), http.StatusText(int(s)))
 }
 
 // resolution is the resolver's answer.
@@ -184,7 +230,7 @@ func (c *Client) get(ctx context.Context, url, accept string) ([]byte, error) {
 			last = fmt.Errorf("GET %s: %w", url, err)
 			continue
 		}
-		last = fmt.Errorf("GET %s: %d %s", url, status, http.StatusText(status))
+		last = fmt.Errorf("GET %s: %w", url, statusError(status))
 		if status >= 400 && status < 500 && status != http.StatusTooManyRequests {
 			return nil, last // asking again gives the same answer
 		}

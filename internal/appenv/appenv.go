@@ -32,6 +32,9 @@ type Env struct {
 	// with slashes: their modules import packages as the app's do.
 	Locals  []string `json:"locals,omitempty"`
 	Plugins []string `json:"plugins,omitempty"` // the app's, which may load one package in place of another
+	// JSR maps the name the app imports each JSR package by, such as
+	// @qumo/moq, to the name of its package in Packages, @jsr/qumo__moq.
+	JSR map[string]string `json:"jsr,omitempty"`
 	// WebFeatures is web-features' data.json, in the cache, when it was asked
 	// for, or empty.
 	WebFeatures string `json:"webFeatures,omitempty"`

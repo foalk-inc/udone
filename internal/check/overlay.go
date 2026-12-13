@@ -20,7 +20,10 @@ type overlay struct {
 	// locals are the directories of the app's local packages, whose modules
 	// import packages as the app's do.
 	locals []string
-	files  map[string]string // by path
+	// jsr maps the name a JSR package is imported by to that of its package
+	// in the tree, which node_modules has under both.
+	jsr   map[string]string
+	files map[string]string // by path
 }
 
 var _ vfs.FS = (*overlay)(nil)
@@ -29,10 +32,20 @@ var errReadOnly = errors.New("udone check writes nothing")
 
 // real is the path that path stands for.
 func (o *overlay) real(path string) string {
-	if prefix := o.modules(path); prefix != "" {
-		return o.tree + path[len(prefix):]
+	prefix := o.modules(path)
+	if prefix == "" {
+		return path
 	}
-	return path
+	if len(path) == len(prefix) {
+		return o.tree
+	}
+	rest := path[len(prefix)+1:]
+	for name, inTree := range o.jsr {
+		if o.same(rest, name) || len(rest) > len(name) && rest[len(name)] == '/' && o.same(rest[:len(name)], name) {
+			return o.tree + "/" + inTree + rest[len(name):]
+		}
+	}
+	return o.tree + "/" + rest
 }
 
 // modules is the node_modules of the app or a local package that path is,

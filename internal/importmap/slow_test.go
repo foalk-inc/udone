@@ -74,7 +74,7 @@ func TestMake_Slow(t *testing.T) {
 			require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, packages))
 			app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": tt.main})
 
-			made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil)
+			made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil, nil)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, made.Slow)

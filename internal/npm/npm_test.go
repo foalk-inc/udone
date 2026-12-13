@@ -2,6 +2,7 @@ package npm_test
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/npm/npmtest"
 	"github.com/foalk-inc/udone/internal/offline"
+	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -197,10 +199,51 @@ func TestClient_Resolve(t *testing.T) {
 	assert.Equal(t, string(lock), string(sameLock))
 }
 
+// A JSR package is resolved against JSR's registry, by the name it publishes
+// it under, and the lock keeps its tarball, which a frozen resolve gives back.
+func TestClient_Resolve_JSR(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	npmRegistry := npmtest.Registry(t, map[string][]string{"zod": {"4.0.0"}}, nil)
+	jsrRegistry := npmtest.Registry(t, map[string][]string{"@jsr/a__b": {"1.0.0"}, "@jsr/a__c": {"2.0.0"}},
+		map[string]map[string]string{"@jsr/a__b@1.0.0": {"@jsr/a__c": "2.0.0", "zod": "^4.0.0"}})
+	client := npm.NewClient(npm.Registries{NPM: npmRegistry, JSR: jsrRegistry}, wasmtest.Helper(t), 0, "", slog.New(slog.DiscardHandler))
+	m, err := npm.ParseManifest([]byte(`{"dependencies":{"@a/b":"jsr:^1.0.0"}}`))
+	require.NoError(t, err)
+
+	packages, lock, err := client.Resolve(ctx, m.Reqs(), nil, false)
+	require.NoError(t, err)
+	again, sameLock, err := client.Resolve(ctx, m.Reqs(), lock, true)
+	require.NoError(t, err)
+
+	tarballs := map[string]string{}
+	for _, p := range packages {
+		tarballs[p.ID] = p.Dist.Tarball
+	}
+	assert.Equal(t, map[string]string{
+		"@jsr/a__b@1.0.0": jsrRegistry + "@jsr/a__b.tgz",
+		"@jsr/a__c@2.0.0": jsrRegistry + "@jsr/a__c.tgz",
+		"zod@4.0.0":       npmRegistry + "zod.tgz",
+	}, tarballs)
+	assert.Contains(t, string(lock), jsrRegistry+"@jsr/a__b.tgz", "js.lock says where the package came from")
+	assert.Equal(t, packages[:2], again[:2], "the frozen lock gives the same tarballs of JSR")
+	assert.Equal(t, string(lock), string(sameLock))
+}
+
+func TestClient_Resolve_NotOnNPM(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	registry := npmtest.Registry(t, nil, nil)
+
+	_, _, err := npmtest.Client(t, registry).Resolve(ctx, []string{"@a/b@1"}, nil, false)
+
+	assert.ErrorContains(t, err, `404 Not Found (if @a/b is a package of JSR, declare it in package.json as "@a/b": "jsr:<range>")`)
+}
+
 func TestClient_Resolve_FrozenWithoutLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
-	_, _, err := npmtest.Client(t, npm.Registry).Resolve(ctx, nil, nil, true)
+	_, _, err := npmtest.Client(t, npm.Public.NPM).Resolve(ctx, nil, nil, true)
 
 	assert.ErrorContains(t, err, "js.lock is missing")
 }
@@ -217,14 +260,20 @@ func TestClient_Resolve_UnknownPackage(t *testing.T) {
 
 const testManifest = `{"dependencies":{"b":"^1"},"devDependencies":{"a":"~2"}}`
 
+const jsrManifest = `{"dependencies":{"b":"^1","@qumo/moq":"jsr:^0.31.0"},"devDependencies":{"@std/assert":"jsr:1","@x/y":"jsr:^1"}}`
+
 func TestManifest_Reqs(t *testing.T) {
 	tests := map[string]struct {
 		content string
 		want    []string
 	}{
 		"both kinds, sorted": {content: testManifest, want: []string{"a@~2", "b@^1"}},
-		"no dependencies":    {content: `{}`, want: nil},
-		"a local package":    {content: `{"dependencies":{"b":"^1","@acme/client":"file:../client"}}`, want: []string{"b@^1"}},
+		"JSR, as its registry names it": {
+			content: jsrManifest,
+			want:    []string{"@jsr/qumo__moq@^0.31.0", "@jsr/std__assert@1", "@jsr/x__y@^1", "b@^1"},
+		},
+		"a local package": {content: `{"dependencies":{"b":"^1","@acme/client":"file:../client"}}`, want: []string{"b@^1"}},
+		"no dependencies": {content: `{}`, want: nil},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -256,8 +305,47 @@ func TestManifest_Declares(t *testing.T) {
 	}
 }
 
-func TestParseManifest_Invalid(t *testing.T) {
-	_, err := npm.ParseManifest([]byte(`{"dependencies":`))
+func TestManifest_JSR(t *testing.T) {
+	tests := map[string]struct {
+		content string
+		want    map[string]string
+	}{
+		"both kinds": {content: jsrManifest, want: map[string]string{
+			"@qumo/moq": "@jsr/qumo__moq", "@std/assert": "@jsr/std__assert", "@x/y": "@jsr/x__y",
+		}},
+		"a dependency over a devDependency": {
+			content: `{"dependencies":{"@x/y":"^2"},"devDependencies":{"@x/y":"jsr:^1"}}`,
+		},
+		"none": {content: testManifest},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			m, err := npm.ParseManifest([]byte(tt.content))
+			require.NoError(t, err)
 
-	assert.ErrorContains(t, err, "package.json")
+			assert.Equal(t, tt.want, m.JSR())
+		})
+	}
+}
+
+func TestParseManifest_Invalid(t *testing.T) {
+	tests := map[string]struct {
+		content string
+		want    string
+	}{
+		"not JSON":           {content: `{"dependencies":`, want: "package.json"},
+		"JSR without scope":  {content: `{"dependencies":{"moq":"jsr:^1"}}`, want: `"moq" is declared as a JSR package, whose names are @scope/name`},
+		"JSR under an alias": {content: `{"devDependencies":{"moq":"jsr:@qumo/moq@^1"}}`, want: `"moq" is declared as a JSR package`},
+		"JSR by another name": {
+			content: `{"dependencies":{"@a/moq":"jsr:@qumo/moq@^1"}}`,
+			want:    `declare a JSR package by its own name, as "@a/moq": "jsr:^1.0.0"`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := npm.ParseManifest([]byte(tt.content))
+
+			assert.ErrorContains(t, err, tt.want)
+		})
+	}
 }

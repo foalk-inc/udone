@@ -22,9 +22,11 @@ import (
 )
 
 // Client resolves against registry with the shared helper and no age limit.
+// registry stands for JSR's registry too, which serves other names.
 func Client(tb testing.TB, registry string) *npm.Client {
 	tb.Helper()
-	return npm.NewClient(registry, wasmtest.Helper(tb), 0, "", slog.New(slog.DiscardHandler))
+	registries := npm.Registries{NPM: registry, JSR: registry}
+	return npm.NewClient(registries, wasmtest.Helper(tb), 0, "", slog.New(slog.DiscardHandler))
 }
 
 // archive is an npm style tarball: every file below "package/".
@@ -65,7 +67,7 @@ func Package(tb testing.TB, name, version string, files map[string]string) (npm.
 
 // Registry serves registry documents and returns its URL: name -> published
 // versions, oldest first. deps lists the dependencies of a "name@version".
-// The archives it names are never served.
+// The archives it names, below its URL as a registry's are, are never served.
 func Registry(tb testing.TB, published map[string][]string, deps map[string]map[string]string) string {
 	tb.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -81,7 +83,7 @@ func Registry(tb testing.TB, published map[string][]string, deps map[string]map[
 				"version":      version,
 				"dependencies": deps[name+"@"+version],
 				"dist": map[string]any{
-					"tarball":   "https://example.test/" + name + ".tgz",
+					"tarball":   "http://" + r.Host + "/" + name + ".tgz",
 					"integrity": "sha512-z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg/SpIdNs6c5H0NE8XYXysP+DGNKHfuwvY7kxvUdBeoGlODJ6+SfaPg==",
 				},
 			}

@@ -43,7 +43,8 @@ var npmName = regexp.MustCompile(`^(@[a-z0-9-][a-z0-9._-]*/)?[a-z0-9-][A-Za-z0-9
 // Tidy makes "dependencies" in package.json match what src imports, and the
 // local packages it reaches. A package that js.lock already holds is
 // declared at that version, and another one at the newest version r allows,
-// within the range a local package that imports it gives. devDependencies
+// within the range a local package that imports it gives, of JSR when that
+// range is "jsr:". devDependencies
 // are left alone, and so are local packages, which only the app's author
 // can declare. content and lock are package.json and js.lock as they are.
 func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, lock []byte) (Result, error) {
@@ -112,24 +113,28 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 	if len(added) > 0 {
 		// The resolver prefers a version the lock already holds, so "*" keeps it.
 		updated := m
-		updated.Dependencies = deps
-		reqs := updated.Reqs()
+		updated.Dependencies = maps.Clone(deps)
 		for _, name := range added {
-			reqs = append(reqs, name+"@"+wanted(locals, name))
+			updated.Dependencies[name] = wanted(locals, name)
 		}
-		packages, resolved, err := r.Resolve(ctx, reqs, lock, false)
+		packages, resolved, err := r.Resolve(ctx, updated.Reqs(), lock, false)
 		if err != nil {
 			return Result{}, err
 		}
 		result.Lock = resolved
 		versions := versionsByName(packages)
+		jsr := updated.JSR()
 		for _, name := range added {
-			version, ok := versions[name]
+			published, declared := name, "^"
+			if inRegistry, ok := jsr[name]; ok {
+				published, declared = inRegistry, "jsr:^"
+			}
+			version, ok := versions[published]
 			if !ok {
 				return Result{}, fmt.Errorf("%s: no version resolved", name)
 			}
-			deps[name] = "^" + version
-			result.Added = append(result.Added, name+"@^"+version)
+			deps[name] = declared + version
+			result.Added = append(result.Added, name+"@"+declared+version)
 		}
 	}
 
@@ -142,7 +147,8 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 
 // wanted is the range to resolve name in: the first that a local package
 // gives it, or else any. The resolver prefers a version the lock already
-// holds.
+// holds. A local package's "jsr:" range makes name a JSR package of the app
+// too, since the app's package.json is what resolves it.
 func wanted(locals []localpkg.Package, name string) string {
 	for _, p := range locals {
 		if version, ok := p.Ranges[name]; ok {

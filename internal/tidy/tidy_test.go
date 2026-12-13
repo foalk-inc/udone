@@ -55,6 +55,29 @@ func TestTidy_Add(t *testing.T) {
 		"installing the result must give the declared versions")
 }
 
+// A JSR package keeps its declaration, and a package added beside it resolves
+// with it from JSR's registry, by the name it publishes it under.
+func TestTidy_JSR(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	registry := npmtest.Registry(t, map[string][]string{"@jsr/qumo__moq": {"0.31.0"}, "fresh": {"1.0.0"}}, nil)
+	app := testApp(t, map[string]string{"main.tsx": `import "@qumo/moq"; import "fresh";`})
+	content := []byte(`{"dependencies":{"@qumo/moq":"jsr:^0.31.0"}}`)
+	client := npmtest.Client(t, registry)
+
+	got, err := Tidy(ctx, wasmtest.Helper(t), client, app, content, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"fresh@^1.0.0"}, got.Added)
+	assert.Empty(t, got.Removed)
+	m, err := npm.ParseManifest(got.Manifest)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"@qumo/moq": "jsr:^0.31.0", "fresh": "^1.0.0"}, m.Dependencies)
+	packages, _, err := client.Resolve(ctx, m.Reqs(), got.Lock, false)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"@jsr/qumo__moq": "0.31.0", "fresh": "1.0.0"}, versionsByName(packages))
+}
+
 func TestTidy_PreactCompat(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
@@ -173,4 +196,33 @@ func TestTidy_LocalPackage(t *testing.T) {
 	m, err := npm.ParseManifest(got.Manifest)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"@acme/client": "file:../packages/client", "@acme/old": "file:../packages/old", "solid-js": "^2.1.0"}, m.Dependencies)
+}
+
+// A JSR package a local package declares, and imports, becomes one of the
+// app's: added with "jsr:", resolved from JSR's registry within the local
+// package's range.
+func TestTidy_LocalPackage_JSR(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	registry := npmtest.Registry(t, map[string][]string{"@jsr/qumo__moq": {"0.30.0", "0.31.0", "0.31.2", "0.32.0"}}, nil)
+	content := `{"dependencies":{"@acme/client":"file:../packages/client"}}`
+	repo := apptest.App(t, map[string]string{
+		"app/package.json":             content,
+		"app/src/main.tsx":             `import { client } from "@acme/client"; console.log(client);`,
+		"packages/client/package.json": `{"exports": {".": "./mod.ts"}, "dependencies": {"@qumo/moq": "jsr:^0.31.0"}}`,
+		"packages/client/mod.ts":       `import { connect } from "@qumo/moq"; export const client = connect;`,
+	})
+	client := npmtest.Client(t, registry)
+
+	got, err := Tidy(ctx, wasmtest.Helper(t), client, filepath.Join(repo, "app"), []byte(content), nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"@qumo/moq@jsr:^0.31.2"}, got.Added)
+	m, err := npm.ParseManifest(got.Manifest)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"@acme/client": "file:../packages/client", "@qumo/moq": "jsr:^0.31.2"}, m.Dependencies)
+	packages, _, err := client.Resolve(ctx, m.Reqs(), got.Lock, false)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"@jsr/qumo__moq": "0.31.2"}, versionsByName(packages),
+		"installing the result must give the declared version, from JSR's registry")
 }

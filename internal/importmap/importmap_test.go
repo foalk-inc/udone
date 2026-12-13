@@ -101,13 +101,50 @@ func TestMake_RelativeImportAsABundlerReadsIt(t *testing.T) {
 	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, []npm.Package{p}))
 	app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": `import { x } from "bare"; console.log(x);`})
 
-	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{p}, nil)
+	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{p}, nil, nil)
 
 	require.NoError(t, err)
 	want := map[string]string{"bare@1.0.0/util": "bare@1.0.0/util.js", "bare@1.0.0/lib": "bare@1.0.0/lib/index.js"}
 	assert.Equal(t, want, made.Redirects, "only what a browser would not find")
 	assert.Equal(t, want, made.Production.Redirects)
 	assert.Contains(t, made.Integrity, "bare@1.0.0/util.js", "the hash is the real file's")
+}
+
+// The app imports a JSR package by its own name, which the record keeps, and
+// the package imports another by the name JSR's registry gives it.
+func TestMake_JSR(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	moq, _ := npmtest.Package(t, "@jsr/qumo__moq", "0.31.0", map[string]string{
+		"package.json":   `{"name":"@jsr/qumo__moq","type":"module","exports":{".":"./src/mod.js","./msf":"./src/msf/mod.js"}}`,
+		"src/mod.js":     `export { Context } from "@jsr/okdaichi__golikejs/context";`,
+		"src/msf/mod.js": `export const msf = 1;`,
+	})
+	golikejs, _ := npmtest.Package(t, "@jsr/okdaichi__golikejs", "0.10.0", map[string]string{
+		"package.json": `{"name":"@jsr/okdaichi__golikejs","type":"module","exports":{"./context":"./context.js"}}`,
+		"context.js":   `export class Context {}`,
+	})
+	packages := []npm.Package{moq, golikejs}
+	cache := t.TempDir()
+	tree := filepath.Join(cache, "tree")
+	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, packages))
+	app := apptest.App(t, map[string]string{
+		"index.html":   mainPage,
+		"src/main.tsx": `import { Context } from "@qumo/moq"; import { msf } from "@qumo/moq/msf"; console.log(Context, msf);`,
+	})
+	jsr := map[string]string{"@qumo/moq": "@jsr/qumo__moq"}
+
+	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, jsr, nil)
+
+	require.NoError(t, err)
+	want := map[string]string{
+		"@qumo/moq":                       "@jsr/qumo__moq@0.31.0/src/mod.js",
+		"@qumo/moq/msf":                   "@jsr/qumo__moq@0.31.0/src/msf/mod.js",
+		"@jsr/okdaichi__golikejs/context": "@jsr/okdaichi__golikejs@0.10.0/context.js",
+	}
+	assert.Equal(t, want, made.Imports)
+	assert.Equal(t, want, made.Production.Imports)
+	assert.Contains(t, made.Integrity, "@jsr/okdaichi__golikejs@0.10.0/context.js")
 }
 
 func TestMap_Head_Redirects(t *testing.T) {
@@ -144,7 +181,7 @@ func TestMake_Entry(t *testing.T) {
 			page := `<script type="module" src="/` + file + `"></script>`
 			app := apptest.App(t, map[string]string{"index.html": page, file: source})
 
-			made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{greet}, nil)
+			made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{greet}, nil, nil)
 
 			require.NoError(t, err)
 			assert.Equal(t, "greet@1.0.0/index.js", made.Production.Imports["greet"])
@@ -166,7 +203,7 @@ func TestMake_Unresolved(t *testing.T) {
 	// that handles its own failure, but the browser would fail all the same.
 	app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": `import("kit").then(console.log, console.error);`})
 
-	_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{p}, nil)
+	_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{p}, nil, nil)
 
 	assert.EqualError(t, err, `src/main.tsx imports "kit", which no locked package provides`)
 }
@@ -183,7 +220,7 @@ func TestMake_OptionalImportInPackage(t *testing.T) {
 	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, []npm.Package{p}))
 	app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": `import { load } from "lib"; load();`})
 
-	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{p}, nil)
+	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{p}, nil, nil)
 
 	require.NoError(t, err, "the package handles the failure, and so does the browser")
 	assert.Equal(t, map[string]string{"lib": "lib@1.0.0/index.js"}, made.Imports)
@@ -210,7 +247,7 @@ func TestMake_Process(t *testing.T) {
 			require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, []npm.Package{p}))
 			app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": `import { dev } from "lib"; console.log(dev);`})
 
-			made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{p}, nil)
+			made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{p}, nil, nil)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, made.Process)
@@ -237,19 +274,19 @@ func TestMake_CommonJS(t *testing.T) {
 	app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": `import { hello } from "greet"; console.log(hello);`})
 
 	t.Run("without the plugin", func(t *testing.T) {
-		_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil)
+		_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil, nil)
 
 		assert.ErrorContains(t, err, `commonjs       greet/index.js imports "old", to run CommonJS packages`)
 	})
 
 	t.Run("unknown plugin", func(t *testing.T) {
-		_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, []string{"comonjs"})
+		_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil, []string{"comonjs"})
 
 		assert.ErrorContains(t, err, `unknown plugin "comonjs"`)
 	})
 
 	t.Run("with the plugin", func(t *testing.T) {
-		made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, []string{importmap.CommonJSPlugin})
+		made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil, []string{importmap.CommonJSPlugin})
 
 		require.NoError(t, err)
 		assert.Equal(t, []string{"old"}, made.CommonJS, "a package reaching CommonJS needs the loader too")
@@ -283,13 +320,13 @@ func TestMake_CommonJSRelative(t *testing.T) {
 	app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": `import EventEmitter from "ee"; console.log(new EventEmitter());`})
 
 	t.Run("without the plugin", func(t *testing.T) {
-		_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil)
+		_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil, nil)
 
 		assert.ErrorContains(t, err, `commonjs       ee/index.mjs imports "./index.js", to run CommonJS packages`)
 	})
 
 	t.Run("with the plugin", func(t *testing.T) {
-		made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, []string{importmap.CommonJSPlugin})
+		made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil, []string{importmap.CommonJSPlugin})
 
 		require.NoError(t, err)
 		assert.Equal(t, []string{"ee@1.0.0/index.js"}, made.Relative)
@@ -332,7 +369,7 @@ func TestMake_PreactCompat(t *testing.T) {
 	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, packages))
 	app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": `import { createRoot } from "react-dom/client"; import { jsx } from "react/jsx-runtime"; import { use } from "store"; console.log(createRoot, jsx, use);`})
 
-	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, []string{importmap.PreactPlugin, importmap.PreactCompatPlugin})
+	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil, []string{importmap.PreactPlugin, importmap.PreactCompatPlugin})
 
 	require.NoError(t, err, "react need not be locked: preact/compat stands in for it")
 	assert.Equal(t, map[string]string{
@@ -358,7 +395,7 @@ func TestMake_PreactCompat_MissingSubpath(t *testing.T) {
 	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, []npm.Package{preact}))
 	app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": `import "react-dom/profiling";`})
 
-	_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{preact}, []string{importmap.PreactCompatPlugin})
+	_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{preact}, nil, []string{importmap.PreactCompatPlugin})
 
 	assert.ErrorContains(t, err, `"react-dom/profiling": with the preact-compat plugin it is "preact/compat/profiling"`,
 		"the error names what the app wrote")
@@ -376,7 +413,7 @@ func TestMake_NeedsRuntime(t *testing.T) {
 	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, []npm.Package{preact}))
 	app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": `import { render } from "preact"; console.log(render);`})
 
-	_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{preact}, nil)
+	_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{preact}, nil, nil)
 
 	assert.ErrorContains(t, err, `preact         src/main.tsx imports "preact", to compile JSX for Preact`)
 	assert.ErrorContains(t, err, `"udone": { "plugins": ["preact"] }`)
@@ -426,7 +463,7 @@ func TestMake_RuntimeImports(t *testing.T) {
 			app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": tt.main})
 			development, production := jsx.Compiler{ImportSource: tt.jsx}, jsx.Compiler{ImportSource: tt.jsx, Production: true}
 
-			record, err := importmap.Make(ctx, development, production, app, tree, packages, tt.plugins)
+			record, err := importmap.Make(ctx, development, production, app, tree, packages, nil, tt.plugins)
 
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)
@@ -527,7 +564,7 @@ func TestMake_Production(t *testing.T) {
 	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, []npm.Package{p}))
 	app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": `import { mode } from "dual"; console.log(mode);`})
 
-	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{p}, nil)
+	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{p}, nil, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"dual": "dual@1.0.0/dev.js"}, made.Imports)
@@ -557,7 +594,7 @@ func TestMake_CompilesForEachBuild(t *testing.T) {
 	development := fakeCompiler{code: `import "tool/dev-runtime";`}
 	production := fakeCompiler{code: `import "tool/runtime";`}
 
-	made, err := importmap.Make(ctx, development, production, app, tree, []npm.Package{p}, nil)
+	made, err := importmap.Make(ctx, development, production, app, tree, []npm.Package{p}, nil, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"tool/dev-runtime": "tool@1.0.0/dev-runtime.js"}, made.Imports)
@@ -596,7 +633,7 @@ func TestMake_CommonJSProduction(t *testing.T) {
 	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, []npm.Package{p}))
 	app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": `import { mode } from "picky"; console.log(mode);`})
 
-	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{p}, []string{importmap.CommonJSPlugin})
+	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{p}, nil, []string{importmap.CommonJSPlugin})
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"./prod.js": "picky@1.0.0/prod.js"}, made.Production.Requires["picky@1.0.0/index.js"],
@@ -646,7 +683,7 @@ func TestMake_Preload(t *testing.T) {
 		"src/main.tsx": `import "eager"; import "old"; import("lazy"); import("later");`,
 	})
 
-	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, []string{importmap.CommonJSPlugin})
+	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil, []string{importmap.CommonJSPlugin})
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"eager@1.0.0/index.js", "eager@1.0.0/inner.js"}, made.Production.Preload,
@@ -784,11 +821,40 @@ func TestMake_LocalPackage(t *testing.T) {
 	})
 	app := filepath.Join(repo, "app")
 
-	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{greet}, nil)
+	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{greet}, nil, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Imports)
 	assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Production.Imports)
+}
+
+// A local package's module imports a JSR package by its own name, which the
+// app's package.json declares, as the app's own modules do.
+func TestMake_LocalPackage_JSR(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	moq, _ := npmtest.Package(t, "@jsr/qumo__moq", "0.31.0", map[string]string{
+		"package.json": `{"name":"@jsr/qumo__moq","type":"module","exports":{".":"./src/mod.js"}}`,
+		"src/mod.js":   `export const connect = 1;`,
+	})
+	cache := t.TempDir()
+	tree := filepath.Join(cache, "tree")
+	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, []npm.Package{moq}))
+	repo := apptest.App(t, map[string]string{
+		"app/index.html":      mainPage,
+		"app/package.json":    `{"dependencies": {"@qumo/moq": "jsr:^0.31.0", "@acme/client": "file:../client"}}`,
+		"app/src/main.tsx":    `import { client } from "@acme/client"; console.log(client);`,
+		"client/package.json": `{"exports": "./mod.ts", "dependencies": {"@qumo/moq": "jsr:^0.31.0"}}`,
+		"client/mod.ts":       `import { connect } from "@qumo/moq"; export const client = connect;`,
+	})
+	jsr := map[string]string{"@qumo/moq": "@jsr/qumo__moq"}
+
+	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), filepath.Join(repo, "app"), tree, []npm.Package{moq}, jsr, nil)
+
+	require.NoError(t, err)
+	want := map[string]string{"@qumo/moq": "@jsr/qumo__moq@0.31.0/src/mod.js"}
+	assert.Equal(t, want, made.Imports)
+	assert.Equal(t, want, made.Production.Imports)
 }
 
 // What a local package's module imports, read as dev reads an edit of it.
