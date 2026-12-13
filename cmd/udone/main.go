@@ -590,6 +590,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	for _, name := range removed {
 		fmt.Printf("removed %s\n", name)
 	}
+	if tools := declared.ViteTools(); len(tools) > 0 {
+		fmt.Printf("left out Vite's %s; remove them from package.json once done with Vite\n", strings.Join(tools, ", "))
+	}
 	if err := replace(lockPath, newLock); err != nil {
 		return err
 	}
