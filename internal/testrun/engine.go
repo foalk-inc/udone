@@ -117,6 +117,10 @@ func (e *engine) module(ctx context.Context, path string) (string, error) {
 			// A JSON module, as import ... with { type: "json" } loads one.
 			f.code = "export default " + f.code + ";"
 		} else if f.err == nil {
+			// QuickJS gives a module an empty import.meta: the URL is the
+			// module's, as in the page, for new URL("./logo.svg",
+			// import.meta.url), which an import of a file compiles to.
+			f.code = strings.ReplaceAll(f.code, "import.meta.url", quote(e.origin+path))
 			f.code, f.err = lowerUsing(path, f.code)
 		}
 	})

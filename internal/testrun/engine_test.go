@@ -141,6 +141,10 @@ test("has URL, Intl, TextEncoder and using", () => {
 	}
 	if (!held.closed) throw new Error("not disposed");
 });
+test("knows its URL", () => {
+	const logo = new URL("./logo.svg", import.meta.url).href;
+	if (!logo.endsWith("/src/logo.svg") || !logo.startsWith("http://127.0.0.1:")) throw new Error(logo);
+});
 test("needs the DOM", () => { document.createElement("p"); });
 test({ name: "asks for the browser", browser: true, fn: () => { throw new Error("ran in the engine"); } });
 `,
@@ -156,7 +160,7 @@ test("never runs", () => { title; });
 	assert.Equal(t, map[string]string{
 		"adds": "pass", "fails": "fail", "ignored": "ignore", "waits for real time": "pass",
 		"runs jobs before timers, and intervals until cleared": "pass", "an error a timer throws fails the test": "fail",
-		"has URL, Intl, TextEncoder and using": "pass", "needs the DOM": "fail", "asks for the browser": "browser",
+		"has URL, Intl, TextEncoder and using": "pass", "knows its URL": "pass", "needs the DOM": "fail", "asks for the browser": "browser",
 	}, outcomes(events))
 	assert.Equal(t, "Error: on purpose", errorOf(events, "fails"))
 	assert.Equal(t, "Error: from a timer", errorOf(events, "an error a timer throws fails the test"))
