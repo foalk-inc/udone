@@ -19,6 +19,8 @@ import (
 
 	"github.com/foalk-inc/udone/internal/apptest"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/jsx"
+	"github.com/foalk-inc/udone/internal/viteenv"
 	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -161,6 +163,41 @@ func TestBuild_Languages(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join(out, "index.html"))
 	require.NoError(t, err)
 	assert.Contains(t, string(page), `src="./`+script+`"`)
+}
+
+// React's JSX the bundle compiles itself, but for the modules it rewrites.
+func TestBuild_React(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":   testPage,
+		".env":         "VITE_API=https://a.example\n",
+		"src/main.tsx": `import "greet"; import Card from "./Card.tsx"; import Item from "./Item.jsx"; import { api } from "./api.tsx"; import { double } from "./util.ts"; console.log(<Card n={double(2)} />, <Item />, api);`,
+		"src/Card.tsx": `type Props = { n: number }; export default function Card(props: Props) { return <p>{props.n}</p>; }`,
+		"src/Item.jsx": `export default function Item() { return <li>item</li>; }`,
+		"src/api.tsx":  `export const api = <a href={import.meta.env.VITE_API}>api</a>;`,
+		"src/util.ts":  `export const double = (n: number): number => n * 2;`,
+	})
+	recordPath := filepath.Join(app, "js.importmap.json")
+	made, err := importmap.Read(recordPath)
+	require.NoError(t, err)
+	made.Plugins = []string{viteenv.Plugin}
+	made.Production.Imports["react/jsx-runtime"] = "react@19.0.0/jsx-runtime.js"
+	made.Production.Integrity["react@19.0.0/jsx-runtime.js"] = "sha384-z"
+	_, err = importmap.Write(recordPath, &made)
+	require.NoError(t, err)
+	out := filepath.Join(app, "dist")
+
+	_, err = Build(ctx, jsx.Compiler{ImportSource: "react", Production: true}, nil, app, out, packageTree(t, app, nil), "", made.Lock, made.Plugins)
+
+	require.NoError(t, err)
+	_, main := readHashed(t, out, "src/main.js")
+	assert.Contains(t, main, `from"react/jsx-runtime"`, "JSX must be compiled for React's automatic runtime")
+	assert.NotContains(t, main, "jsxDEV", "with the production runtime")
+	assert.NotContains(t, main, "Props", "types must be stripped")
+	assert.Contains(t, main, `"https://a.example"`, "a module that reads the env gets it")
+	assert.NotContains(t, main, "import.meta")
+	assert.NotRegexp(t, `["']\.\.?/`, main, "no module is left to import")
 }
 
 func TestBuild_Preload(t *testing.T) {

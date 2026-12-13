@@ -20,6 +20,7 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/jsx"
 	"github.com/foalk-inc/udone/internal/viteenv"
 )
 
@@ -149,7 +150,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		script, input = made.entries[relEntries[0]], entries[0]
 	}
 	points := []api.EntryPoint{{InputPath: input, OutputPath: strings.TrimSuffix(script, path.Ext(script))}}
-	result := api.Build(api.BuildOptions{
+	options := api.BuildOptions{
 		EntryPointsAdvanced: points,
 		AbsWorkingDir:       appDir,
 		Outdir:              outDir,
@@ -162,8 +163,11 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		LegalComments: api.LegalCommentsNone,
 		LogLevel:      api.LogLevelSilent,
 		TsconfigRaw:   compat.Tsconfig(appDir),
-		Plugins:       []api.Plugin{appModules(ctx, c, env, appDir, relEntries, made)},
-	})
+	}
+	b, ok := c.(bundler)
+	loads := ok && b.Bundle(&options)
+	options.Plugins = []api.Plugin{appModules(ctx, c, loads, env, appDir, relEntries, made)}
+	result := api.Build(options)
 	if len(result.Errors) > 0 {
 		return nil, bundleError(appDir, result.Errors[0])
 	}
@@ -198,8 +202,9 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 // appModules resolves and loads the app's modules for esbuild, as the
 // browser would find them: by the exact file an import names. It notes in
 // made the packages they import, as importmap.WalkApp finds them, and whether
-// it rewrote one.
-func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string, entries []string, made *bundled) api.Plugin {
+// it rewrote one. With loads, esbuild compiles the files that c would, as c
+// would (see bundler), but for those it may rewrite.
+func appModules(ctx context.Context, c compiler, loads bool, env viteenv.Env, appDir string, entries []string, made *bundled) api.Plugin {
 	var mu sync.Mutex
 	return api.Plugin{Name: "app", Setup: func(b api.PluginBuild) {
 		resolve := compat.Resolver(b, appDir)
@@ -298,8 +303,13 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			if err != nil {
 				return api.OnLoadResult{}, err
 			}
-			code := string(source)
-			if importmap.Compiled(filepath.Ext(args.Path)) {
+			code, loader := string(source), api.LoaderJS
+			switch {
+			case !importmap.Compiled(filepath.Ext(args.Path)):
+			case loads && !strings.Contains(code, "import.meta"):
+				// Neither the env nor ownURL rewrites it.
+				loader = jsx.Loader(args.Path)
+			default:
 				code, err = c.Compile(ctx, filepath.Base(args.Path), source)
 			}
 			compiled := code
@@ -321,7 +331,7 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			// or export: else esbuild takes one that names module or exports,
 			// or that only import() reaches, for CommonJS and wraps it.
 			code += "\nexport {};"
-			return api.OnLoadResult{Contents: &code, Loader: api.LoaderJS, ResolveDir: filepath.Dir(args.Path)}, nil
+			return api.OnLoadResult{Contents: &code, Loader: loader, ResolveDir: filepath.Dir(args.Path)}, nil
 		})
 	}}
 }
@@ -494,6 +504,23 @@ var _ compiler = (*cachedCompiler)(nil)
 // CacheKey returns, given the same esbuild; an empty key keeps nothing.
 type keyed interface {
 	CacheKey() string
+}
+
+// bundler is a compiler that esbuild's own loaders can stand in for in the
+// bundle, as jsx.Compiler can: Bundle sets the bundle's options to compile
+// each file, loaded by jsx.Loader, as Compile would, if it reports true.
+type bundler interface {
+	Bundle(options *api.BuildOptions) bool
+}
+
+var _ bundler = (*cachedCompiler)(nil)
+
+// Bundle is that of cc's compiler, if it has one. What the bundle compiles
+// itself is not kept: reading it back would cost the bundle a parse all the
+// same.
+func (cc *cachedCompiler) Bundle(options *api.BuildOptions) bool {
+	b, ok := cc.c.(bundler)
+	return ok && b.Bundle(options)
 }
 
 func (cc *cachedCompiler) Compile(ctx context.Context, name string, source []byte) (string, error) {
