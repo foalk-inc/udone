@@ -60,6 +60,16 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 			return Result{}, err
 		}
 	}
+	var aliased []string
+	for specifier := range walked.Imports {
+		if strings.HasPrefix(specifier, "@/") || strings.HasPrefix(specifier, "~/") {
+			aliased = append(aliased, specifier)
+		}
+	}
+	if len(aliased) > 0 {
+		slices.Sort(aliased)
+		return Result{}, fmt.Errorf(`the app imports "%s", an alias: udone has none; import from the app's root, as "/src/..."`, strings.Join(aliased, `", "`))
+	}
 	used := map[string]bool{}
 	for specifier := range walked.Imports {
 		if importmap.Provided(m.Udone.Plugins, specifier) {

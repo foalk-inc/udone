@@ -104,20 +104,17 @@ export declare function jsxs(type: unknown, props: unknown): JSX.Element;`,
 	}
 }
 
-func TestCheck_Aliases(t *testing.T) {
+func TestCheck_FromRoot(t *testing.T) {
 	app := apptest.App(t, map[string]string{
-		"src/main.ts":    `import { two } from "@/lib/two"; const s: string = two; console.log(s);`,
+		"src/main.ts":    `import { two } from "/src/lib/two.ts"; const s: string = two; console.log(s);`,
 		"src/lib/two.ts": `export const two = 2;`,
 	})
 
-	got, err := check.Check(t.Context(), check.Config{
-		AppDir: app, PkgDir: t.TempDir(),
-		Aliases: map[string][]string{"@/*": {filepath.ToSlash(filepath.Join(app, "src")) + "/*"}},
-	})
+	got, err := check.Check(t.Context(), check.Config{AppDir: app, PkgDir: t.TempDir()})
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"src/main.ts:1:40: Type 'number' is not assignable to type 'string'."}, got.Errors,
-		"the alias leads to the file, whose type is checked")
+	assert.Equal(t, []string{"src/main.ts:1:46: Type 'number' is not assignable to type 'string'."}, got.Errors,
+		"an import from the app's root leads to the file, whose type is checked")
 }
 
 func TestCheck_Sources(t *testing.T) {

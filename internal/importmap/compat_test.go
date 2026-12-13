@@ -14,7 +14,7 @@ import (
 )
 
 // bundlerApp is written as for a bundler, and imports no package but the one
-// in pkgDir, behind an alias.
+// in pkgDir, imported from the root.
 func bundlerApp(t *testing.T) (app, pkgDir string) {
 	t.Helper()
 	app, pkgDir = t.TempDir(), t.TempDir()
@@ -24,8 +24,7 @@ func bundlerApp(t *testing.T) (app, pkgDir string) {
 		require.NoError(t, os.WriteFile(file, []byte(content), 0o644))
 	}
 	write(app, "index.html", `<script type="module" src="/src/main.ts"></script>`)
-	write(app, "tsconfig.json", `{"compilerOptions": {"paths": {"@/*": ["./src/*"]}}}`)
-	write(app, "src/main.ts", `import { a } from "@/lib/a"; import "./style.css"; console.log(a);`)
+	write(app, "src/main.ts", `import { a } from "/src/lib/a"; import "./style.css"; console.log(a);`)
 	write(app, "src/lib/a.ts", `export { greet as a } from "greet";`)
 	write(app, "src/style.css", `@import "tailwindcss"; p { background: url("./missing.png") }`)
 	write(pkgDir, "greet/package.json", `{"name": "greet", "version": "1.0.0", "exports": "./index.js"}`)
@@ -40,7 +39,7 @@ func TestMake_Compat(t *testing.T) {
 	made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
 
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Imports, "an alias is not a package, and what a style sheet imports is not either")
+	assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Imports, "an import from the root is not a package, and what a style sheet imports is not either")
 }
 
 // All the plugins an app needs are named at once, with the field that turns

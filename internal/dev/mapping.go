@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/tailwind"
@@ -47,9 +46,8 @@ type mapping struct {
 
 // walked is what a walk of the app saw.
 type walked struct {
-	entries  []string
-	tsconfig string
-	files    map[string]bool // the files of the app it read, relative to it
+	entries []string
+	files   map[string]bool // the files of the app it read, relative to it
 }
 
 func (m *mapping) path() string { return filepath.Join(m.appDir, "js.importmap.json") }
@@ -156,7 +154,7 @@ func covers(appDir string, made *importmap.Record, w *walked, name, code string)
 		return false
 	}
 	entries, err := importmap.Entries(appDir)
-	if err != nil || !slices.Equal(entries, w.entries) || compat.Tsconfig(appDir) != w.tsconfig {
+	if err != nil || !slices.Equal(entries, w.entries) {
 		return false
 	}
 	module, err := importmap.ReadModule(appDir, name, code)
@@ -207,7 +205,6 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	tsconfig := compat.Tsconfig(m.appDir)
 	app, err := importmap.WalkApp(ctx, m.c, m.appDir, entries)
 	if err != nil {
 		return false, err
@@ -215,7 +212,7 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	defer func() {
 		if err == nil {
 			m.mu.Lock()
-			m.walked = &walked{entries: entries, tsconfig: tsconfig, files: app.Files}
+			m.walked = &walked{entries: entries, files: app.Files}
 			m.mu.Unlock()
 		}
 	}()

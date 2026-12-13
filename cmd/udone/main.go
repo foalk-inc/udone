@@ -69,7 +69,6 @@ import (
 	"github.com/foalk-inc/udone/internal/scaffold"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/tidy"
-	"github.com/foalk-inc/udone/internal/tsconfig"
 	"github.com/foalk-inc/udone/internal/upgrade"
 	"github.com/foalk-inc/udone/internal/wasm"
 )
@@ -367,9 +366,6 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
-	if tsconfig.WrittenByUdone(appDir) {
-		fmt.Fprintln(os.Stderr, `note: udone 0.4.0 wrote tsconfig.json for the editor, which udonels now serves: delete tsconfig.json, and "tsconfig": true from package.json`)
-	}
 	// From the plugins, which tidy leaves as they are.
 	runtime, err := importmap.Runtime(declared.Udone.Plugins)
 	if err != nil {
@@ -457,7 +453,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 		env := appenv.Env{
 			App: filepath.ToSlash(appDir), Packages: filepath.ToSlash(pkgDir), JSXImportSource: jsxSource,
-			Aliases: tsconfig.Aliases(appDir), Plugins: declared.Udone.Plugins,
+			Plugins: declared.Udone.Plugins,
 		}
 		if withWebFeatures {
 			data, err := webFeatures(ctx, client, cacheDir)

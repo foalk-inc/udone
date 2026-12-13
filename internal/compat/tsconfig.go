@@ -2,22 +2,17 @@ package compat
 
 import (
 	"encoding/json"
-
-	"github.com/foalk-inc/udone/internal/tsconfig"
+	"path/filepath"
 )
 
-// Tsconfig is what esbuild is to take as the tsconfig.json of the app at
-// appDir: the aliases of the app's tsconfig.json, which is all udone reads of
-// it. What else it says is for the editor.
+// Tsconfig is the tsconfig.json esbuild is to take for the app at appDir:
+// an import that starts with / starts at the app's root, as the browser
+// takes it from the page. udone reads no tsconfig.json of the app's.
 func Tsconfig(appDir string) string {
-	raw, _ := tsconfigRaw(appDir)
-	return raw
-}
-
-// tsconfigRaw is Tsconfig, and whether it has any alias.
-func tsconfigRaw(appDir string) (raw string, aliases bool) {
-	paths := tsconfig.Aliases(appDir)
-	// not actionable: strings always marshal
-	out, _ := json.Marshal(map[string]any{"compilerOptions": map[string]any{"paths": paths}})
-	return string(out), len(paths) > 0
+	root := filepath.ToSlash(appDir)
+	out, err := json.Marshal(map[string]any{"compilerOptions": map[string]any{"paths": map[string][]string{"/*": {root + "/*"}}}})
+	if err != nil {
+		panic(err) // strings always marshal
+	}
+	return string(out)
 }
