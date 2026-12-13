@@ -157,7 +157,9 @@ export default function GettingStarted() {
         <code>node_modules</code> and no file of udone's for it, and the errors it shows are those{" "}
         <code>check</code> prints. Hovering over a web feature, such as{" "}
         <code>document.startViewTransition</code>, also shows its Baseline, as caniuse.com does:
-        how widely it is available and the first version of each browser that supports it. A
+        how widely it is available and the first version of each browser that supports it. So
+        does hovering over the CSS of a JSX <code>style</code>, such as{" "}
+        <code>containerType</code> in <code>style={"{{"}containerType: "inline-size"{"}}"}</code>. A
         completion notes it too, beside the name, when the feature is not yet widely available:{" "}
         <code>startViewTransition</code> comes with <code>Baseline 2025</code>, a feature not in
         every browser with <code>Limited availability</code>. udone downloads <code>udonels</code> beside itself the first
