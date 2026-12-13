@@ -1,0 +1,9 @@
+[package]
+name = "wind-harness"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# The workflow appends the dependency on the wind it cloned:
+# reperfect-wind = { path = "..." }
+[dependencies]
