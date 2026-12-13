@@ -6,6 +6,7 @@ passes their paths in the environment. Writes report.md and details/ to OUT.
 """
 
 import json
+import re
 import os
 import shutil
 import statistics
@@ -28,7 +29,7 @@ def native(path):
 
 
 def wasm(path):
-    return [WASMTIME, "run", "--dir=.", path, "--"] if path and Path(path).exists() else None
+    return [WASMTIME, "run", "--dir=.", path] if path and Path(path).exists() else None
 
 
 # Each tool reads input.css in the case's directory, scans src/ for classes
@@ -94,6 +95,14 @@ def minify(files, pretty=False):
     subprocess.run(["node", "-e", script], input=json.dumps([str(f) for f in files]).encode(), cwd=LCSS, check=True)
 
 
+# The licence comment each tool puts first says nothing about the CSS.
+LICENCE = re.compile(r"/\*!.*?\*/\s*", re.S)
+
+
+def read(path, suffix):
+    return LICENCE.sub("", Path(str(path) + suffix).read_text(errors="replace"))
+
+
 def available():
     return [t for t, (prefix, _) in TOOLS.items() if prefix]
 
@@ -153,7 +162,7 @@ def per_class(lines, chosen):
 
     def text(tool, key):
         path, ok, err = outputs[(tool, key)]
-        return ok, Path(str(path) + ".min").read_text(errors="replace"), err
+        return ok, read(path, ".min"), err
 
     lines.append("## 2. Class by class, against the official Tailwind 4.3.5\n")
     lines.append("Each class alone, with the theme and utilities only (no preflight); both outputs minified by lightningcss before comparing.\n")
@@ -226,12 +235,12 @@ def whole_page(lines, chosen, classes):
     minify(paths.values(), pretty=True)
     import difflib
 
-    official = Path(str(paths["tailwind"]) + ".pretty").read_text(errors="replace").splitlines()
+    official = read(paths["tailwind"], ".pretty").splitlines()
     for tool, path in paths.items():
         if tool == "tailwind":
             continue
-        mine = Path(str(path) + ".pretty").read_text(errors="replace").splitlines()
-        same = Path(str(path) + ".min").read_text() == Path(str(paths["tailwind"]) + ".min").read_text()
+        mine = read(path, ".pretty").splitlines()
+        same = read(path, ".min") == read(paths["tailwind"], ".min")
         diff = list(difflib.unified_diff(official, mine, "tailwind", tool, lineterm="", n=2))
         changed = sum(1 for d in diff if d[:1] in "+-" and d[:3] not in ("+++", "---"))
         lines.append(f"- {tool} ({chosen[tool]['full']}): {'identical' if same else f'{changed} lines differ of {len(official)}'}; {len(Path(str(path) + '.min').read_bytes()) // 1024} KB minified, official {len(Path(str(paths['tailwind']) + '.min').read_bytes()) // 1024} KB")
@@ -283,10 +292,10 @@ def speed(lines, chosen):
         outs[tool] = case / "out.css"
         lines.append(f"| {tool} | {statistics.median(times) * 1000:.0f} ms | {' '.join(f'{t * 1000:.0f}' for t in times)} | @@{tool}@@ |")
     minify(outs.values())
-    official = Path(str(outs["tailwind"]) + ".min").read_text() if "tailwind" in outs else ""
+    official = read(outs["tailwind"], ".min") if "tailwind" in outs else ""
     text = "\n".join(lines)
     for tool, path in outs.items():
-        got = Path(str(path) + ".min").read_text()
+        got = read(path, ".min")
         verdict = "—" if tool == "tailwind" else ("identical" if got == official else f"differs ({len(got) // 1024} KB vs {len(official) // 1024} KB)")
         text = text.replace(f"@@{tool}@@", verdict)
     lines[:] = text.split("\n")
