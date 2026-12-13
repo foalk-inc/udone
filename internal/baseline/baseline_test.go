@@ -351,3 +351,24 @@ func TestSummary(t *testing.T) {
 		})
 	}
 }
+
+func TestRunsIn(t *testing.T) {
+	by := &baseline.Use{File: "src/a.css", Line: 1, Col: 1}
+	req := func(name, version string, use *baseline.Use) baseline.Requirement {
+		return baseline.Requirement{Browser: baseline.Browser{Name: name}, Version: version, By: use}
+	}
+	tests := map[string]struct {
+		reqs []baseline.Requirement
+		want string
+	}{
+		"versions":                     {reqs: []baseline.Requirement{req("Chrome", "111", by), req("Safari", "16.4", by)}, want: "Runs in Chrome 111, Safari 16.4"},
+		"a browser no version will do": {reqs: []baseline.Requirement{req("Chrome", "111", by), req("Firefox", "", by)}, want: "Runs in Chrome 111; not in Firefox"},
+		"no browser will do":           {reqs: []baseline.Requirement{req("Firefox", "", by)}, want: "Runs in none of Firefox"},
+		"any browser will do":          {reqs: []baseline.Requirement{req("Chrome", "", nil)}, want: "Runs in any browser"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, baseline.RunsIn(tt.reqs))
+		})
+	}
+}

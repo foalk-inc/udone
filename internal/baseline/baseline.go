@@ -512,6 +512,22 @@ func Summary(reqs []Requirement) (runs, not string) {
 	return strings.Join(yes, ", "), strings.Join(no, ", ")
 }
 
+// RunsIn is a sentence of the browsers that run the app, from reqs, such as
+// "Runs in Chrome 111, Edge 111, Firefox 128, Safari 16.4", or "Runs in
+// Chrome 111; not in Firefox" when no version of Firefox runs it.
+func RunsIn(reqs []Requirement) string {
+	runs, not := Summary(reqs)
+	switch {
+	case runs == "" && not == "":
+		return "Runs in any browser"
+	case runs == "":
+		return "Runs in none of " + not
+	case not == "":
+		return "Runs in " + runs
+	}
+	return "Runs in " + runs + "; not in " + not
+}
+
 // desktopName is the name of the desktop browser that a mobile one, such
 // as "Chrome Android" or "Safari on iOS", is the mobile version of.
 func desktopName(name string) (string, bool) {

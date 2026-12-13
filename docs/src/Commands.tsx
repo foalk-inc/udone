@@ -86,7 +86,7 @@ const flags = [
     name: "-check",
     value: "=false",
     body:
-      "dev only: check no types. Otherwise dev checks them as udone check does, when it starts and after each change, without making the page wait, and prints the type errors now whenever they change: up to 10, then how many more. The block printed last is the app's errors now.",
+      "dev only: check no types. Otherwise dev checks them as udone check does, when it starts and after each change, without making the page wait, and prints the type errors now whenever they change: up to 10, then how many more. The block printed last is the app's errors now. It prints the browsers that run the app too, as udone check -browsers counts them, whenever they change, as a line such as Runs in Chrome 123, Edge 123, Firefox 120, Safari 17.5.",
     since: "0.5.0",
   },
   { name: "-out", value: "dir", body: "build only: where it writes. Default: DIR/dist." },

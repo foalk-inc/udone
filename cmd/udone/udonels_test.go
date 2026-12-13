@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/foalk-inc/udone/internal/appenv"
+	"github.com/foalk-inc/udone/internal/dev"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,6 +30,11 @@ func TestMain(m *testing.M) {
 		}
 		if _, err := fmt.Println("src/main.ts:1:1: x"); err != nil {
 			panic(err)
+		}
+		if slices.Contains(os.Args, "-runs-in") {
+			if _, err := fmt.Println("Runs in Chrome 1"); err != nil {
+				panic(err)
+			}
 		}
 		if _, err := fmt.Fprintln(os.Stderr, "why it failed"); err != nil {
 			panic(err)
@@ -77,20 +84,25 @@ func TestRunUdonels_Stopped(t *testing.T) {
 	assert.False(t, found)
 }
 
-func TestCheckLines(t *testing.T) {
+func TestDevCheck(t *testing.T) {
 	tests := map[string]struct {
-		status  string
-		want    []string
-		wantErr string
+		status   string
+		features string // env's web-features
+		want     dev.Checked
+		wantErr  string
 	}{
-		"its lines":            {status: "1", want: []string{"src/main.ts:1:1: x"}},
+		"its lines": {status: "1", want: dev.Checked{Errors: []string{"src/main.ts:1:1: x"}}},
+		"with web-features, the browsers last": {
+			status: "1", features: "/cache/data.json",
+			want: dev.Checked{Errors: []string{"src/main.ts:1:1: x"}, Browsers: "Runs in Chrome 1"},
+		},
 		"its reason, as error": {status: "2", wantErr: "why it failed"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("UDONE_TEST_UDONELS_EXIT", tt.status)
 
-			got, err := checkLines(t.Context(), os.Args[0], appenv.Env{App: "/app"})
+			got, err := devCheck(t.Context(), os.Args[0], appenv.Env{App: "/app", WebFeatures: tt.features})
 
 			if tt.wantErr != "" {
 				assert.Equal(t, tt.wantErr, strings.TrimSpace(err.Error()))
