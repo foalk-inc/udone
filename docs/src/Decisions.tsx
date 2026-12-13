@@ -75,6 +75,24 @@ const records = [
     title: "The framework is a runtime plugin",
     body: "react, preact, solid or hono in udone.plugins says what the app's JSX compiles for, one at most. The udone field decides how udone behaves; the imports decide the packages; dependencies and js.lock only record them.",
   },
+  {
+    number: 13,
+    discussion: 247,
+    title: "Conventions taken on their merits; no aliases, no public/",
+    body: "udone takes up a convention when it is the only way, or a good way on its own, not because Vite does it. Imports are relative or start at the app's root (/src/...); no aliases, and no tsconfig.json read. Assets live beside what uses them or in a package that exports them; fixed-URL files sit beside index.html.",
+  },
+  {
+    number: 14,
+    discussion: 248,
+    title: "No JavaScript runtime for SSR; the server is plain HTTP",
+    body: "udone renders nothing on a server. Your server, in any language, serves the built files and JSON, and each side declares its own types. In dev, udone forwards path prefixes to your backend.",
+  },
+  {
+    number: 15,
+    discussion: 249,
+    title: "Dependencies are source:range; sources are declared",
+    body: "npm without a prefix, jsr: and file:, keyed by the package's own name. udone never guesses a registry. Code shared between apps is a local package, imported by its name.",
+  },
 ] as const;
 
 export default function Decisions() {
