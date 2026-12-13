@@ -214,6 +214,7 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 	hashed := maps.Clone(scripts.entries) // app file -> the file index.html links to
 	var page []byte                       // index.html, written once every style sheet's name is known
 	styleModules := map[string]bool{}     // style sheets a copied module imports
+	faces := map[string]string{}          // app sheet -> the file of the @font-face rules taken out of it
 	app := os.DirFS(appDir)
 	err := filepath.WalkDir(appDir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -244,6 +245,7 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 			return err
 		}
 		slashRel := filepath.ToSlash(rel)
+		var linkedContent []byte // what the hashed name of a style sheet holds, if not content
 		sheet := filepath.Ext(rel) == ".css" && strings.HasPrefix(slashRel, "src/")
 		usesTailwind := false
 		if sheet {
@@ -275,6 +277,16 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 			if content, err = joinSheet(slashRel); err != nil {
 				return err
 			}
+			// The page links what is left; the sheet's own name, which a
+			// module may import it by, serves all of it.
+			rest, faceRules := splitFaces(string(content))
+			if faceRules != "" {
+				faces[slashRel] = contentName(strings.TrimSuffix(slashRel, ".css")+".fonts.css", faceRules)
+				if err := writeFile(outDir, faces[slashRel], faceRules); err != nil {
+					return err
+				}
+				linkedContent = []byte(rest)
+			}
 		case importmap.Compiled(filepath.Ext(rel)) && strings.HasPrefix(slashRel, "src/"):
 			return nil // bundled
 		case (filepath.Ext(rel) == ".js" || filepath.Ext(rel) == ".mjs") && strings.HasPrefix(slashRel, "src/"):
@@ -296,8 +308,11 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 			return err
 		}
 		if filepath.Ext(rel) == ".css" && strings.HasPrefix(filepath.ToSlash(rel), "src/") {
-			hashed[filepath.ToSlash(rel)] = contentName(filepath.ToSlash(rel), string(content))
-			if err := writeFile(outDir, hashed[filepath.ToSlash(rel)], string(content)); err != nil {
+			if linkedContent == nil {
+				linkedContent = content
+			}
+			hashed[slashRel] = contentName(slashRel, string(linkedContent))
+			if err := writeFile(outDir, hashed[slashRel], string(linkedContent)); err != nil {
 				return err
 			}
 		}
@@ -327,6 +342,7 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 		return nil
 	}
 	linked := linkedSheets(string(page))
+	ordered := slices.Clone(linked) // the app's sheets the page links, in its order
 	for _, sheet := range scripts.styles {
 		if specifier, ok := strings.CutPrefix(sheet, packageSheet); ok {
 			href, integrity, ok := sheetOf(specifier)
@@ -336,7 +352,10 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 			head += `<link rel="stylesheet" href="` + html.EscapeString(href) + `" integrity="` + html.EscapeString(integrity) + `" crossorigin="anonymous">`
 			continue
 		}
-		if !linked[sheet] { // unless the page links it already
+		if !slices.Contains(ordered, sheet) {
+			ordered = append(ordered, sheet)
+		}
+		if !slices.Contains(linked, sheet) { // unless the page links it already
 			built, ok := hashed[sheet]
 			if !ok {
 				built = sheet
@@ -348,6 +367,7 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 	if err != nil {
 		return err
 	}
+	builtHTML = faceLinks(builtHTML, ordered, faces)
 	return os.WriteFile(filepath.Join(outDir, "index.html"), []byte(builtHTML), 0o644)
 }
 
@@ -446,9 +466,11 @@ var (
 	hrefAttr     = regexp.MustCompile(`(?i)\bhref\s*=\s*["']([^"']+)["']`)
 )
 
-func linkedSheets(page string) map[string]bool {
+// linkedSheets gives the style sheets the page links, in its order, by their
+// names relative to the app.
+func linkedSheets(page string) []string {
 	stripped := htmlComments.ReplaceAllString(page, "")
-	linked := map[string]bool{}
+	var linked []string
 	for _, tag := range linkTag.FindAllString(stripped, -1) {
 		if !styleRelAttr.MatchString(tag) {
 			continue
@@ -458,9 +480,41 @@ func linkedSheets(page string) map[string]bool {
 			continue
 		}
 		href := strings.TrimPrefix(strings.TrimPrefix(m[1], "/"), "./")
-		linked[path.Clean(href)] = true
+		if href = path.Clean(href); !slices.Contains(linked, href) {
+			linked = append(linked, href)
+		}
 	}
 	return linked
+}
+
+// bodyEnd finds the end tag of the page's body.
+var bodyEnd = regexp.MustCompile(`(?i)</body\s*>`)
+
+// faceLinks links, at the end of the page's body, the file of the @font-face
+// rules taken out of each of sheets, in their order, as faces names them.
+//
+// A link in the body does not hold up the page's first paint, as one in the
+// head does, and needs no script, so a Content-Security-Policy that allows
+// no inline script or style lets it through. Only the page's module scripts
+// wait for it, as for every sheet the parser finds; it is fetched while they
+// are. Until it has arrived, the text the faces are for shows in a fallback
+// face, as font-display: swap shows it until each face has loaded.
+func faceLinks(page string, sheets []string, faces map[string]string) string {
+	var links strings.Builder
+	for _, sheet := range sheets {
+		if file, ok := faces[sheet]; ok {
+			links.WriteString(`<link rel="stylesheet" href="./` + html.EscapeString(file) + `">`)
+		}
+	}
+	if links.Len() == 0 {
+		return page
+	}
+	ends := bodyEnd.FindAllStringIndex(page, -1)
+	if len(ends) == 0 {
+		return page + links.String()
+	}
+	at := ends[len(ends)-1][0]
+	return page[:at] + links.String() + page[at:]
 }
 
 // relativeImports points relative imports in a copied .js/.mjs module at the

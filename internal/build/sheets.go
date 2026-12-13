@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
@@ -151,4 +152,85 @@ func (j sheetJoiner) packageSheet(file string) ([]byte, error) {
 // or a fragment, as an SVG filter's url(#f).
 func absoluteURL(url string) bool {
 	return url == "" || strings.HasPrefix(url, "/") || strings.HasPrefix(url, "#") || strings.Contains(url, ":")
+}
+
+var (
+	// swapDisplay matches the font-display descriptor of an @font-face whose
+	// text shows at once in a fallback face and swaps to the face once it has
+	// loaded.
+	swapDisplay = regexp.MustCompile(`(?i)[{;]\s*font-display\s*:\s*swap\s*[;}]`)
+	cssComment  = regexp.MustCompile(`(?s)/\*.*?\*/`)
+)
+
+// fontFace is how an @font-face rule starts.
+const fontFace = "@font-face"
+
+// splitFaces takes the @font-face rules out of a minified style sheet, so
+// that they can load without holding up the page's first paint, and gives
+// what is left and the rules, in their order. Comments right before a rule,
+// such as a /*! license */, stay and are copied with it.
+//
+// An @font-face only declares a face: it matches no element and sets no
+// property, so the same rules apply whichever sheet holds it. What a later
+// declaration changes is when the face can be used, and font-display: swap
+// already lets that be any time: the text shows in a fallback face until the
+// face has loaded. So the rules are taken out only if each has it and is at
+// the top level, not in an @media, @supports or @layer that decides whether or
+// how it applies; otherwise faces is empty and rest is css.
+func splitFaces(css string) (rest, faces string) {
+	var keep, moved strings.Builder
+	depth, start, face := 0, 0, -1
+	for i := 0; i < len(css); i++ {
+		switch c := css[i]; c {
+		case '/':
+			if strings.HasPrefix(css[i:], "/*") {
+				end := strings.Index(css[i+2:], "*/")
+				if end < 0 {
+					return css, ""
+				}
+				i += end + 3
+			}
+		case '"', '\'':
+			for i++; i < len(css) && css[i] != c; i++ {
+				if css[i] == '\\' {
+					i++
+				}
+			}
+		case '\\':
+			i++
+		case '@':
+			if len(css)-i < len(fontFace) || !strings.EqualFold(css[i:i+len(fontFace)], fontFace) {
+				continue
+			}
+			if depth > 0 || strings.TrimSpace(cssComment.ReplaceAllString(css[start:i], "")) != "" {
+				return css, ""
+			}
+			face = i
+		case '{':
+			depth++
+		case ';', '}':
+			if c == '}' {
+				depth--
+			}
+			if depth > 0 {
+				continue
+			}
+			if face < 0 {
+				keep.WriteString(css[start : i+1])
+			} else {
+				if !swapDisplay.MatchString(css[face : i+1]) {
+					return css, ""
+				}
+				keep.WriteString(css[start:face])
+				moved.WriteString(strings.TrimSpace(css[start:face]) + css[face:i+1])
+				face = -1
+			}
+			start = i + 1
+		}
+	}
+	if moved.Len() == 0 {
+		return css, ""
+	}
+	keep.WriteString(css[start:])
+	return keep.String(), moved.String()
 }
