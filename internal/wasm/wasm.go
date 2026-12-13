@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,7 +30,11 @@ import (
 //
 // The module is compiled when either is first called, so that a command that
 // needs neither, as a build of a React app whose resolution is kept, does not
-// pay for it.
+// pay for it. Until the module's machine code is in the cache, a quick
+// Resolve runs the module in wazero's interpreter instead, which compiles no
+// machine code: making the machine code of the whole module takes seconds,
+// while a request without packuments runs little of it. Once cached, the
+// machine code loads sooner than the interpreter starts.
 type Helper struct {
 	ctx      context.Context
 	binary   []byte
@@ -42,6 +47,11 @@ type Helper struct {
 	runtime wazero.Runtime
 	cache   wazero.CompilationCache
 	module  wazero.CompiledModule
+
+	quickOnce    sync.Once
+	quickErr     error // why the interpreted module is not loaded, once quickOnce has run
+	quickRuntime wazero.Runtime
+	quickModule  wazero.CompiledModule
 
 	mu     sync.Mutex // guards the long-lived compile instance
 	closed bool
@@ -93,7 +103,43 @@ func (h *Helper) compileModule() error {
 	}
 	h.log.Debug("wasm loaded", "took", time.Since(start).Round(time.Millisecond))
 	h.runtime, h.cache, h.module = runtime, cache, module
+	if cache != nil {
+		// not actionable: without it, a quick Resolve uses the interpreter
+		_ = os.WriteFile(h.cachedMark(), nil, 0o644)
+	}
 	return nil
+}
+
+// cachedMark is the file that says the machine code of the module is in the
+// cache. It is in the cache's directory, so that it goes with the cache.
+func (h *Helper) cachedMark() string {
+	return filepath.Join(h.cacheDir, h.id+".cached")
+}
+
+// machineCodeCached tells whether the machine code of the module has been
+// cached, and so loads soon.
+func (h *Helper) machineCodeCached() bool {
+	if h.cacheDir == "" {
+		return false
+	}
+	_, err := os.Stat(h.cachedMark())
+	return err == nil
+}
+
+// loadQuick readies the module for the interpreter, once.
+func (h *Helper) loadQuick() error {
+	h.quickOnce.Do(func() {
+		runtime := wazero.NewRuntimeWithConfig(h.ctx, wazero.NewRuntimeConfigInterpreter())
+		start := time.Now()
+		module, err := compile(h.ctx, runtime, h.binary)
+		if err != nil {
+			h.quickErr = errors.Join(fmt.Errorf("compile wasm: %w", err), runtime.Close(h.ctx))
+			return
+		}
+		h.log.Debug("wasm loaded for the interpreter", "took", time.Since(start).Round(time.Millisecond))
+		h.quickRuntime, h.quickModule = runtime, module
+	})
+	return h.quickErr
 }
 
 func (h *Helper) startServe() {
@@ -132,16 +178,20 @@ func compile(ctx context.Context, runtime wazero.Runtime, binary []byte) (wazero
 // instance races with it.
 func (h *Helper) Close(ctx context.Context) error {
 	h.once.Do(func() { h.loadErr = errClosed })
+	h.quickOnce.Do(func() { h.quickErr = errClosed })
 	h.mu.Lock()
 	h.closed = true
 	stdin, done := h.stdin, h.done
 	h.mu.Unlock()
-	if h.runtime == nil {
-		return nil
-	}
 	var err error
+	if h.quickRuntime != nil {
+		err = h.quickRuntime.Close(context.WithoutCancel(ctx))
+	}
+	if h.runtime == nil {
+		return err
+	}
 	if stdin != nil {
-		err = stdin.Close()
+		err = errors.Join(err, stdin.Close())
 		select {
 		case <-done:
 		case <-ctx.Done():
@@ -158,12 +208,26 @@ func (h *Helper) Close(ctx context.Context) error {
 }
 
 // Resolve runs the resolver on one JSON request and returns its JSON answer.
-func (h *Helper) Resolve(ctx context.Context, request []byte) ([]byte, error) {
-	if err := h.load(); err != nil {
-		return nil, err
+// quick says that the request holds no packuments, so that little of the
+// resolver runs: it then runs in the interpreter, unless the module's machine
+// code is cached. A request with packuments parses them, which the
+// interpreter does many times slower.
+func (h *Helper) Resolve(ctx context.Context, request []byte, quick bool) ([]byte, error) {
+	var runtime wazero.Runtime
+	var module wazero.CompiledModule
+	if quick && !h.machineCodeCached() {
+		if err := h.loadQuick(); err != nil {
+			return nil, err
+		}
+		runtime, module = h.quickRuntime, h.quickModule
+	} else {
+		if err := h.load(); err != nil {
+			return nil, err
+		}
+		runtime, module = h.runtime, h.module
 	}
 	var out, errOut bytes.Buffer
-	mod, err := h.runtime.InstantiateModule(ctx, h.module, wazero.NewModuleConfig().WithName("").
+	mod, err := runtime.InstantiateModule(ctx, module, wazero.NewModuleConfig().WithName("").
 		WithArgs("udone-solid", "resolve").WithStdin(bytes.NewReader(request)).
 		WithStdout(&out).WithStderr(&errOut))
 	if mod != nil {

@@ -35,8 +35,10 @@ type Package struct {
 	} `json:"dist"`
 }
 
+// resolver answers one JSON request; quick says that it holds no
+// packuments, so that little of the resolver runs.
 type resolver interface {
-	Resolve(ctx context.Context, request []byte) ([]byte, error)
+	Resolve(ctx context.Context, request []byte, quick bool) ([]byte, error)
 }
 
 // named is a resolver whose answers depend only on the request and on what ID
@@ -102,7 +104,7 @@ func (c *Client) Resolve(ctx context.Context, reqs []string, lock []byte, frozen
 		if err != nil {
 			return nil, nil, err
 		}
-		response, err := c.resolver.Resolve(ctx, request)
+		response, err := c.resolver.Resolve(ctx, request, len(packuments) == 0)
 		if err != nil {
 			return nil, nil, err
 		}
