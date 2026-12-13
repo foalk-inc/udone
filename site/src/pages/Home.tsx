@@ -9,6 +9,7 @@ import Version from "../features/hero/Version.tsx";
 import type { Line } from "../features/hero/Terminal.tsx";
 import DemoFrame from "../features/demo/DemoFrame.tsx";
 import Benchmarks from "../features/bench/Benchmarks.tsx";
+import Footprint from "../features/bench/Footprint.tsx";
 
 const repo = "https://github.com/foalk-inc/udone";
 const docs = "https://docs.udone.dev";
@@ -36,12 +37,6 @@ const features: readonly Feature[] = [
     title: "Instant start",
     body:
       "No install step and nothing to pre-bundle. dev serves your files over native ESM the moment it starts, compiling each module as the browser asks for it.",
-  },
-  {
-    icon: "folder",
-    title: "No node_modules",
-    body:
-      "An app is its own files: a new React app is 8 files and 14 KB. Every clone and every git worktree runs as it is, so agents working side by side never wait.",
   },
   {
     icon: "layers",
@@ -150,7 +145,8 @@ export default function Home() {
       <section class="section" aria-labelledby="dx-title">
         <p class="kicker">Developer experience</p>
         <h2 id="dx-title" class="section-title">npm packages, without node_modules</h2>
-        <FeatureGrid items={features} columns={4} />
+        <Footprint />
+        <FeatureGrid items={features} />
       </section>
 
       <section class="section" id="demo" aria-labelledby="demo-title">
@@ -167,9 +163,14 @@ export default function Home() {
 
       <section class="section" aria-labelledby="bench-title">
         <p class="kicker">Measured</p>
-        <h2 id="bench-title" class="section-title">A new worktree, ready before you look</h2>
+        <h2 id="bench-title" class="section-title">Ten agents, ten copies of your app, no waiting</h2>
         <p class="section-lead">
-          What it takes from <code>git worktree add</code> to the app's first page in a browser: the
+          Coding agents work side by side, each in its own git worktree. With npm, every new
+          worktree installs node_modules again before anything runs. With{" "}
+          <strong class="name">udone</strong>, a worktree is just its files.
+        </p>
+        <p class="section-lead">
+          Measured from <code>git worktree add</code> to the app's first page in a browser: the
           checkout, the install, the dev server and the page. The same React app, in{" "}
           <strong class="name">udone</strong> and in Vite 8 with each package manager.
         </p>
@@ -229,7 +230,7 @@ export default function Home() {
           <strong class="name">udone</strong> they never get the chance: package code only ever runs in
           the browser, after the browser has checked it.
         </p>
-        <FeatureGrid items={safety} columns={3} />
+        <FeatureGrid items={safety} />
       </section>
 
       <section class="section oss" aria-labelledby="oss-title">
