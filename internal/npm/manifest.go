@@ -12,6 +12,10 @@ import (
 // pnpm and Deno write in package.json.
 const jsrPrefix = "jsr:"
 
+// npmPrefix starts npm's alias, as "npm:@jsr/qumo__moq@^0.31.0", the form
+// npx jsr add writes for a JSR package. udone reads that one and no other.
+const npmPrefix = "npm:"
+
 // Manifest is the part of package.json that udone reads.
 type Manifest struct {
 	Dependencies    map[string]string `json:"dependencies"`
@@ -30,19 +34,86 @@ func ParseManifest(content []byte) (Manifest, error) {
 	slices.Sort(m.Udone.Plugins)
 	for _, deps := range []map[string]string{m.Dependencies, m.DevDependencies} {
 		for _, name := range slices.Sorted(maps.Keys(deps)) {
-			version, ok := strings.CutPrefix(deps[name], jsrPrefix)
-			if !ok {
-				continue
-			}
-			if _, err := JSRName(name); err != nil {
+			if err := checkDeclaration(name, deps[name]); err != nil {
 				return m, fmt.Errorf("package.json: %w", err)
-			}
-			if strings.Contains(version, "@") {
-				return m, fmt.Errorf(`package.json: %q: %q: declare a JSR package by its own name, as "%s": "jsr:^1.0.0"`, name, deps[name], name)
 			}
 		}
 	}
 	return m, nil
+}
+
+// checkDeclaration reports a declaration that udone does not read: a JSR
+// package under another name than its own, and an npm alias of anything but
+// a JSR package under its own name.
+func checkDeclaration(name, declared string) error {
+	if version, ok := strings.CutPrefix(declared, jsrPrefix); ok {
+		if _, err := JSRName(name); err != nil {
+			return err
+		}
+		if strings.Contains(version, "@") {
+			return fmt.Errorf(`%q: %q: declare a JSR package by its own name, as "%s": "jsr:^1.0.0"`, name, declared, name)
+		}
+		return nil
+	}
+	aliased, ok := strings.CutPrefix(declared, npmPrefix)
+	if !ok {
+		return nil
+	}
+	published, version := splitAlias(aliased)
+	own, isJSR := jsrOwnName(published)
+	if isJSR && name == own && version != "" {
+		return nil
+	}
+	if isJSR && name == own {
+		return fmt.Errorf(`%q: %q: give the range, as "%s": "npm:%s@^1.0.0"`, name, declared, own, published)
+	}
+	if version == "" {
+		version = "^1.0.0"
+	}
+	if isJSR {
+		return fmt.Errorf(`%q: %q: declare a JSR package by its own name, as "%s": "jsr:%s" or "%s": "npm:%s@%s"`, name, declared, own, version, own, published, version)
+	}
+	return fmt.Errorf(`%q: %q: udone reads no npm aliases but those of JSR packages; declare %s by its own name, as "%s": "%s"`, name, declared, published, published, version)
+}
+
+// splitAlias splits what follows "npm:" into the package's name and range,
+// as "@jsr/qumo__moq@^0.31.0" into "@jsr/qumo__moq" and "^0.31.0". With no
+// range, version is empty.
+func splitAlias(aliased string) (name, version string) {
+	at := strings.LastIndex(aliased, "@")
+	if at <= 0 {
+		return aliased, ""
+	}
+	return aliased[:at], aliased[at+1:]
+}
+
+// jsrOwnName is the JSR name of a package npm.jsr.io publishes, such as
+// @qumo/moq for @jsr/qumo__moq, and whether published is one.
+func jsrOwnName(published string) (string, bool) {
+	rest, ok := strings.CutPrefix(published, JSRScope)
+	scope, name, found := strings.Cut(rest, "__")
+	if !ok || !found || scope == "" || name == "" {
+		return "", false
+	}
+	return "@" + scope + "/" + name, true
+}
+
+// jsrRange is the range of a JSR package's declaration, as "jsr:^0.31.0" or
+// "npm:@jsr/qumo__moq@^0.31.0", and whether declared is one. ParseManifest
+// has checked that the name it is declared under is the package's own.
+func jsrRange(declared string) (string, bool) {
+	if version, ok := strings.CutPrefix(declared, jsrPrefix); ok {
+		return version, true
+	}
+	aliased, ok := strings.CutPrefix(declared, npmPrefix)
+	if !ok {
+		return "", false
+	}
+	published, version := splitAlias(aliased)
+	if _, isJSR := jsrOwnName(published); !isJSR {
+		return "", false
+	}
+	return version, true
 }
 
 // JSRName is the name npm.jsr.io publishes the JSR package name, such as
@@ -56,12 +127,13 @@ func JSRName(name string) (string, error) {
 }
 
 // JSR maps the name the app imports each JSR package by, as package.json
-// declares it, to the name npm.jsr.io publishes it under.
+// declares it, as "jsr:" or as npm's alias, to the name npm.jsr.io publishes
+// it under.
 func (m Manifest) JSR() map[string]string {
 	found := map[string]string{}
 	for _, deps := range []map[string]string{m.DevDependencies, m.Dependencies} {
 		for name, version := range deps {
-			if !strings.HasPrefix(version, jsrPrefix) {
+			if _, ok := jsrRange(version); !ok {
 				delete(found, name) // dependencies wins, as in Reqs
 				continue
 			}
@@ -77,7 +149,7 @@ func (m Manifest) JSR() map[string]string {
 }
 
 // Reqs lists every dependency as "name@range", sorted. A JSR package is
-// named as npm.jsr.io publishes it.
+// named as npm.jsr.io publishes it, however it is declared.
 func (m Manifest) Reqs() []string {
 	merged := map[string]string{}
 	for name, version := range m.DevDependencies {
@@ -91,7 +163,7 @@ func (m Manifest) Reqs() []string {
 	}
 	reqs := make([]string, 0, len(merged))
 	for name, version := range merged {
-		if jsr, ok := strings.CutPrefix(version, jsrPrefix); ok {
+		if jsr, ok := jsrRange(version); ok {
 			if published, err := JSRName(name); err == nil {
 				name, version = published, jsr
 			}

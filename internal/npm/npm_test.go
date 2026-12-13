@@ -262,6 +262,9 @@ const testManifest = `{"dependencies":{"b":"^1"},"devDependencies":{"a":"~2"}}`
 
 const jsrManifest = `{"dependencies":{"b":"^1","@qumo/moq":"jsr:^0.31.0"},"devDependencies":{"@std/assert":"jsr:1","@x/y":"jsr:^1"}}`
 
+// npmJSRManifest declares JSR packages as npx jsr add writes them.
+const npmJSRManifest = `{"dependencies":{"b":"^1","@qumo/moq":"npm:@jsr/qumo__moq@^0.31.0"},"devDependencies":{"@std/assert":"npm:@jsr/std__assert@1"}}`
+
 func TestManifest_Reqs(t *testing.T) {
 	tests := map[string]struct {
 		content string
@@ -271,6 +274,10 @@ func TestManifest_Reqs(t *testing.T) {
 		"JSR, as its registry names it": {
 			content: jsrManifest,
 			want:    []string{"@jsr/qumo__moq@^0.31.0", "@jsr/std__assert@1", "@jsr/x__y@^1", "b@^1"},
+		},
+		"JSR as npx jsr add writes it": {
+			content: npmJSRManifest,
+			want:    []string{"@jsr/qumo__moq@^0.31.0", "@jsr/std__assert@1", "b@^1"},
 		},
 		"no dependencies": {content: `{}`, want: nil},
 	}
@@ -312,6 +319,9 @@ func TestManifest_JSR(t *testing.T) {
 		"both kinds": {content: jsrManifest, want: map[string]string{
 			"@qumo/moq": "@jsr/qumo__moq", "@std/assert": "@jsr/std__assert", "@x/y": "@jsr/x__y",
 		}},
+		"as npx jsr add writes it": {content: npmJSRManifest, want: map[string]string{
+			"@qumo/moq": "@jsr/qumo__moq", "@std/assert": "@jsr/std__assert",
+		}},
 		"a dependency over a devDependency": {
 			content: `{"dependencies":{"@x/y":"^2"},"devDependencies":{"@x/y":"jsr:^1"}}`,
 		},
@@ -338,6 +348,22 @@ func TestParseManifest_Invalid(t *testing.T) {
 		"JSR by another name": {
 			content: `{"dependencies":{"@a/moq":"jsr:@qumo/moq@^1"}}`,
 			want:    `declare a JSR package by its own name, as "@a/moq": "jsr:^1.0.0"`,
+		},
+		"npm alias of JSR by another name": {
+			content: `{"dependencies":{"moq":"npm:@jsr/qumo__moq@^0.31.0"}}`,
+			want:    `"moq": "npm:@jsr/qumo__moq@^0.31.0": declare a JSR package by its own name, as "@qumo/moq": "jsr:^0.31.0" or "@qumo/moq": "npm:@jsr/qumo__moq@^0.31.0"`,
+		},
+		"npm alias of JSR without a range": {
+			content: `{"dependencies":{"@qumo/moq":"npm:@jsr/qumo__moq"}}`,
+			want:    `"@qumo/moq": "npm:@jsr/qumo__moq": give the range, as "@qumo/moq": "npm:@jsr/qumo__moq@^1.0.0"`,
+		},
+		"npm alias of another package": {
+			content: `{"dependencies":{"react18":"npm:react@^18.3.0"}}`,
+			want:    `"react18": "npm:react@^18.3.0": udone reads no npm aliases but those of JSR packages; declare react by its own name, as "react": "^18.3.0"`,
+		},
+		"npm alias of a scoped package": {
+			content: `{"devDependencies":{"@x/y":"npm:@other/y@2"}}`,
+			want:    `udone reads no npm aliases but those of JSR packages; declare @other/y by its own name`,
 		},
 	}
 	for name, tt := range tests {

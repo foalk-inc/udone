@@ -127,6 +127,13 @@ export default function PackageManagement() {
       </p>
       <CodeBlock code={jsrExample} label="A JSR package" />
       <p data-since="0.5.0">
+        <code>npx jsr add</code>, JSR's instructions for npm, writes the same package as npm's
+        alias, <code>"@qumo/moq": "npm:@jsr/qumo__moq@^0.31.0"</code>, and udone reads that too, under
+        the package's own name; <code>tidy</code> keeps it as written. Any other <code>npm:</code>
+        {" "}
+        alias is an error: udone has none.
+      </p>
+      <p data-since="0.5.0">
         <code>js.lock</code> records the tarball of each JSR package, so it says where the package
         came from, and takes back no tarball from anywhere else. <code>-min-age</code> and{" "}
         <code>-offline</code> work as for npm. CDNs such as jsDelivr do not have JSR's packages, so
@@ -171,7 +178,10 @@ export default function PackageManagement() {
           <li>One version per package name.</li>
           <li>The default npm registry only, without authentication.</li>
           <li data-since="0.5.0">
-            JSR packages only as <code>"@scope/name": "jsr:range"</code>, under their own name.
+            JSR packages only as <code>"@scope/name": "jsr:range"</code> or{" "}
+            <code>"@scope/name": "npm:@jsr/scope__name@range"</code>, under their own name; no other
+            {" "}
+            <code>npm:</code> aliases.
           </li>
           <li>
             After a change to <code>package.json</code>, run <code>tidy</code> and restart{" "}
