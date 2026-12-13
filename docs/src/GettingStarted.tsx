@@ -107,11 +107,12 @@ export default function GettingStarted() {
       <p>
         Your app's imports may be written as TypeScript resolves them with{" "}
         <code>moduleResolution: "bundler"</code>: without the extension (<code>./App</code>), naming
-        a folder for its index file (<code>./components</code>), or through an alias such as{" "}
-        <code>@/lib/utils</code>. Declare aliases where TypeScript reads them, in{" "}
-        <code>compilerOptions.paths</code> of your <code>tsconfig.json</code>, as Vite apps and
-        shadcn/ui do; udone reads nothing else of it. A browser loads exactly the file an import
-        names, so <code>dev</code> and <code>build</code> rewrite each one to the file it means.
+        a folder for its index file (<code>./components</code>), or from the app's root:{" "}
+        <code>/src/lib/utils</code> is the same file from every module, as the browser takes a URL
+        from the page. udone has no aliases and reads no <code>tsconfig.json</code>; an import
+        such as <code>@/lib/utils</code> is an error that says to write it from the root. A
+        browser loads exactly the file an import names, so <code>dev</code> and{" "}
+        <code>build</code> rewrite each one to the file it means.
         Packages are served as published.
       </p>
       <p data-since="0.5.0">
@@ -157,7 +158,7 @@ export default function GettingStarted() {
       <p data-since="0.5.0">
         Your editor gets the app's types from <code>udonels</code>, TypeScript 7's own language
         server with what <code>udone check</code> knows: the packages' types in udone's cache, how
-        your JSX compiles, your aliases and <code>preact-compat</code>. The app needs no{" "}
+        your JSX compiles and <code>preact-compat</code>. The app needs no{" "}
         <code>node_modules</code> and no file of udone's for it, and the errors it shows are those{" "}
         <code>check</code> prints. Hovering over a web feature, such as{" "}
         <code>document.startViewTransition</code>, also shows its Baseline, as caniuse.com does:
@@ -186,18 +187,17 @@ export default function GettingStarted() {
         <code>vim.lsp.codelens.refresh()</code>.
       </p>
       <p data-since="0.5.0">
-        A <code>tsconfig.json</code> is yours to keep or not: udone reads its{" "}
-        <code>paths</code>, your aliases, and nothing else.
+        udone reads no <code>tsconfig.json</code>: keep one for other tools if you like.
       </p>
       <p>
         Before 0.5.0, with <code>"udone": {"{"}"tsconfig": true{"}"}</code> in{" "}
         <code>package.json</code>, as the templates have it, udone wrote the app's{" "}
         <code>tsconfig.json</code> itself, pointing each import at its types in the cache;{" "}
         <code>tidy</code> wrote it, and <code>dev</code> kept it up to date. From 0.5.0, delete
-        that file, which udone says when it finds it, and the field; take{" "}
-        <code>/tsconfig.json</code> out of <code>.gitignore</code>. Aliases in{" "}
-        <code>udone.compilerOptions.paths</code> go into a <code>tsconfig.json</code> of your
-        own, under <code>compilerOptions.paths</code>.
+        that file and the field; take{" "}
+        <code>/tsconfig.json</code> out of <code>.gitignore</code>. Imports through the aliases
+        of <code>udone.compilerOptions.paths</code> are written from the app's root instead, as{" "}
+        <code>/src/lib/utils</code>.
       </p>
     </>
   );

@@ -691,7 +691,6 @@ func TestWalkApp_Static(t *testing.T) {
 
 func TestReadModule(t *testing.T) {
 	app := apptest.App(t, map[string]string{
-		"tsconfig.json":   `{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}`,
 		"src/main.tsx":    ``,
 		"src/a.ts":        ``,
 		"src/deep/b.ts":   ``,
@@ -700,7 +699,7 @@ func TestReadModule(t *testing.T) {
 		"src/notread.tsx": ``,
 	})
 	code := `import { a } from "./a.ts";
-import { b } from "@/deep/b.ts";
+import { b } from "/src/deep/b.ts";
 import "./style.css";
 import { hello, other as o } from "pkg";
 import * as all from "whole";
@@ -712,7 +711,7 @@ export const lazy = () => import("./Lazy.tsx");`
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"src/Lazy.tsx", "src/a.ts", "src/deep/b.ts", "src/style.css"}, got.Files,
-		"the files it imports, an alias of tsconfig's paths resolved, and nothing they import")
+		"the files it imports, one from the root resolved, and nothing they import")
 	assert.Equal(t, map[string][]string{"pkg": {"hello", "other"}, "whole": {"*"}, "side": nil}, got.Names)
 }
 

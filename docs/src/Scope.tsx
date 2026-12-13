@@ -91,7 +91,7 @@ const handled: readonly Handled[] = [
   },
   {
     name: "Imports as TypeScript resolves them",
-    body: "Without extensions, and through aliases declared in package.json, with no plugin. Only your app's imports are rewritten.",
+    body: "Without extensions, or from the app's root (/src/...), with no plugin and no aliases. Only your app's imports are rewritten.",
     since: "0.5.0",
   },
   {

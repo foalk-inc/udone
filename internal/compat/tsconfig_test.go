@@ -9,45 +9,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The aliases are those of the app's tsconfig.json, as TypeScript reads them.
-func TestTsconfig_Aliases(t *testing.T) {
-	tests := map[string]map[string]string{
-		"tsconfig.json": {
-			"tsconfig.json": `{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}`,
-		},
-		"with comments and trailing commas, beside the one udone writes": {
-			"tsconfig.json": "{\n  // the editor's options\n  \"extends\": \"./base.json\",\n  \"compilerOptions\": { /* aliases */ \"paths\": { \"@/*\": [\"./src/*\",], }, },\n}",
-		},
-		"relative to a baseUrl": {
-			"tsconfig.json": `{"compilerOptions":{"baseUrl":"./src","paths":{"@/*":["*"]}}}`,
-		},
-		"in a file it extends": {
-			"tsconfig.json":    `{"extends":"./config/base.json"}`,
-			"config/base.json": `{"compilerOptions":{"paths":{"@/*":["../src/*"]}}}`,
-		},
+// An import from the root is the app's file; tsconfig.json's paths are not
+// read.
+func TestTsconfig(t *testing.T) {
+	app := apptest.App(t, map[string]string{
+		"tsconfig.json": `{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}`,
+		"src/util.ts":   `export const x = 1;`,
+	})
+	tests := map[string]struct {
+		code, want string
+	}{
+		"from the root":           {code: `import { x } from "/src/util"; console.log(x);`, want: `"./util.ts"`},
+		"an alias, left as it is": {code: `import { x } from "@/util"; console.log(x);`, want: `"@/util"`},
 	}
-	for name, files := range tests {
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			files["src/util.ts"] = `export const x = 1;`
-			app := apptest.App(t, files)
-
-			got, err := compat.Rewrite(app, "src/main.ts", `import { x } from "@/util"; console.log(x);`, false)
+			got, err := compat.Rewrite(app, "src/main.ts", tt.code, false)
 
 			require.NoError(t, err)
-			assert.Contains(t, got, `"./util.ts"`)
+			assert.Contains(t, got, tt.want)
 		})
 	}
-}
-
-// Without a tsconfig.json, an app has no aliases.
-func TestTsconfig_None(t *testing.T) {
-	app := apptest.App(t, map[string]string{
-		"package.json": `{"udone":{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}}`,
-		"src/util.ts":  `export const x = 1;`,
-	})
-
-	got, err := compat.Rewrite(app, "src/main.ts", `import { x } from "@/util"; console.log(x);`, false)
-
-	require.NoError(t, err)
-	assert.Contains(t, got, `"@/util"`)
 }
