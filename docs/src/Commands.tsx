@@ -40,7 +40,7 @@ const commands: readonly Command[] = [
   {
     name: "env",
     body:
-      "Prints the app as udonels takes it, as JSON: where its packages are in the cache, the package that gives its JSX its types, and its aliases and plugins. It fetches the packages first. udonels asks for it when it runs by itself; udone check and dev hand it over. -web-features fetches web-features too.",
+      "Prints the app as udonels takes it, as JSON: where its packages are in the cache, the package that gives its JSX its types, and its plugins. It fetches the packages first. udonels asks for it when it runs by itself; udone check and dev hand it over. -web-features fetches web-features too.",
     since: "0.5.0",
   },
   {
