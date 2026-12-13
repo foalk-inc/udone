@@ -71,18 +71,11 @@ export default function Footprint() {
         <Tree title="Vite with npm" entries={viteTree} />
         <Tree title="udone" entries={udoneTree} />
       </div>
-      <div class="footprint-copy">
-        <h3>Disk per worktree</h3>
-        <p class="footprint-times">
-          {times.toLocaleString("en")}× less on disk
-        </p>
-        <p>
-          An app is its own files: a new React app is {disk(udone.bytes)}. Every clone and every git
-          worktree runs as it is, so agents working side by side never wait.
-        </p>
+      <div>
+        <h3 class="footprint-times">{times.toLocaleString("en")}× less on disk</h3>
         <p class="footprint-note">
-          What one new worktree of the same React app holds, besides the package manager's shared cache, measured on {bench.date}. With pnpm, Bun or Deno,
-          Vite's takes {othersDisk}.
+          One new worktree of the same React app, shared caches not counted. Vite with pnpm, Bun
+          or Deno: {othersDisk}.
         </p>
       </div>
     </div>
