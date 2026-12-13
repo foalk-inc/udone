@@ -323,11 +323,12 @@ var (
 )
 
 // importedNames reads, from esbuild's output for the app, the names imported
-// from each specifier, and a file that uses it as a whole if one does. A
-// specifier that a file loads other than by the imports read, as by import()
-// or export * from, counts as used whole.
-func importedNames(outputs []api.OutputFile, inputs map[string]bool, specifiers map[string]bool) (names map[string][]string, whole map[string]string) {
-	names, whole = map[string][]string{}, map[string]string{}
+// from each specifier, a file that uses it as a whole if one does, and, by
+// specifier and name, a file that imports the name. A specifier that a file
+// loads other than by the imports read, as by import() or export * from,
+// counts as used whole.
+func importedNames(outputs []api.OutputFile, inputs map[string]bool, specifiers map[string]bool) (names map[string][]string, whole map[string]string, namedIn map[string]map[string]string) {
+	names, whole, namedIn = map[string][]string{}, map[string]string{}, map[string]map[string]string{}
 	for _, output := range outputs {
 		var headers [][]int
 		for _, h := range fileComment.FindAllSubmatchIndex(output.Contents, -1) {
@@ -346,6 +347,14 @@ func importedNames(outputs []api.OutputFile, inputs map[string]bool, specifiers 
 				if slices.Contains(used, wholeModule) && whole[specifier] == "" {
 					whole[specifier] = file
 				}
+				if namedIn[specifier] == nil {
+					namedIn[specifier] = map[string]string{}
+				}
+				for _, name := range used {
+					if namedIn[specifier][name] == "" {
+						namedIn[specifier][name] = file
+					}
+				}
 			}
 		}
 	}
@@ -353,7 +362,7 @@ func importedNames(outputs []api.OutputFile, inputs map[string]bool, specifiers 
 		slices.Sort(names[specifier])
 		names[specifier] = slices.Compact(names[specifier])
 	}
-	return names, whole
+	return names, whole, namedIn
 }
 
 // fileNames reads the names one file's code imports from each specifier.

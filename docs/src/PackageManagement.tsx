@@ -81,7 +81,9 @@ export default function PackageManagement() {
         An entry with code of its own gets that module too, as lucide's does beside its 2,000 icons,
         as long as your app imports only names the entry re-exports from its files: what the entry
         defines itself, such as lucide's <code>createIcons</code>, loads the package as published.
-        {" "}
+        When that means 100 files or more, <code>tidy</code>, <code>dev</code> and{" "}
+        <code>build</code> warn, naming the file that imports it, the name, and what the package's
+        files weigh.{" "}
         <code>build</code> writes the files the names you import need into that module, so the page
         makes one request for them.
       </p>
