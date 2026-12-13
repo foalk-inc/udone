@@ -101,10 +101,19 @@ func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map, app []
 		}
 	}
 	hosted.Barrels = maps.Clone(hosted.Barrels) // joinESModules writes files into wrappers
-	removed, err := joinESModules(codes, hosted, &shaker{effects: effects, app: app})
+	shake := &shaker{effects: effects}
+	removed, err := joinESModules(codes, hosted, shake)
 	if err != nil {
 		return "", nil, err
 	}
+	dropped, err := shake.run(app)
+	if err != nil {
+		return "", nil, err
+	}
+	removed = append(removed, dropped...)
+	// A wrapper may have imported a dropped module by a specifier before it
+	// was shaken.
+	maps.DeleteFunc(hosted.Imports, func(_, file string) bool { return slices.Contains(dropped, file) })
 	for _, f := range removed {
 		delete(hosted.Integrity, f)
 	}

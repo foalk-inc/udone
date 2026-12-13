@@ -52,7 +52,8 @@ type esImport struct {
 // more than that.
 //
 // With a shaker, the modules of packages that declare their side effects
-// then hold only what the modules that import them take: see shaker.run.
+// are left for its run to write, which shakes them to hold only what the
+// modules that import them take: see shaker.run.
 func joinESModules(codes map[string][]byte, made *importmap.Map, shake *shaker) ([]string, error) {
 	var files []string
 	for file := range codes {
@@ -89,6 +90,9 @@ func joinESModules(codes map[string][]byte, made *importmap.Map, shake *shaker) 
 			own[target] = true
 		}
 	}
+	// What loads a file by other than a static relative import of its own
+	// package: it is written even if no module imports it once shaken.
+	pinned := maps.Clone(own)
 	edges := make(map[string][]string, len(files))
 	for _, file := range files {
 		edges[file] = nil
@@ -100,7 +104,7 @@ func joinESModules(codes map[string][]byte, made *importmap.Map, shake *shaker) 
 			case imp.target == "":
 				own[file] = true // the import stays as written, relative to the file
 			case imp.dynamic, packageDir(imp.target) != packageDir(file):
-				own[imp.target] = true
+				own[imp.target], pinned[imp.target] = true, true
 			case isES[imp.target]:
 				edges[file] = append(edges[file], imp.target)
 			}
@@ -110,7 +114,7 @@ func joinESModules(codes map[string][]byte, made *importmap.Map, shake *shaker) 
 	for specifier, b := range made.Barrels {
 		module := importmap.BarrelPath(specifier) // no package file, which has a version
 		wrappers[module] = specifier
-		own[module] = true
+		own[module], pinned[module] = true, true
 		edges[module] = nil
 		for _, imported := range b.Files() {
 			if target := made.Imports[imported]; isES[target] {
@@ -137,35 +141,63 @@ func joinESModules(codes map[string][]byte, made *importmap.Map, shake *shaker) 
 		modules = groupFiles(edges, own)
 	}
 	published, recorded := maps.Clone(codes), maps.Clone(made.Barrels)
+	var shaken map[string]*shakeable
+	if shake != nil {
+		shaken = shakeables(modules, wrappers, isES, codes, published, recorded, made, shake.effects)
+	}
+	// The modules that join files, but for those a shaker writes: they are
+	// joined only once, shaken or not. Each ES module is bundled apart from
+	// the others, at once; the wrappers one at a time, for each adds to the
+	// map.
+	type join struct {
+		module string
+		code   []byte
+		err    error
+	}
+	var joins []*join
 	var removed []string
 	for _, module := range slices.Sorted(maps.Keys(modules)) {
 		joined := modules[module]
 		if len(joined) == 0 {
 			continue
 		}
-		if specifier, ok := wrappers[module]; ok {
-			b := made.Barrels[specifier]
-			code, err := wrapperModule(specifier, b, joined, published, made, nil)
-			if err != nil {
-				return nil, err
-			}
-			b.Module = string(code)
-			made.Barrels[specifier] = b
-		} else {
-			code, err := esModule(module, joined, published, made, nil)
-			if err != nil {
-				return nil, err
-			}
-			codes[module] = code
-		}
 		for _, f := range joined {
 			delete(codes, f)
 		}
 		removed = append(removed, joined...)
+		if shaken[module] == nil {
+			joins = append(joins, &join{module: module})
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for _, j := range joins {
+			if specifier, ok := wrappers[j.module]; ok {
+				j.code, j.err = wrapperModule(specifier, made.Barrels[specifier], modules[j.module], published, made, nil)
+			}
+		}
+	})
+	for _, j := range joins {
+		if _, ok := wrappers[j.module]; !ok {
+			wg.Go(func() { j.code, j.err = esModule(j.module, modules[j.module], published, made, nil) })
+		}
+	}
+	wg.Wait()
+	for _, j := range joins {
+		if j.err != nil {
+			return nil, j.err
+		}
+		if specifier, ok := wrappers[j.module]; ok {
+			b := made.Barrels[specifier]
+			b.Module = string(j.code)
+			made.Barrels[specifier] = b
+		} else {
+			codes[j.module] = j.code
+		}
 	}
 	if shake != nil {
 		shake.made, shake.published = made, published
-		if err := shake.run(shakeables(modules, wrappers, isES, codes, published, recorded, made, shake.effects), func() map[string][]byte {
+		err := shake.prepare(shaken, pinned, imports, func() map[string][]byte {
 			written := map[string][]byte{}
 			for file, code := range codes {
 				if isScript(file) {
@@ -178,7 +210,8 @@ func joinESModules(codes map[string][]byte, made *importmap.Map, shake *shaker) 
 			return written
 		}, func(importer, specifier string) (string, bool) {
 			return importedFile(made, importer, specifier)
-		}); err != nil {
+		})
+		if err != nil {
 			return nil, err
 		}
 	}

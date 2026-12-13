@@ -206,7 +206,10 @@ func TestJoinESModules_Shaken(t *testing.T) {
 				tt.effects = sideEffects{}
 			}
 
-			_, err := joinESModules(files, made, &shaker{effects: tt.effects, app: [][]byte{[]byte(tt.app)}})
+			sh := &shaker{effects: tt.effects}
+			_, err := joinESModules(files, made, sh)
+			require.NoError(t, err)
+			_, err = sh.run([][]byte{[]byte(tt.app)})
 
 			require.NoError(t, err)
 			module := string(files["z@1.0.0/index.js"])
@@ -242,7 +245,10 @@ func TestJoinESModules_ShakenShared(t *testing.T) {
 	}
 	app := `import{a}from"p/a";import{b}from"p/b";console.log(a,b);`
 
-	_, err := joinESModules(files, made, &shaker{effects: sideEffects{"p@1.0.0": {all: true}}, app: [][]byte{[]byte(app)}})
+	sh := &shaker{effects: sideEffects{"p@1.0.0": {all: true}}}
+	_, err := joinESModules(files, made, sh)
+	require.NoError(t, err)
+	_, err = sh.run([][]byte{[]byte(app)})
 
 	require.NoError(t, err)
 	assert.NotContains(t, string(files["p@1.0.0/a.js"]), "a2", "the app does not import a2")
@@ -252,6 +258,111 @@ func TestJoinESModules_ShakenShared(t *testing.T) {
 	assert.NotContains(t, shared, "z-mark", "no entry imports z")
 	assert.Contains(t, shared, "unusedByA", "a still imports it, so that it links")
 	assert.NotContains(t, shared, "a2-mark", "a no longer reads it")
+}
+
+// A file that several entries import is dropped once the shaken entries no
+// longer import it, with nothing left to load it, and so is a file only
+// such files imported, unless the import map names it, as the page may then import it
+// by that name. A file that nothing imported to begin with stays.
+func TestJoinESModules_ShakenDropped(t *testing.T) {
+	codes := map[string]string{
+		"p@1.0.0/a.js":      `export{a,a2}from"./a-impl.js";`,
+		"p@1.0.0/a-impl.js": `import{x}from"./shared.js";export const a="a-mark";export const a2=()=>x;`,
+		"p@1.0.0/b.js":      `import{x}from"./shared.js";export const b=()=>x;export const w=new URL("./worker.js",import.meta.url);`,
+		"p@1.0.0/shared.js": `import{d}from"./deep.js";export const x=()=>d;`,
+		"p@1.0.0/deep.js":   `export const d="d-mark";`,
+		"p@1.0.0/worker.js": `import{d}from"./deep.js";export const work=()=>[d,import.meta.url];`,
+	}
+	tests := map[string]struct {
+		imports map[string]string
+		dropped []string
+	}{
+		"imported by its package only": {
+			imports: map[string]string{"p/a": "p@1.0.0/a.js", "p/b": "p@1.0.0/b.js"},
+			dropped: []string{"p@1.0.0/deep.js", "p@1.0.0/shared.js"},
+		},
+		"named by the import map": {
+			imports: map[string]string{"p/a": "p@1.0.0/a.js", "p/b": "p@1.0.0/b.js", "p/shared": "p@1.0.0/shared.js"},
+			dropped: []string{"p@1.0.0/deep.js"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			files := map[string][]byte{}
+			made := &importmap.Map{Imports: tt.imports, Integrity: map[string]string{}}
+			for file, code := range codes {
+				files[file] = []byte(code)
+				made.Integrity[file] = ""
+			}
+			app := `import{a}from"p/a";console.log(a);`
+			sh := &shaker{effects: sideEffects{"p@1.0.0": {all: true}}}
+			_, err := joinESModules(files, made, sh)
+			require.NoError(t, err)
+
+			dropped, err := sh.run([][]byte{[]byte(app)})
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.dropped, dropped)
+			assert.Contains(t, string(files["p@1.0.0/a.js"]), "a-mark")
+			assert.NotContains(t, string(files["p@1.0.0/a.js"]), "shared", "the app reads no a2")
+			for _, file := range []string{"p@1.0.0/a.js", "p@1.0.0/b.js", "p@1.0.0/shared.js", "p@1.0.0/deep.js", "p@1.0.0/worker.js"} {
+				_, kept := files[file]
+				assert.Equal(t, !slices.Contains(tt.dropped, file), kept, file)
+			}
+		})
+	}
+}
+
+// A module that joins files imports another module to shake if one of
+// them does: only then must it be joined before it is shaken, to read what
+// it takes of that one.
+func TestShaker_ImportsShaken(t *testing.T) {
+	published := map[string][]byte{
+		"p@1.0.0/index.js": []byte(`export*from"./a.js";`),
+		"p@1.0.0/a.js":     []byte(`export const a=1;`),
+		"p@1.0.0/b.js":     []byte(`import"q";export const b=1;`),
+		"q@1.0.0/index.js": []byte(`export const q=1;`),
+		"p@1.0.0/other.js": []byte(`export const o=1;`),
+	}
+	tests := map[string]struct {
+		joined  []string
+		imports map[string][]esImport
+		files   map[string]string
+		want    bool
+	}{
+		"files of its own only": {
+			joined:  []string{"p@1.0.0/a.js"},
+			imports: map[string][]esImport{"p@1.0.0/index.js": {{target: "p@1.0.0/a.js"}}},
+		},
+		"a relative import of another": {
+			joined:  []string{"p@1.0.0/a.js"},
+			imports: map[string][]esImport{"p@1.0.0/a.js": {{target: "p@1.0.0/other.js"}}},
+			want:    true,
+		},
+		"a specifier of another": {
+			joined: []string{"p@1.0.0/b.js"},
+			want:   true,
+		},
+		"a wrapper's file outside it": {
+			joined: []string{"p@1.0.0/a.js"},
+			files:  map[string]string{"p/a": "p@1.0.0/a.js", "p/other": "p@1.0.0/other.js"},
+			want:   true,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s := &shaker{
+				published:  published,
+				modules:    map[string]*shakeable{"p@1.0.0/index.js": {}, "p@1.0.0/other.js": {}, "q@1.0.0/index.js": {}},
+				specifiers: map[string][]string{"q@1.0.0/index.js": {"q"}},
+			}
+			m := &shakeable{code: published["p@1.0.0/index.js"], joined: tt.joined, files: tt.files}
+
+			got := s.importsShaken("p@1.0.0/index.js", m, tt.imports)
+
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 // A module that the module of a CommonJS file imports, or that the app
@@ -282,7 +393,10 @@ func TestJoinESModules_ShakenWhole(t *testing.T) {
 				files[file] = []byte(code)
 			}
 
-			_, err := joinESModules(files, made, &shaker{effects: sideEffects{"p@1.0.0": {all: true}}, app: [][]byte{[]byte(tt.app)}})
+			sh := &shaker{effects: sideEffects{"p@1.0.0": {all: true}}}
+			_, err := joinESModules(files, made, sh)
+			require.NoError(t, err)
+			_, err = sh.run([][]byte{[]byte(tt.app)})
 
 			require.NoError(t, err)
 			assert.Contains(t, string(files["p@1.0.0/index.js"]), "a-mark")
