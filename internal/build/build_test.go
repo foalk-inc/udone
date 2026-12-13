@@ -817,18 +817,43 @@ func TestBuild_PackageStyleSheet(t *testing.T) {
 	assert.NotContains(t, string(script), "style.css", "the page links it already")
 }
 
-// A style sheet of the app that @imports a package's sheet by its specifier
-// gets the URL of the hosted file, relative to the sheet, as a browser takes
-// a bare specifier as a file beside the sheet; the sheet's font is hosted
-// beside it. One the record does not have stops the build.
-func TestBuild_SheetImportsPackageSheet(t *testing.T) {
+// A style sheet of the app is written with the sheets it @imports joined into
+// it, in their order and under their conditions: its own plain sheets and the
+// packages' sheets a bare specifier names, of which the record has the file.
+// Each url() still names the file it named from the sheet it was in, and an
+// @import of what is not joined, as a CSS module, the sheet it named. One
+// the record does not have stops the build.
+func TestBuild_SheetJoinsImports(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
 	tests := map[string]struct {
 		style string
+		want  string // the joined src/style.css, with DIR for the packages' directory
 		err   string
 	}{
-		"in the record": {style: `@import "./base/fonts.css"; @import "greet/style.css"; p { color: red }`},
+		"package sheet": {
+			style: `@import "greet/style.css"; p { color: red }`,
+			want: "/*! greet license */@font-face{font-family:g;src:url(../@udone/npm/DIR/greet@1.0.0/font.woff2)}" +
+				"p{color:red}\n",
+		},
+		"app sheets in order": {
+			style: `@import "./base/fonts.css"; @import "./theme.css"; p { color: red }`,
+			want: "/*! greet license */@font-face{font-family:g;src:url(../@udone/npm/DIR/greet@1.0.0/font.woff2)}" +
+				"b{background:url(./base/dot.png)}i{color:#00f}p{color:red}\n",
+		},
+		"conditions": {
+			style: `@import "./theme.css" print; @import "./wide.css" layer(base) supports(display: grid) (min-width: 40em);`,
+			want: "@media print{i{color:#00f}}" +
+				"@media(min-width:40em){@supports (display: grid){@layer base{div{display:grid}}}}\n",
+		},
+		"imported twice": {
+			style: `@import "./theme.css"; @import "./also.css"; @import "./theme.css";`,
+			want:  "u{color:green}i{color:#00f}\n",
+		},
+		"CSS module": {
+			style: `@import "./base/module.css"; p { color: red }`,
+			want:  "@import\"./base/card.module.css\";p{color:red}\n",
+		},
 		"not in the record": {
 			style: `@import "other/style.css";`,
 			err:   `src/style.css imports "other/style.css", which js.importmap.json does not list as a style sheet; run udone tidy`,
@@ -845,15 +870,21 @@ func TestBuild_SheetImportsPackageSheet(t *testing.T) {
 				},
 			}
 			app := apptest.App(t, map[string]string{
-				"index.html":         testPage,
-				"src/main.tsx":       `console.log(1);`,
-				"src/style.css":      tt.style,
-				"src/base/fonts.css": `@import url(greet/style.css);`,
+				"index.html":               testPage,
+				"src/main.tsx":             `console.log(1);`,
+				"src/style.css":            tt.style,
+				"src/base/fonts.css":       `@import url(greet/style.css); b { background: url(dot.png) }`,
+				"src/base/dot.png":         "png",
+				"src/base/module.css":      `@import "./card.module.css";`,
+				"src/base/card.module.css": `.card { color: red }`,
+				"src/theme.css":            `i { color: blue }`,
+				"src/also.css":             `@import "./theme.css"; u { color: green }`,
+				"src/wide.css":             `div { display: grid }`,
 			})
 			_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
 			require.NoError(t, err)
 			tree := packageTree(t, app, map[string]string{
-				"greet@1.0.0/style.css":  `@font-face { font-family: g; src: url(./font.woff2) }`,
+				"greet@1.0.0/style.css":  "/*! greet license */\n@font-face { font-family: g; src: url(./font.woff2) }",
 				"greet@1.0.0/font.woff2": "font",
 			})
 			out := filepath.Join(app, "dist")
@@ -868,13 +899,45 @@ func TestBuild_SheetImportsPackageSheet(t *testing.T) {
 			dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
 			require.NoError(t, err)
 			require.Len(t, dirs, 1)
-			dir := filepath.Base(dirs[0])
 			assert.FileExists(t, filepath.Join(dirs[0], "greet@1.0.0", "font.woff2"))
 			_, style := readHashed(t, out, "src/style.css")
-			assert.Contains(t, style, `@import"../@udone/npm/`+dir+`/greet@1.0.0/style.css";`)
-			fonts, err := os.ReadFile(filepath.Join(out, "src", "base", "fonts.css"))
+			assert.Equal(t, strings.ReplaceAll(tt.want, "DIR", filepath.Base(dirs[0])), style)
+		})
+	}
+}
+
+// A package's sheet is joined only if its bytes in the package tree have the
+// hash the record gives them.
+func TestSheetJoiner_Join_Integrity(t *testing.T) {
+	app := apptest.App(t, map[string]string{"src/style.css": `@import "greet/style.css";`})
+	tree := t.TempDir()
+	apptest.Write(t, filepath.Join(tree, "greet", "style.css"), `p { color: red }`)
+	tests := map[string]struct {
+		integrity string
+		err       string
+	}{
+		"matches": {integrity: integrity([]byte(`p { color: red }`))},
+		"differs": {
+			integrity: integrity([]byte(`p { color: blue }`)),
+			err:       "greet@1.0.0/style.css in the cache does not match js.importmap.json; delete " + tree + " and build again",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			j := sheetJoiner{appDir: app, pkgDir: tree, dir: "@udone/npm/12345678/", made: &importmap.Map{
+				Imports:   map[string]string{"greet/style.css": "greet@1.0.0/style.css"},
+				Integrity: map[string]string{"greet@1.0.0/style.css": tt.integrity},
+				Styles:    []string{"greet/style.css"},
+			}}
+
+			css, err := j.join("src/style.css")
+
+			if tt.err != "" {
+				assert.EqualError(t, err, tt.err)
+				return
+			}
 			require.NoError(t, err)
-			assert.Contains(t, string(fonts), `@import"../../@udone/npm/`+dir+`/greet@1.0.0/style.css";`)
+			assert.Equal(t, "p{color:red}\n", string(css))
 		})
 	}
 }

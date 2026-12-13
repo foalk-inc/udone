@@ -186,6 +186,18 @@ export default function Commands() {
           keep their names, since something may name them by URL: the style sheets under their own
           names too, the plain <code>.js</code> files copied from <code>src</code>, and the rest.
         </p>
+        <p data-since="0.5.0">
+          A style sheet under <code>src</code> is written with the sheets it <code>@import</code>s
+          joined into it, in their order, as Vite does: your own, as{" "}
+          <code>@import "./theme.css"</code>, and a package's, as{" "}
+          <code>@import "@fontsource/inter/700.css"</code>. The page then loads its style in one
+          request, where the browser would find each <code>@import</code> only once the sheet
+          before it had arrived. An <code>@import</code> with conditions, as{" "}
+          <code>layer(base)</code> or <code>print</code>, keeps them around what it joined, and
+          each <code>url()</code> still names the font or image it named. A package's sheet is joined
+          only if it matches the hash <code>js.importmap.json</code> records, and keeps its license
+          comments. Sheets that Tailwind compiles, and CSS modules, are not joined.
+        </p>
         <p>
           The output holds everything the page loads, packages included, so a host that serves from
           a CDN, as Cloudflare Pages, Netlify and Vercel do, serves the packages from near each

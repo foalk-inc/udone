@@ -109,12 +109,8 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 		file, integrity, ok := packages.Style(specifier)
 		return "./" + dir + file, integrity, ok
 	}
-	app := os.DirFS(appDir)
-	sheetImports := func(name string, css []byte) ([]byte, error) {
-		up := strings.Repeat("../", strings.Count(name, "/")) // to the output's root
-		return packages.Sheet(app, name, css, func(file string) string { return up + dir + file })
-	}
-	if err := copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf, sheetImports); err != nil {
+	sheets := sheetJoiner{appDir: appDir, pkgDir: pkgDir, dir: dir, made: &made.Production}
+	if err := copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf, sheets.join); err != nil {
 		return nil, err
 	}
 	return env.Unset(), nil
@@ -205,9 +201,9 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 // it by that. index.html also links each style sheet the bundled modules
 // import, so that the page is styled when it first shows; sheetOf gives the
 // URL and integrity of a package's, by the specifier the app imports it by.
-// A plain style sheet's @imports of packages' sheets are pointed at their
-// files by sheetImports, as importmap.Map.Sheet does.
-func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports func(name string, css []byte) ([]byte, error)) error {
+// A plain style sheet is what joinSheet gives for it: the sheet, minified,
+// with the sheets it @imports joined in.
+func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), joinSheet func(name string) ([]byte, error)) error {
 	written := map[string]string{} // output file -> the app file it came from
 	for entry := range scripts.entries {
 		// bundle names the entry's file by its content, but the entry's
@@ -276,17 +272,9 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 				return err
 			}
 		case sheet:
-			if content, err = sheetImports(slashRel, content); err != nil {
+			if content, err = joinSheet(slashRel); err != nil {
 				return err
 			}
-			minified := api.Transform(string(content), api.TransformOptions{
-				Loader: api.LoaderCSS, Sourcefile: slashRel,
-				MinifyWhitespace: true, MinifySyntax: true,
-			})
-			if len(minified.Errors) > 0 {
-				return fmt.Errorf("%s: %s", slashRel, minified.Errors[0].Text)
-			}
-			content = minified.Code
 		case importmap.Compiled(filepath.Ext(rel)) && strings.HasPrefix(slashRel, "src/"):
 			return nil // bundled
 		case (filepath.Ext(rel) == ".js" || filepath.Ext(rel) == ".mjs") && strings.HasPrefix(slashRel, "src/"):
