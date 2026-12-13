@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The docs say exactly what udone verifies on the way from npm to the page, by whom, against what, and what that does not cover, on a new page, Supply chain.
 - [Moving from Vite](https://docs.udone.dev/from-vite) in the docs. `tidy` does not fetch Vite's own packages, such as `vite`, `@vitejs/plugin-react` and `vite-plugin-solid`, that an app moved from Vite still declares: it names them, for you to take out of `package.json`. In the benchmark's Vite app, `js.lock` holds 3 packages instead of 47. An import of one, such as `vite-ssg`, is an error that says it runs on Vite.
 - `-offline`: make no request, using only what the cache holds, and fail naming the first thing it lacks. dev then serves every package from the cache, never from the CDN.
 - `hono` plugin: JSX compiles for Hono's `hono/jsx/dom`.
