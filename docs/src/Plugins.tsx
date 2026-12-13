@@ -155,6 +155,13 @@ export default function Plugins() {
         your apps. <code>js.importmap.json</code>{" "}
         records the hash of the executable for each system, and one that does not match is not run.
       </p>
+      <p data-since="0.5.0">
+        <code>dev</code> keeps Tailwind running in its watch mode, one for each sheet the page loads,
+        so a style reaches the page within about a tenth of a second of a save, and only when the
+        classes changed. While Tailwind downloads, the page and its modules load; only the style
+        sheets wait. Where the file system does not report changes, as for an app on Windows' drive
+        under WSL, <code>dev</code> notices and has Tailwind poll.
+      </p>
       <p>
         A style sheet can import another package's CSS, such as <code>tw-animate-css</code>, once it
         is in <code>package.json</code>. Tailwind is given only the CSS of your packages, so{" "}

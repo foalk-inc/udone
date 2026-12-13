@@ -2,21 +2,18 @@ package dev
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
-
-// fakeStyles stands in for Tailwind.
-type fakeStyles struct{}
-
-func (fakeStyles) Compile(_ context.Context, file string, _ bool) ([]byte, error) {
-	return []byte("/* tailwind of " + file + " */"), nil
-}
 
 func TestServer_Source_Tailwind(t *testing.T) {
 	app := fstest.MapFS{
@@ -25,19 +22,24 @@ func TestServer_Source_Tailwind(t *testing.T) {
 		"src/plain.css": {Data: []byte(`p { color: red }`)},
 	}
 	tests := map[string]struct {
-		styles styleCompiler
+		plugin bool
 		path   string
 		status int
 		body   string
 	}{
-		"compiled":           {styles: fakeStyles{}, path: "/src/app.css", status: http.StatusOK, body: "/* tailwind of src/app.css */"},
-		"through an @import": {styles: fakeStyles{}, path: "/src/index.css", status: http.StatusOK, body: "/* tailwind of src/index.css */"},
-		"plain CSS as it is": {styles: fakeStyles{}, path: "/src/plain.css", status: http.StatusOK, body: "p { color: red }"},
+		"compiled":           {plugin: true, path: "/src/app.css", status: http.StatusOK, body: "/* tailwind of src/app.css */"},
+		"through an @import": {plugin: true, path: "/src/index.css", status: http.StatusOK, body: "/* tailwind of src/index.css */"},
+		"plain CSS as it is": {plugin: true, path: "/src/plain.css", status: http.StatusOK, body: "p { color: red }"},
 		"without the plugin": {path: "/src/app.css", status: http.StatusInternalServerError, body: `add "tailwind" to udone.plugins`},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			s := &server{styles: tt.styles, app: app, log: slog.New(slog.DiscardHandler)}
+			s := &server{app: app, log: slog.New(slog.DiscardHandler)}
+			if tt.plugin {
+				ctx, cancel := context.WithCancel(t.Context())
+				s.sheets = testSheets(ctx, &fakeStyles{}, nil)
+				defer func() { cancel(); s.sheets.wait() }()
+			}
 			w := httptest.NewRecorder()
 
 			s.source(w, httptest.NewRequest(http.MethodGet, tt.path, nil))
@@ -48,13 +50,146 @@ func TestServer_Source_Tailwind(t *testing.T) {
 	}
 }
 
-func TestServer_TailwindSheets(t *testing.T) {
-	s := &server{app: fstest.MapFS{
-		"src/app.css":        {Data: []byte(`@import "tailwindcss";`)},
-		"src/parts/more.css": {Data: []byte(`@import "tailwindcss/utilities";`)},
-		"src/plain.css":      {Data: []byte(`p {}`)},
-		"src/theme.css":      {Data: []byte(`@import "./parts/more.css";`)},
-	}, log: slog.New(slog.DiscardHandler)}
+func TestSheets_CSS(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		styles := &fakeStyles{steps: make(chan step)}
+		changed := &recorded{}
+		ss := testSheets(ctx, styles, changed)
+		defer func() { cancel(); ss.wait() }()
 
-	assert.Equal(t, []string{"/src/app.css", "/src/parts/more.css", "/src/theme.css"}, s.tailwindSheets())
+		go func() { styles.steps <- step{css: "a"} }()
+		css, err := ss.css(ctx, "src/app.css")
+		require.NoError(t, err)
+		assert.Equal(t, "a", string(css), "the first build")
+		assert.Empty(t, changed.names(), "the page waits for the first build, so it is not told of it")
+
+		styles.steps <- step{css: "a"}
+		synctest.Wait()
+		assert.Empty(t, changed.names(), "a build with the same classes")
+
+		styles.steps <- step{css: "b"}
+		synctest.Wait()
+		assert.Equal(t, []string{"src/app.css"}, changed.names(), "a build with new classes")
+
+		styles.steps <- step{err: errors.New("broken")}
+		synctest.Wait()
+		css, err = ss.css(ctx, "src/app.css")
+		require.NoError(t, err)
+		assert.Equal(t, "b", string(css), "a failed build leaves the last CSS")
+		assert.Equal(t, []bool{false}, styles.watched(), "one Tailwind for the sheet")
+	})
+}
+
+func TestSheets_CSS_FirstBuildFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		styles := &fakeStyles{steps: make(chan step)}
+		changed := &recorded{}
+		ss := testSheets(ctx, styles, changed)
+		defer func() { cancel(); ss.wait() }()
+
+		go func() { styles.steps <- step{err: errors.New("broken")} }()
+		_, err := ss.css(ctx, "src/app.css")
+		assert.EqualError(t, err, "broken")
+
+		styles.steps <- step{css: "fixed"}
+		synctest.Wait()
+		css, err := ss.css(ctx, "src/app.css")
+		require.NoError(t, err)
+		assert.Equal(t, "fixed", string(css))
+		assert.Equal(t, []string{"src/app.css"}, changed.names(), "the page had the error, so it is told")
+	})
+}
+
+func TestSheets_CSS_TailwindDoesNotStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		styles := &fakeStyles{err: errors.New("no Tailwind")}
+		ss := testSheets(ctx, styles, nil)
+		defer func() { cancel(); ss.wait() }()
+
+		_, err := ss.css(ctx, "src/app.css")
+		assert.EqualError(t, err, "no Tailwind")
+		synctest.Wait()
+		_, err = ss.css(ctx, "src/app.css")
+		assert.EqualError(t, err, "no Tailwind")
+
+		assert.Equal(t, []bool{false, false}, styles.watched(), "each request tries again")
+	})
+}
+
+func TestSheets_UsePolling(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		styles := &fakeStyles{}
+		ss := testSheets(ctx, styles, nil)
+		defer func() { cancel(); ss.wait() }()
+		_, err := ss.css(ctx, "src/app.css")
+		require.NoError(t, err)
+
+		ss.usePolling()
+		ss.usePolling()
+		synctest.Wait()
+		_, err = ss.css(ctx, "src/other.css")
+		require.NoError(t, err)
+
+		assert.Equal(t, []bool{false, true, true}, styles.watched(), "started again once with polling, and the next with it")
+	})
+}
+
+func TestSheets_Keep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		styles := &fakeStyles{}
+		ss := testSheets(ctx, styles, nil)
+		defer func() { cancel(); ss.wait() }()
+		for _, name := range []string{"src/app.css", "src/gone.css"} {
+			_, err := ss.css(ctx, name)
+			require.NoError(t, err)
+		}
+
+		ss.keep(func(name string) bool { return name == "src/app.css" })
+		synctest.Wait()
+
+		assert.Equal(t, []string{"src/app.css"}, keys(ss))
+	})
+}
+
+// testSheets runs Tailwind by styles until ctx is done, telling changed, if
+// not nil, of the sheets whose CSS changed.
+func testSheets(ctx context.Context, styles styleWatcher, changed *recorded) *sheets {
+	ss := &sheets{ctx: ctx, watcher: styles, log: slog.New(slog.DiscardHandler), running: map[string]*sheet{}, changed: func(string) {}}
+	if changed != nil {
+		ss.changed = changed.add
+	}
+	return ss
+}
+
+// recorded keeps the names it is given, from any goroutine.
+type recorded struct {
+	mu   sync.Mutex
+	list []string
+}
+
+func (r *recorded) add(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.list = append(r.list, name)
+}
+
+func (r *recorded) names() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.list...)
+}
+
+func keys(ss *sheets) []string {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	var names []string
+	for name := range ss.running {
+		names = append(names, name)
+	}
+	return names
 }
