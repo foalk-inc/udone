@@ -248,7 +248,7 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	made.Lock, made.Tailwind = m.lockID, m.tailwind
+	made.Lock, made.Reqs, made.Tailwind = m.lockID, importmap.ReqsID(m.declared.Reqs()), m.tailwind
 	if _, err := importmap.Write(m.path(), made); err != nil {
 		return false, err
 	}

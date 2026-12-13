@@ -47,6 +47,9 @@ type esbuildCompiler interface {
 // server use the embedded Map; build uses Production.
 type Record struct {
 	Lock string `json:"lock"` // LockID of the js.lock it was made from
+	// Reqs is the ReqsID of the requirements of package.json the record was
+	// made with, which js.lock was checked against.
+	Reqs string `json:"reqs,omitempty"`
 	// Plugins are the plugins of package.json the record was made with.
 	Plugins []string `json:"plugins,omitempty"`
 	// Tailwind pins the executable the tailwind plugin runs.
@@ -117,6 +120,13 @@ var Features = []string{"html.elements.script.type.importmap"}
 // dev server: the development build registers components with the runtime
 // of the react-refresh package, which the app then imports like any other.
 const ReactRefreshPlugin = "react-refresh"
+
+// ReqsID names the requirements of package.json, as npm.Manifest.Reqs lists
+// them.
+func ReqsID(reqs []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(reqs, "\n")))
+	return hex.EncodeToString(sum[:8])
+}
 
 // LockID names a js.lock content: the package tree in the cache and the
 // record both refer to it.

@@ -3,12 +3,14 @@ package main
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/jsx"
 	"github.com/foalk-inc/udone/internal/npm"
+	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/wasm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -159,6 +161,51 @@ func TestMissingRuntime(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tt.want, missingRuntime(tt.runtime, npm.Manifest{Dependencies: tt.dependencies}))
+		})
+	}
+}
+
+func TestCheckedLock(t *testing.T) {
+	lock := []byte(`{"version": "5"}`)
+	reqs := []string{"react@^19"}
+	made := importmap.Record{Lock: importmap.LockID(lock), Reqs: importmap.ReqsID(reqs)}
+	tests := map[string]struct {
+		locked  []byte
+		record  *importmap.Record // nil: no js.importmap.json
+		plugins []string
+		noTree  bool
+		want    bool
+	}{
+		"made by tidy from this lock and package.json": {locked: lock, record: &made, want: true},
+		"no js.lock":             {record: &importmap.Record{Lock: importmap.LockID(nil), Reqs: made.Reqs}},
+		"no js.importmap.json":   {locked: lock},
+		"made from another lock": {locked: lock, record: &importmap.Record{Lock: "other", Reqs: made.Reqs}},
+		"package.json changed since": {
+			locked: lock, record: &importmap.Record{Lock: made.Lock, Reqs: importmap.ReqsID([]string{"react@^18"})},
+		},
+		"made before records kept the requirements": {locked: lock, record: &importmap.Record{Lock: made.Lock}},
+		"packages not unpacked":                     {locked: lock, record: &made, noTree: true},
+		"tailwind, which needs the packages":        {locked: lock, record: &made, plugins: []string{tailwind.Plugin}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			appDir, cacheDir := t.TempDir(), t.TempDir()
+			if tt.record != nil {
+				_, err := importmap.Write(filepath.Join(appDir, "js.importmap.json"), tt.record)
+				require.NoError(t, err)
+			}
+			if !tt.noTree {
+				require.NoError(t, os.MkdirAll(treeDir(cacheDir, importmap.LockID(tt.locked)), 0o755))
+			}
+			declared := npm.Manifest{Dependencies: map[string]string{"react": "^19"}}
+			declared.Udone.Plugins = tt.plugins
+
+			id, ok := checkedLock(appDir, cacheDir, tt.locked, declared)
+
+			assert.Equal(t, tt.want, ok)
+			if tt.want {
+				assert.Equal(t, made.Lock, id)
+			}
 		})
 	}
 }

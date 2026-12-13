@@ -396,11 +396,19 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 	}
 	frozen := cfg.command != "tidy" // new is tidy by now
-	packages, newLock, err := client.Resolve(ctx, declared.Reqs(), locked, frozen)
-	if err != nil {
-		return err
+	var packages []npm.Package
+	var newLock []byte
+	lockID, checked := "", false
+	if cfg.command == "build" {
+		lockID, checked = checkedLock(appDir, cacheDir, locked, declared)
 	}
-	lockID := importmap.LockID(newLock)
+	if !checked {
+		packages, newLock, err = client.Resolve(ctx, declared.Reqs(), locked, frozen)
+		if err != nil {
+			return err
+		}
+		lockID = importmap.LockID(newLock)
+	}
 	releases := tailwind.Releases
 	if frozen {
 		releases = "" // only tidy pins an executable
@@ -585,7 +593,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
-	made.Lock, made.Tailwind = lockID, pin
+	made.Lock, made.Reqs, made.Tailwind = lockID, importmap.ReqsID(declared.Reqs()), pin
 	// Written only after every package passed its integrity check.
 	if err := replace(manifestPath, content); err != nil {
 		return err
@@ -688,6 +696,27 @@ func webFeatures(ctx context.Context, client *npm.Client, cacheDir string) (stri
 func fileExists(name string) bool {
 	_, err := os.Stat(name)
 	return err == nil
+}
+
+// checkedLock returns the LockID of locked, and true, when build need not
+// resolve it. That is when js.importmap.json was made from locked and the
+// requirements of declared, so that tidy checked them against each other,
+// and the packages of locked are unpacked: a frozen lock then resolves to
+// itself, and build needs no package list to fetch. The tailwind plugin
+// needs the list, for the version it runs.
+func checkedLock(appDir, cacheDir string, locked []byte, declared npm.Manifest) (string, bool) {
+	if locked == nil || slices.Contains(declared.Udone.Plugins, tailwind.Plugin) {
+		return "", false
+	}
+	record, err := importmap.Read(filepath.Join(appDir, "js.importmap.json"))
+	id := importmap.LockID(locked)
+	if err != nil || record.Lock != id || record.Reqs != importmap.ReqsID(declared.Reqs()) {
+		return "", false // resolving tells what is wrong
+	}
+	if _, err := os.Stat(treeDir(cacheDir, id)); err != nil {
+		return "", false
+	}
+	return id, true
 }
 
 // treeDir holds the unpacked packages of one lock content, so that a version

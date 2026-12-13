@@ -244,6 +244,21 @@ func TestMapping_Load(t *testing.T) {
 	}
 }
 
+// build skips the resolver when the record says which requirements its lock
+// was checked against, so a record dev makes says it too.
+func TestMapping_Refresh_Reqs(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	m, _ := testMapping(t, importsGreet)
+
+	_, err := m.refresh(ctx)
+
+	require.NoError(t, err)
+	record, err := importmap.Read(m.path())
+	require.NoError(t, err)
+	assert.Equal(t, importmap.ReqsID([]string{"greet@^1.0.0"}), record.Reqs)
+}
+
 func TestMapping_Load_BeforeProductionMap(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()

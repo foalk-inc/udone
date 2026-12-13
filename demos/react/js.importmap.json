@@ -1,5 +1,6 @@
 {
   "lock": "36981be430860601",
+  "reqs": "1c2c9f578cc06514",
   "plugins": [
     "commonjs",
     "react"
