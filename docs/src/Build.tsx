@@ -8,6 +8,13 @@ go run ./bench/build -udone ./udone -wasm udone-solid.wasm -json report.json`;
 
 const rawData = "https://github.com/foalk-inc/udone/blob/main/docs/src/build.data.ts";
 
+/** The label of a row of builds: "udone-cached" is a rebuild that kept udone's cache. */
+export function buildLabel(tool: string): string {
+  if (tool === "vite") return "Vite";
+  if (tool === "udone-cached") return "udone, rebuild with its cache";
+  return tool;
+}
+
 function metric(report: PageLoad, name: string): Metric {
   const found = report.metrics.find((m) => m.name === name);
   if (!found) throw new Error(`build benchmark ${report.protocol} ${report.rttMs} ms has no ${name}`);
@@ -41,9 +48,9 @@ export default function Build() {
           title="Build time"
           cue="Shorter is better"
           items={build.builds.map((b) => ({
-            label: b.tool === "vite" ? "Vite" : b.tool,
+            label: buildLabel(b.tool),
             value: b.medianMs,
-            highlight: b.tool === "udone",
+            highlight: b.tool !== "vite",
             detail: `${(b.medianMs / 1000).toFixed(2)} s`,
           }))}
         />
@@ -51,9 +58,9 @@ export default function Build() {
           title="Bytes written"
           cue="Smaller is better"
           items={build.builds.map((b) => ({
-            label: b.tool === "vite" ? "Vite" : b.tool,
+            label: buildLabel(b.tool),
             value: b.bytes,
-            highlight: b.tool === "udone",
+            highlight: b.tool !== "vite",
             detail: `${(b.bytes / 1000).toFixed(0)} kB (${b.files} files)`,
           }))}
         />
@@ -62,6 +69,7 @@ export default function Build() {
         Medians of {build.builds[0]?.runs} builds after one not counted. Both write React and React
         DOM into their output, minified.
       </p>
+      <BuildCache />
 
       <h3>Loading what each wrote</h3>
       <p>
@@ -81,6 +89,19 @@ export default function Build() {
         {build.versions.join(", ")}.
       </p>
     </>
+  );
+}
+
+/** What the builds of bench/build keep between them. */
+export function BuildCache() {
+  return (
+    <p>
+      Both keep the packages they installed between builds: Vite its <code>node_modules</code>,
+      udone its package trees. udone also keeps in its cache what it compiled, minified and
+      resolved, so that a rebuild redoes only what changed. Vite has no such cache and builds
+      everything each time. So <em>udone</em> is timed with that cache removed before each build,
+      and <em>udone, rebuild with its cache</em> with it kept and the app unchanged.
+    </p>
   );
 }
 
