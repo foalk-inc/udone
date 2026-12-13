@@ -282,7 +282,7 @@ func TestMake_CommonJS(t *testing.T) {
 	t.Run("imported by the app without the plugin", func(t *testing.T) {
 		app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": `import { x } from "old"; console.log(x);`})
 
-		_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil)
+		_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil, nil)
 
 		assert.ErrorContains(t, err, `commonjs       src/main.tsx imports "old", to run CommonJS packages`)
 	})
