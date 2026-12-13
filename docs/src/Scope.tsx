@@ -109,6 +109,12 @@ const handled: readonly Handled[] = [
     body: 'import logo from "./logo.svg" gives the file\'s URL, written as new URL("./logo.svg", import.meta.url).href. No plugin needed.',
   },
   {
+    name: "Local packages, beside the app",
+    body:
+      'A package of your repository that is not on npm, declared as "file:../packages/client": its modules are compiled, served and bundled as your app\'s own, and the packages they import resolve with the app\'s. No plugin needed.',
+    since: "0.5.0",
+  },
+  {
     name: "import.meta.env (vite-env plugin)",
     body: "The VITE_ variables of .env files and the environment are written into your modules, as Vite does.",
   },

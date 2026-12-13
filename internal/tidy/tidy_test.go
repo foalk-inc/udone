@@ -2,6 +2,7 @@ package tidy
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -144,4 +145,32 @@ func TestWithDependencies(t *testing.T) {
 			assert.Equal(t, tt.want, string(got))
 		})
 	}
+}
+
+// A local package is the app's own: its name asks nothing of npm, and what
+// it imports is added at the newest version in the range it gives. Its
+// declaration is the author's, kept though nothing imports it any more.
+func TestTidy_LocalPackage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	registry := npmtest.Registry(t, map[string][]string{"solid-js": {"2.0.4", "2.1.0", "3.0.0"}}, nil)
+	content := `{"dependencies":{"@acme/client":"file:../packages/client","@acme/old":"file:../packages/old"}}`
+	repo := apptest.App(t, map[string]string{
+		"app/package.json":             content,
+		"app/src/main.tsx":             `import { client } from "@acme/client"; console.log(client);`,
+		"packages/client/package.json": `{"exports": {".": "./mod.ts"}, "dependencies": {"@acme/api": "file:../api"}, "peerDependencies": {"solid-js": "^2.0.4"}}`,
+		"packages/client/mod.ts":       `import { createSignal } from "solid-js"; import type { Id } from "@acme/api"; export const client = createSignal<Id>("");`,
+		"packages/api/package.json":    `{"exports": {".": {"types": "./mod.ts"}}}`,
+		"packages/api/mod.ts":          `export type Id = string;`,
+		"packages/old/package.json":    `{"main": "mod.js"}`,
+	})
+
+	got, err := Tidy(ctx, wasmtest.Helper(t), npmtest.Client(t, registry), filepath.Join(repo, "app"), []byte(content), nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"solid-js@^2.1.0"}, got.Added)
+	assert.Empty(t, got.Removed)
+	m, err := npm.ParseManifest(got.Manifest)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"@acme/client": "file:../packages/client", "@acme/old": "file:../packages/old", "solid-js": "^2.1.0"}, m.Dependencies)
 }

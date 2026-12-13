@@ -120,6 +120,30 @@ func TestCheck_Aliases(t *testing.T) {
 		"the alias leads to the file, whose type is checked")
 }
 
+// A local package's modules are checked with the app, through the alias of
+// its name, and import packages from the tree as the app's do.
+func TestCheck_LocalPackage(t *testing.T) {
+	tree := apptest.App(t, kit)
+	repo := apptest.App(t, map[string]string{
+		"app/src/main.ts": `import { total } from "@acme/client"; import "@acme/client/bad"; const s: string = total; console.log(s);`,
+		"client/mod.ts":   `import { add, type Value } from "kit"; const v: Value = { n: add(1, 2) }; export const total = v.n;`,
+		"client/bad.ts":   `export const s: string = 1;`,
+	})
+	client := filepath.ToSlash(filepath.Join(repo, "client"))
+
+	got, err := check.Check(t.Context(), check.Config{
+		AppDir: filepath.Join(repo, "app"), PkgDir: tree,
+		Aliases: map[string][]string{"@acme/client": {client + "/mod.ts"}, "@acme/client/bad": {client + "/bad.ts"}},
+		Locals:  []string{client},
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"src/main.ts:1:72: Type 'number' is not assignable to type 'string'.",
+		"../client/bad.ts:1:14: Type 'number' is not assignable to type 'string'.",
+	}, got.Errors, "the local package finds kit, its type reaches the app, and its own errors are named relative to the app")
+}
+
 func TestCheck_Sources(t *testing.T) {
 	tree := apptest.App(t, map[string]string{
 		"tsk/package.json": `{"name":"tsk","exports":"./index.ts"}`,

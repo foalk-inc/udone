@@ -855,3 +855,56 @@ func TestBuild_CSSModule(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(compiled), name, "what the copied module links has the same names")
 }
+
+// The modules of a local package are bundled into the app's, its imports of
+// packages left to the import map, and nothing of it is copied.
+func TestBuild_LocalPackage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":   `<!-- importmap --><script type="module" src="/src/main.tsx"></script>`,
+		"package.json": `{"dependencies": {"@acme/client": "file:../packages/client"}}`,
+		"js.lock":      testLock,
+		"src/main.tsx": `import { greeting } from "@acme/client"; console.log(greeting);`,
+	})
+	packages := filepath.Join(filepath.Dir(app), "packages")
+	for name, content := range map[string]string{
+		"client/package.json": `{"exports": {".": "./mod.ts"}, "dependencies": {"@acme/api": "file:../api"}}`,
+		"client/mod.ts":       `import { hello } from "greet"; import { who } from "@acme/api"; export const greeting: string = hello + who + "-from-client";`,
+		"api/package.json":    `{"exports": {".": {"types": "./mod.ts"}}}`,
+		"api/mod.ts":          `export const who: string = "-from-api";`,
+	} {
+		apptest.Write(t, filepath.Join(packages, filepath.FromSlash(name)), content)
+	}
+	out := filepath.Join(app, "dist")
+
+	require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil))
+
+	_, main := readHashed(t, out, "src/main.js")
+	assert.Contains(t, main, "-from-client", "the local package's modules are in the app's file")
+	assert.Contains(t, main, "-from-api", "and those of the local package it depends on")
+	assert.Contains(t, main, `from"greet"`, "its imports of packages stay bare for the import map")
+	assert.NoDirExists(t, filepath.Join(out, "@udone", "local"), "nothing of it is copied")
+}
+
+// A local package's module that imports a file outside the package fails the
+// build, as it would fail in dev.
+func TestBuild_LocalPackageOutside(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":   `<!-- importmap --><script type="module" src="/src/main.tsx"></script>`,
+		"package.json": `{"dependencies": {"@acme/client": "file:../client"}}`,
+		"js.lock":      testLock,
+		"src/main.tsx": `import "@acme/client";`,
+		"src/util.ts":  `export const x = 1;`,
+	})
+	apptest.Write(t, filepath.Join(filepath.Dir(app), "client", "package.json"), `{"exports": "./mod.ts"}`)
+	apptest.Write(t, filepath.Join(filepath.Dir(app), "client", "mod.ts"), `import { x } from "../`+filepath.Base(app)+`/src/util.ts"; console.log(x);`)
+
+	err := build(t, ctx, wasmtest.Helper(t).Production(), nil, app, filepath.Join(app, "dist"), importmap.LockID([]byte(testLock)), nil)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "@udone/local/@acme/client/mod.ts imports")
+	assert.Contains(t, err.Error(), "outside its package")
+}

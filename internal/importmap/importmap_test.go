@@ -758,3 +758,54 @@ func TestTreePath_Validation(t *testing.T) {
 		assert.Error(t, err, bad)
 	}
 }
+
+// A local package's modules are the app's: the record maps the packages they
+// import, through relative imports and other local packages, and nothing of
+// their own.
+func TestMake_LocalPackage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	greet, _ := npmtest.Package(t, "greet", "1.0.0", map[string]string{
+		"package.json": `{"name":"greet","version":"1.0.0","type":"module","main":"index.js"}`,
+		"index.js":     `export const hello = 1;`,
+	})
+	cache := t.TempDir()
+	tree := filepath.Join(cache, "tree")
+	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, []npm.Package{greet}))
+	repo := apptest.App(t, map[string]string{
+		"app/index.html":      mainPage,
+		"app/package.json":    `{"dependencies": {"greet": "^1.0.0", "@acme/client": "file:../client"}}`,
+		"app/src/main.tsx":    `import { n } from "@acme/client"; console.log(n);`,
+		"client/package.json": `{"exports": "./mod.ts", "dependencies": {"@acme/api": "file:../api"}}`,
+		"client/mod.ts":       `export { n } from "./n.ts";`,
+		"client/n.ts":         `import { hello } from "greet"; import { one } from "@acme/api"; export const n = hello + one;`,
+		"api/package.json":    `{"exports": {".": {"types": "./mod.ts"}}}`,
+		"api/mod.ts":          `export const one = 1;`,
+	})
+	app := filepath.Join(repo, "app")
+
+	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{greet}, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Imports)
+	assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Production.Imports)
+}
+
+// What a local package's module imports, read as dev reads an edit of it.
+func TestReadModule_LocalPackage(t *testing.T) {
+	repo := apptest.App(t, map[string]string{
+		"app/package.json":    `{"dependencies": {"@acme/client": "file:../client", "@acme/api": "file:../api"}}`,
+		"client/package.json": `{"exports": "./mod.ts"}`,
+		"client/mod.ts":       ``,
+		"client/n.ts":         ``,
+		"api/package.json":    `{"exports": "./mod.ts"}`,
+		"api/mod.ts":          ``,
+	})
+
+	got, err := importmap.ReadModule(filepath.Join(repo, "app"), "@udone/local/@acme/client/mod.ts",
+		`import { n } from "./n.ts"; import { one } from "@acme/api"; import { hello } from "greet"; console.log(n, one, hello);`)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"@udone/local/@acme/api/mod.ts", "@udone/local/@acme/client/n.ts"}, got.Files)
+	assert.Equal(t, map[string][]string{"greet": {"hello"}}, got.Names)
+}

@@ -60,10 +60,12 @@ import (
 	"github.com/foalk-inc/udone/internal/appenv"
 	"github.com/foalk-inc/udone/internal/baseline"
 	"github.com/foalk-inc/udone/internal/build"
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/dev"
 	"github.com/foalk-inc/udone/internal/files"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/jsx"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/offline"
 	"github.com/foalk-inc/udone/internal/scaffold"
@@ -367,6 +369,11 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
+	// Read here so that every command says what is wrong with them.
+	locals, err := localpkg.Read(appDir)
+	if err != nil {
+		return err
+	}
 	if tsconfig.WrittenByUdone(appDir) {
 		fmt.Fprintln(os.Stderr, `note: udone 0.4.0 wrote tsconfig.json for the editor, which udonels now serves: delete tsconfig.json, and "tsconfig": true from package.json`)
 	}
@@ -457,7 +464,10 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 		env := appenv.Env{
 			App: filepath.ToSlash(appDir), Packages: filepath.ToSlash(pkgDir), JSXImportSource: jsxSource,
-			Aliases: tsconfig.Aliases(appDir), Plugins: declared.Udone.Plugins,
+			Aliases: compat.Aliases(appDir), Plugins: declared.Udone.Plugins,
+		}
+		for _, p := range locals {
+			env.Locals = append(env.Locals, filepath.ToSlash(p.Dir))
 		}
 		if withWebFeatures {
 			data, err := webFeatures(ctx, client, cacheDir)

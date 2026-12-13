@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+
+	"github.com/foalk-inc/udone/internal/localpkg"
 )
 
 // Manifest is the part of package.json that udone reads.
@@ -25,7 +27,8 @@ func ParseManifest(content []byte) (Manifest, error) {
 	return m, nil
 }
 
-// Reqs lists every dependency as "name@range", sorted.
+// Reqs lists every dependency of npm as "name@range", sorted: not a local
+// package, which a file: range names, and which npm does not have.
 func (m Manifest) Reqs() []string {
 	merged := map[string]string{}
 	for name, version := range m.DevDependencies {
@@ -33,6 +36,11 @@ func (m Manifest) Reqs() []string {
 	}
 	for name, version := range m.Dependencies {
 		merged[name] = version
+	}
+	for name, version := range merged {
+		if localpkg.Local(version) {
+			delete(merged, name)
+		}
 	}
 	if len(merged) == 0 {
 		return nil

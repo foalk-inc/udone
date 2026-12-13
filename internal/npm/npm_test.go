@@ -224,6 +224,7 @@ func TestManifest_Reqs(t *testing.T) {
 	}{
 		"both kinds, sorted": {content: testManifest, want: []string{"a@~2", "b@^1"}},
 		"no dependencies":    {content: `{}`, want: nil},
+		"a local package":    {content: `{"dependencies":{"b":"^1","@acme/client":"file:../client"}}`, want: []string{"b@^1"}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

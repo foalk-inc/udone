@@ -37,6 +37,14 @@ import { nanoid } from "nanoid";     // not in js.lock
 "seroval": "^1.8.6"  // the locked version, unchanged
 "nanoid": "^6.0.2"   // the newest version old enough`;
 
+const localExample = `// frontend/package.json, beside packages/client
+"dependencies": {
+  "@acme/client": "file:../packages/client"
+}
+
+// frontend/src/App.tsx
+import { session } from "@acme/client";`;
+
 export default function PackageManagement() {
   return (
     <>
@@ -106,6 +114,33 @@ export default function PackageManagement() {
         removed; a package named only in a type import counts as used.
       </p>
       <CodeBlock code={tidyExample} label="Example" />
+
+      <h2 data-since="0.5.0">Local packages</h2>
+      <p data-since="0.5.0">
+        A package that lives beside the app, in the same repository, such as code a web app shares
+        with a mobile app, is declared by its directory, as npm, pnpm and Deno read it:
+      </p>
+      <div data-since="0.5.0">
+        <CodeBlock code={localExample} label="package.json" />
+      </div>
+      <p data-since="0.5.0">
+        Its own <code>package.json</code> names its entries in <code>exports</code>{" "}
+        (or <code>main</code>), and may declare other local packages the same way. Its files are the
+        app's own: <code>dev</code> compiles and serves them below{" "}
+        <code>/@udone/local/&lt;name&gt;/</code> and reloads them as you edit them,{" "}
+        <code>build</code> bundles them into the app's modules, and <code>check</code>{" "}
+        checks their types. They are not in <code>js.lock</code> or{" "}
+        <code>js.importmap.json</code>, which record what comes from npm.
+      </p>
+      <p data-since="0.5.0">
+        The npm packages a local package imports resolve with the app's, one version of each:{" "}
+        <code>tidy</code> adds them to the app's <code>dependencies</code>, within the range the local
+        package gives them in <code>dependencies</code> or <code>peerDependencies</code>.{" "}
+        <code>tidy</code> never adds or removes a local package; that is yours to declare. A local
+        package imports its own files, and other packages by their names: an import of any other file
+        is an error, and nothing outside the declared directories is served. Its modules are served;
+        its style sheets and assets are not yet.
+      </p>
 
       <h2>Importing while dev runs</h2>
       <p>

@@ -24,6 +24,7 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/files"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/viteenv"
@@ -254,6 +255,10 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	if err != nil {
 		return nil, err
 	}
+	locals, err := localpkg.Read(appDir)
+	if err != nil {
+		return nil, err
+	}
 	app, err := WalkApp(ctx, c, appDir, starts)
 	if err != nil {
 		return nil, err
@@ -284,9 +289,10 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 				if compat.Probing(args) {
 					return api.OnResolveResult{}, nil
 				}
-				// An alias of tsconfig.json names a file of the app, not a package.
+				// An alias names a file of the app or of a local package, not
+				// a package of npm.
 				if relPkg, err := filepath.Rel(pkgDir, args.Importer); err != nil || !filepath.IsLocal(relPkg) {
-					if rel, err := filepath.Rel(appDir, args.Importer); err == nil && filepath.IsLocal(rel) && args.Namespace == "file" {
+					if _, ok := compat.Name(appDir, locals, args.Importer); ok && args.Namespace == "file" {
 						if target, ok := resolveApp(args); ok {
 							return api.OnResolveResult{Path: target}, nil
 						}
@@ -398,7 +404,8 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		return filepath.IsLocal(file) && meta.Inputs[file].Format == "cjs"
 	}
 	isBarrel := func(file string) bool { return strings.HasPrefix(file, barrelNamespace+":") }
-	// appName is the name of a file of the app, relative to it.
+	// appName is the name of a file of the app, or of a local package, as
+	// compat.Name gives it.
 	appName := func(file string) (string, bool) {
 		if isBarrel(file) || filepath.IsLocal(file) {
 			return "", false
@@ -409,8 +416,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		if rel, err := filepath.Rel(pkgDir, file); err == nil && filepath.IsLocal(rel) {
 			return "", false
 		}
-		rel, err := filepath.Rel(appDir, file)
-		return filepath.ToSlash(rel), err == nil && filepath.IsLocal(rel)
+		return compat.Name(appDir, locals, file)
 	}
 	hash := func(file string) (name string, body []byte, err error) {
 		if name, err = versioned(file); err != nil {
@@ -493,7 +499,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 			continue // not a module: its importer's turn says what it needs
 		}
 		if ofApp && !slices.Contains(plugins, viteenv.Plugin) {
-			source, err := os.ReadFile(filepath.Join(appDir, filepath.FromSlash(importer)))
+			source, err := os.ReadFile(compat.File(appDir, locals, importer))
 			if err != nil {
 				return nil, err
 			}
@@ -768,14 +774,18 @@ type App struct {
 	Names map[string][]string
 	// Whole names, by specifier, a module that uses it as a whole.
 	Whole map[string]string
-	// Files are the files of the app the walk read, relative to it: the
-	// entries and all they reach.
+	// Files are the files of the app and its local packages the walk read,
+	// as compat.Name names them: the entries and all they reach.
 	Files map[string]bool
 }
 
 // WalkApp finds what the app's own modules import, starting from entries. It
 // needs no package files.
 func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (*App, error) {
+	locals, err := localpkg.Read(appDir)
+	if err != nil {
+		return nil, err
+	}
 	var mu sync.Mutex
 	found := map[string]bool{}
 	result := api.Build(api.BuildOptions{
@@ -798,7 +808,8 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 				if strings.Contains(args.Path, "://") || compat.Probing(args) {
 					return api.OnResolveResult{}, nil
 				}
-				// An alias of tsconfig.json names a file of the app, not a package.
+				// An alias names a file of the app or of a local package, not
+				// a package of npm.
 				if target, ok := resolveApp(args); ok {
 					return api.OnResolveResult{Path: target}, nil
 				}
@@ -818,10 +829,14 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 		return nil, err
 	}
 	inputs := make(map[string]bool, len(meta.Inputs))
+	files := make(map[string]bool, len(meta.Inputs))
 	for file := range meta.Inputs {
 		inputs[file] = true
+		if name, ok := compat.Name(appDir, locals, filepath.Join(appDir, filepath.FromSlash(file))); ok {
+			files[name] = true
+		}
 	}
-	app := &App{Imports: found, Files: inputs}
+	app := &App{Imports: found, Files: files}
 	app.Names, app.Whole = importedNames(result.OutputFiles, inputs, found)
 	return app, nil
 }
@@ -832,7 +847,8 @@ type Module struct {
 	// as in App. Taken from the whole module, they may be more than a walk
 	// finds, which leaves out what no other module uses.
 	Names map[string][]string
-	// Files are the files of the app it imports, relative to the app.
+	// Files are the files of the app and its local packages it imports, as
+	// compat.Name names them.
 	Files []string
 }
 
@@ -842,13 +858,17 @@ type Module struct {
 // names neither a package nor a file of the app is an error, as one is that
 // resolves to nothing.
 func ReadModule(appDir, file, code string) (*Module, error) {
+	locals, err := localpkg.Read(appDir)
+	if err != nil {
+		return nil, err
+	}
 	var mu sync.Mutex
 	found := map[string]bool{}
 	files := map[string]bool{}
 	result := api.Build(api.BuildOptions{
 		Stdin: &api.StdinOptions{
 			Contents: code, Sourcefile: path.Base(file), Loader: api.LoaderJS,
-			ResolveDir: filepath.Dir(filepath.Join(appDir, filepath.FromSlash(file))),
+			ResolveDir: filepath.Dir(compat.File(appDir, locals, file)),
 		},
 		AbsWorkingDir: appDir,
 		Bundle:        true, Write: false,
@@ -865,7 +885,8 @@ func ReadModule(appDir, file, code string) (*Module, error) {
 				if target, ok := resolveApp(args); ok {
 					mu.Lock()
 					defer mu.Unlock()
-					files[metaName(appDir, target)] = true
+					name, _ := compat.Name(appDir, locals, target) // resolveApp gives only those
+					files[name] = true
 					return external, nil
 				}
 				if strings.HasPrefix(args.Path, ".") || strings.HasPrefix(args.Path, "/") || strings.Contains(args.Path, "://") {

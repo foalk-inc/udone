@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/fsnotify/fsnotify"
 )
 
@@ -25,13 +27,15 @@ const (
 	pollSlow = time.Second
 )
 
-// sources follows the source files under src/ of an app, and its index.html,
-// which Tailwind reads for classes too. It keeps the modification time and
-// size of each, and the directories it has asked the system to watch.
+// sources follows the source files under src/ of an app, its index.html,
+// which Tailwind reads for classes too, and the source files of its local
+// packages. It keeps the modification time and size of each, and the
+// directories it has asked the system to watch.
 type sources struct {
-	dir  string // the app on disk, for the watches
-	fsys fs.FS  // the same app, for reading
-	log  *slog.Logger
+	dir    string             // the app on disk, for the watches
+	locals []localpkg.Package // its local packages, for the watches
+	fsys   fs.FS              // the same app, as appFS has it, for reading
+	log    *slog.Logger
 
 	modified map[string]stamp
 	notify   *fsnotify.Watcher // nil: polling only
@@ -40,10 +44,11 @@ type sources struct {
 	warned   bool
 }
 
-// newSources records the sources of the app in dir as they are now, so that
-// run reports only what changes afterwards. The caller closes it.
-func newSources(dir string, fsys fs.FS, log *slog.Logger) *sources {
-	s := &sources{dir: dir, fsys: fsys, log: log, modified: map[string]stamp{}, watched: map[string]bool{}}
+// newSources records the sources of the app in dir, with its local packages,
+// as they are now, so that run reports only what changes afterwards. The
+// caller closes it.
+func newSources(dir string, locals []localpkg.Package, fsys fs.FS, log *slog.Logger) *sources {
+	s := &sources{dir: dir, locals: locals, fsys: fsys, log: log, modified: map[string]stamp{}, watched: map[string]bool{}}
 	notify, err := fsnotify.NewWatcher()
 	if err != nil {
 		log.Warn("watch: no file notifications, polling", "err", err)
@@ -141,28 +146,33 @@ func (s *sources) event(e fsnotify.Event) bool {
 				delete(s.watched, w)
 			}
 		}
-		if tracked(name) || name == "src" || strings.HasPrefix(name, "src/") {
+		if tracked(name) || inSources(name) {
 			return true
 		}
 	}
 	// Create may be a new directory, whose files only a scan finds.
-	return tracked(name) || e.Has(fsnotify.Create) && (name == "src" || strings.HasPrefix(name, "src/"))
+	return tracked(name) || e.Has(fsnotify.Create) && inSources(name)
 }
 
-// name is the slash name in the app of file, a path on disk.
+// inSources tells whether the file named name is src, or a local package's
+// directory, or below either.
+func inSources(name string) bool {
+	return name == "src" || strings.HasPrefix(name, "src/") || isLocal(name)
+}
+
+// name is the slash name in the app of file, a path on disk, as compat.Name
+// gives it, or empty if it has none.
 func (s *sources) name(file string) string {
-	rel, err := filepath.Rel(s.dir, file)
-	if err != nil {
-		return ""
-	}
-	return filepath.ToSlash(rel)
+	name, _ := compat.Name(s.dir, s.locals, file)
+	return name
 }
 
 // tracked tells whether the file named name is index.html or a source under
-// src. The app's directory is watched for index.html, so it reports the other
-// files there too, such as js.importmap.json, which dev writes itself.
+// src or of a local package. The app's directory is watched for index.html,
+// so it reports the other files there too, such as js.importmap.json, which
+// dev writes itself.
 func tracked(name string) bool {
-	return name == "index.html" || strings.HasPrefix(name, "src/") && source(name)
+	return name == "index.html" || (strings.HasPrefix(name, "src/") || isLocal(name)) && source(name)
 }
 
 // source tells whether a file is one the app is built from. Editors save
@@ -217,12 +227,32 @@ func (s *sources) scan(changed func(name string)) {
 		s.record("index.html", info, changed)
 	}
 	seen := map[string]bool{}
-	err := fs.WalkDir(s.fsys, "src", func(name string, entry fs.DirEntry, err error) error {
+	roots := []string{"src"}
+	for _, p := range s.locals {
+		roots = append(roots, localpkg.Prefix+p.Name)
+	}
+	for _, root := range roots {
+		s.walk(root, seen, changed)
+	}
+	for name := range s.modified {
+		if inSources(name) && !seen[name] {
+			delete(s.modified, name)
+			if changed != nil {
+				changed(name)
+			}
+		}
+	}
+}
+
+// walk is scan of the sources below root, src or a local package's
+// directory: it adds the name of each to seen.
+func (s *sources) walk(root string, seen map[string]bool, changed func(name string)) {
+	err := fs.WalkDir(s.fsys, root, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			s.log.Debug("watch", "err", err)
 			return nil
 		}
-		if name != "src" && strings.HasPrefix(entry.Name(), ".") {
+		if name != root && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "node_modules") {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
@@ -247,21 +277,13 @@ func (s *sources) scan(changed func(name string)) {
 	if err != nil {
 		s.log.Debug("watch", "err", err) // editors briefly rename files
 	}
-	for name := range s.modified {
-		if strings.HasPrefix(name, "src/") && !seen[name] {
-			delete(s.modified, name)
-			if changed != nil {
-				changed(name)
-			}
-		}
-	}
 }
 
 func (s *sources) watch(name string) {
 	if s.notify == nil || s.watched[name] {
 		return
 	}
-	if err := s.notify.Add(filepath.Join(s.dir, filepath.FromSlash(name))); err != nil {
+	if err := s.notify.Add(compat.File(s.dir, s.locals, name)); err != nil {
 		if !s.warned {
 			s.log.Warn("watch: no file notifications here, polling", "dir", name, "err", err)
 		}
