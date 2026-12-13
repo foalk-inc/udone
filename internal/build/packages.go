@@ -21,12 +21,13 @@ import (
 	"github.com/foalk-inc/udone/internal/importmap"
 )
 
-// hostPackages minifies every package file of made, for hostedPackages.write
-// to write below @udone/npm/<hash>/ in the output, with the same "name@version/path" layout as
-// the CDN, so that the page loads its packages from its own origin. Each
-// file is read from the unpacked tree in pkgDir and must have the hash the
-// record gives it, the hash of the file as published; the map it returns
-// holds the hashes of the files as written instead.
+// hostPackages minifies every package file of made, for hostedPackages.shake
+// to finish and hostedPackages.write to write below @udone/npm/<hash>/ in
+// the output, with the same "name@version/path" layout as the CDN, so that
+// the page loads its packages from its own origin. Each file is read from
+// the unpacked tree in pkgDir and must have the hash the record gives it,
+// the hash of the file as published; the map shake leaves holds the hashes
+// of the files as written instead.
 //
 // hash is of every file written, so the directory's URL changes whenever a
 // file does, and a host can keep them all for good, like the app's scripts.
@@ -43,12 +44,13 @@ import (
 // than per package file.
 //
 // The modules of packages that declare their side effects in package.json
-// hold only what the modules that import them take, the app's scripts in
-// app among them: see shaker.
+// hold only what the modules that import them take, the app's scripts among
+// them: hostPackages needs nothing of the app, and reads the rest, and shake
+// reads the app's scripts and shakes them. See shaker.
 //
 // Minifying keeps what esbuild calls legal comments, such as React's
 // @license header. Files that are not JavaScript are copied as they are.
-func hostPackages(pkgDir string, m minifier, made *importmap.Map, app [][]byte) (*hostedPackages, error) {
+func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackages, error) {
 	files := slices.Sorted(maps.Keys(made.Integrity))
 	effects, err := readSideEffects(pkgDir, files)
 	if err != nil {
@@ -107,11 +109,32 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map, app [][]byte) 
 	if err != nil {
 		return nil, err
 	}
-	dropped, err := shake.run(app)
+	return &hostedPackages{made: hosted, codes: codes, removed: removed, shaker: shake}, nil
+}
+
+// hostedPackages is what hostPackages made.
+type hostedPackages struct {
+	// dir holds the package files, relative to the output, with a trailing
+	// slash, once shaken.
+	dir string
+	// made is the record of the files as written.
+	made *importmap.Map
+	// codes are the files to write below dir, by their path there.
+	codes map[string][]byte
+
+	removed []string // the files written into others' modules
+	shaker  *shaker
+}
+
+// shake shakes the modules of h with what app, the app's scripts, takes of
+// them, and finishes the record and dir with the files as they are then.
+func (h *hostedPackages) shake(app [][]byte) error {
+	hosted, codes := h.made, h.codes
+	dropped, err := h.shaker.run(app)
 	if err != nil {
-		return "", nil, err
+		return err
 	}
-	removed = append(removed, dropped...)
+	removed := append(h.removed, dropped...)
 	// A wrapper may have imported a dropped module by a specifier before it
 	// was shaken.
 	maps.DeleteFunc(hosted.Imports, func(_, file string) bool { return slices.Contains(dropped, file) })
@@ -138,22 +161,11 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map, app [][]byte) 
 		whole.Write(fmt.Appendf(nil, "%s\x00%d\x00", file, len(codes[file])))
 		whole.Write(codes[file])
 	}
-	dir := udone + "/npm/" + hex.EncodeToString(whole.Sum(nil)[:4]) + "/"
+	h.dir = udone + "/npm/" + hex.EncodeToString(whole.Sum(nil)[:4]) + "/"
 	for file, code := range codes {
 		hosted.Integrity[file] = integrity(code)
 	}
-	return &hostedPackages{dir: dir, made: hosted, codes: codes}, nil
-}
-
-// hostedPackages is what hostPackages made.
-type hostedPackages struct {
-	// dir holds the package files, relative to the output, with a trailing
-	// slash.
-	dir string
-	// made is the record of the files as written.
-	made *importmap.Map
-	// codes are the files to write below dir, by their path there.
-	codes map[string][]byte
+	return nil
 }
 
 // write writes the package files of h into outDir.
