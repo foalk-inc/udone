@@ -37,6 +37,11 @@ import (
 // and the map lists the specifier no longer in CommonJS, which is what needs
 // a wrapper. That saves the page a request for each.
 //
+// The files that only one module of their package reaches are written into
+// that module, CommonJS files by joinedFiles and ES modules by
+// joinESModules, so that the page requests a file per package entry rather
+// than per package file.
+//
 // Minifying keeps what esbuild calls legal comments, such as React's
 // @license header. Files that are not JavaScript are copied as they are.
 func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map) (dir string, hosted *importmap.Map, err error) {
@@ -83,10 +88,23 @@ func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map) (dir s
 			delete(hosted.Requires, f)
 		}
 	}
-	hosted.Fetch = slices.DeleteFunc(hosted.Fetch, func(file string) bool {
+	removed, err := joinESModules(codes, hosted)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, f := range removed {
+		delete(hosted.Integrity, f)
+	}
+	// What redirected to a joined file was an import of the module it is in
+	// now, which names no URL.
+	hosted.Redirects = maps.Clone(hosted.Redirects)
+	maps.DeleteFunc(hosted.Redirects, func(_, file string) bool { return slices.Contains(removed, file) })
+	gone := func(file string) bool {
 		_, ok := hosted.Integrity[file]
 		return !ok
-	})
+	}
+	hosted.Fetch = slices.DeleteFunc(hosted.Fetch, gone)
+	hosted.Preload = slices.DeleteFunc(slices.Clone(hosted.Preload), gone)
 	// The file of each CommonJS specifier, and each file of Relative, now
 	// exports what its wrapper would, so the specifier loads it with no
 	// wrapper, and the ES module that imports it needs no entry in the
@@ -221,24 +239,40 @@ func requiredFiles(made *importmap.Map) map[string]bool {
 // file's code still runs only when it is first required.
 func joinedFiles(made *importmap.Map) map[string][]string {
 	own := map[string]bool{} // the files a module is written as
+	edges := make(map[string][]string, len(made.Requires))
 	for file, requires := range made.Requires {
 		if exported(made, file) {
 			own[file] = true
 		}
+		edges[file] = nil
 		for _, target := range requires {
-			if _, commonJS := made.Requires[target]; commonJS && packageDir(target) != packageDir(file) {
+			if _, commonJS := made.Requires[target]; !commonJS {
+				continue
+			}
+			edges[file] = append(edges[file], target)
+			if packageDir(target) != packageDir(file) {
 				own[target] = true
 			}
 		}
 	}
+	return groupFiles(edges, own)
+}
+
+// groupFiles gives the module each file of edges is written in, as
+// joinedFiles does: edges maps each file to those it loads, all of them keys
+// of edges, and own holds the files that must keep a module of their own. A
+// file that more than one module reaches gets one too, and so on until every
+// other file has the one module that reaches it.
+func groupFiles(edges map[string][]string, own map[string]bool) map[string][]string {
+	own = maps.Clone(own)
 	for {
 		reached := map[string]string{} // a file -> the one module that reaches it, or "" for several
 		for _, file := range slices.Sorted(maps.Keys(own)) {
 			seen := map[string]bool{}
 			var walk func(string)
 			walk = func(f string) {
-				for _, target := range made.Requires[f] {
-					if _, commonJS := made.Requires[target]; !commonJS || own[target] || seen[target] {
+				for _, target := range edges[f] {
+					if own[target] || seen[target] {
 						continue
 					}
 					seen[target] = true
@@ -255,8 +289,8 @@ func joinedFiles(made *importmap.Map) map[string][]string {
 		// A file that several modules reach gets its own, but not one that
 		// only such files require, which may join that file's module then.
 		shared := map[string]bool{}
-		for f, requires := range made.Requires {
-			for _, target := range requires {
+		for f, targets := range edges {
+			for _, target := range targets {
 				by, ok := reached[f]
 				if several, reachedTarget := reached[target]; reachedTarget && several == "" && (own[f] || ok && by != "") {
 					shared[target] = true
@@ -270,7 +304,7 @@ func joinedFiles(made *importmap.Map) map[string][]string {
 			continue
 		}
 		modules := map[string][]string{}
-		for file := range made.Requires {
+		for file := range edges {
 			switch by, ok := reached[file]; {
 			case own[file]:
 				if _, ok := modules[file]; !ok {

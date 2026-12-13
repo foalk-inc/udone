@@ -72,6 +72,12 @@ const handled: readonly Handled[] = [
     since: "0.5.0",
   },
   {
+    name: "ES module files in a build that one entry alone reaches",
+    body:
+      "Written into that entry's module, as a bundler would, so @solidjs/signals is one request, not 44. A file that several entries of the package import keeps its own, so it still runs once and they share its state; so does a file an import() loads, one that reads import.meta, and the files of an entry in a cycle of imports with another. Another package is still imported through the import map. A module now runs the files it imports from outside it before its own.",
+    since: "0.5.0",
+  },
+  {
     name: "React code on Preact (preact-compat plugin)",
     body: "react and react-dom resolve to preact/compat.",
   },

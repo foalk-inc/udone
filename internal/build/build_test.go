@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -470,6 +472,88 @@ func TestBuild_CommonJSRelative(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join(out, "index.html"))
 	require.NoError(t, err)
 	assert.NotContains(t, string(page), "cjs/ee", "the import needs no wrapper")
+}
+
+// Each entry of an ES module package is one module with the files only it
+// reaches, but a file two entries import is still one module, so that both
+// share its state.
+func TestBuild_ESModules(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	files := []string{
+		"lib@1.0.0/index.js", "lib@1.0.0/b.js", "lib@1.0.0/only-a.js", "lib@1.0.0/state.js",
+		"lib@1.0.0/deep.js", "lib@1.0.0/lazy.js", "other@1.0.0/index.js",
+	}
+	integrityOf := map[string]string{}
+	for _, f := range files {
+		integrityOf[f] = ""
+	}
+	made := &importmap.Record{
+		Lock: importmap.LockID([]byte(testLock)),
+		Production: importmap.Map{
+			Imports:   map[string]string{"lib": "lib@1.0.0/index.js", "lib/b": "lib@1.0.0/b.js", "other": "other@1.0.0/index.js"},
+			Integrity: integrityOf,
+			Redirects: map[string]string{"lib@1.0.0/deep": "lib@1.0.0/deep.js"},
+			Preload:   slices.DeleteFunc(slices.Clone(files), func(f string) bool { return f == "lib@1.0.0/lazy.js" }),
+		},
+	}
+	app := apptest.App(t, map[string]string{
+		"index.html":   testPage,
+		"src/main.tsx": `import { a } from "lib"; import { b } from "lib/b"; console.log(a, b);`,
+	})
+	_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
+	require.NoError(t, err)
+	tree := packageTree(t, app, map[string]string{
+		"lib@1.0.0/index.js":   `import { owner } from "./state.js"; import { onlyA } from "./only-a.js"; export const a = [owner, onlyA, () => import("./lazy.js")];`,
+		"lib@1.0.0/b.js":       `import { owner } from "./state.js"; export const b = owner;`,
+		"lib@1.0.0/only-a.js":  `import { other } from "other"; export const onlyA = "only-a-mark" + other;`,
+		"lib@1.0.0/state.js":   `import { deep } from "./deep"; export const owner = { mark: "state-mark", deep };`,
+		"lib@1.0.0/deep.js":    `export const deep = "deep-mark";`,
+		"lib@1.0.0/lazy.js":    `export const lazy = "lazy-mark";`,
+		"other@1.0.0/index.js": `export const other = "other-mark";`,
+	})
+	out := filepath.Join(app, "dist")
+
+	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
+
+	require.NoError(t, err)
+	dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
+	require.NoError(t, err)
+	require.Len(t, dirs, 1)
+	written := map[string]string{}
+	require.NoError(t, filepath.WalkDir(dirs[0], func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(dirs[0], p)
+		if err != nil {
+			return err
+		}
+		content, err := os.ReadFile(p)
+		written[filepath.ToSlash(rel)] = string(content)
+		return err
+	}))
+	assert.ElementsMatch(t, []string{"lib@1.0.0/index.js", "lib@1.0.0/b.js", "lib@1.0.0/state.js", "lib@1.0.0/lazy.js", "other@1.0.0/index.js"},
+		slices.Collect(maps.Keys(written)), "what only one module reaches is in it")
+	for _, mark := range []string{"state-mark", "deep-mark", "only-a-mark", "lazy-mark", "other-mark"} {
+		count := 0
+		for _, content := range written {
+			count += strings.Count(content, mark)
+		}
+		assert.Equal(t, 1, count, "%s is in one module, so it runs once", mark)
+	}
+	assert.Contains(t, written["lib@1.0.0/index.js"], "only-a-mark")
+	assert.Contains(t, written["lib@1.0.0/state.js"], "deep-mark", "a file only a shared one imports joins it")
+	assert.Regexp(t, `from"\./state\.js"`, written["lib@1.0.0/index.js"], "both entries import the shared file by its URL")
+	assert.Regexp(t, `from"\./state\.js"`, written["lib@1.0.0/b.js"])
+	assert.Contains(t, written["lib@1.0.0/index.js"], `import("./lazy.js")`, "what an import() loads stays apart, loaded when asked")
+	assert.Regexp(t, `from"other"`, written["lib@1.0.0/index.js"], "another package is imported by its specifier")
+	page, err := os.ReadFile(filepath.Join(out, "index.html"))
+	require.NoError(t, err)
+	for _, gone := range []string{"only-a.js", "deep.js", "lib@1.0.0/deep\""} {
+		assert.NotContains(t, string(page), gone, "a joined file is neither mapped nor preloaded")
+	}
+	assert.Contains(t, string(page), `<link rel="modulepreload" href="./`+"@udone/npm/"+filepath.Base(dirs[0])+`/lib@1.0.0/state.js" integrity="`+integrity([]byte(written["lib@1.0.0/state.js"]))+`">`)
 }
 
 func TestBuild_Packages(t *testing.T) {
