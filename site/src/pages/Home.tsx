@@ -149,9 +149,7 @@ export default function Home() {
 
       <section class="section" aria-labelledby="dx-title">
         <p class="kicker">Developer experience</p>
-        <h2 id="dx-title" class="section-title">
-          Frontend development, as simple as a bowl of udon
-        </h2>
+        <h2 id="dx-title" class="section-title">npm packages, without node_modules</h2>
         <FeatureGrid items={features} columns={4} />
       </section>
 
