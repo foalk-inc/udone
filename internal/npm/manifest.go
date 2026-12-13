@@ -58,7 +58,7 @@ func (m Manifest) ViteTools() []string {
 	var tools []string
 	for _, deps := range []map[string]string{m.Dependencies, m.DevDependencies} {
 		for name := range deps {
-			if isViteTool(name) && !slices.Contains(tools, name) {
+			if IsViteTool(name) && !slices.Contains(tools, name) {
 				tools = append(tools, name)
 			}
 		}
@@ -67,7 +67,9 @@ func (m Manifest) ViteTools() []string {
 	return tools
 }
 
-func isViteTool(name string) bool {
+// IsViteTool reports whether the package named name is Vite's own: vite,
+// one under @vitejs, or one whose name starts with vite- or ends in -vite.
+func IsViteTool(name string) bool {
 	scope, base, scoped := strings.Cut(name, "/")
 	if !scoped {
 		base = scope

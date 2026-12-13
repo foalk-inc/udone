@@ -69,6 +69,11 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 			used[name] = true
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(used)) {
+		if npm.IsViteTool(name) {
+			return Result{}, fmt.Errorf("the app imports %q, a package of Vite's own, which runs on Vite and which udone does not run", name)
+		}
+	}
 
 	deps := maps.Clone(m.Dependencies)
 	if deps == nil {

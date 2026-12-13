@@ -118,6 +118,17 @@ func TestTidy_UnknownPackage(t *testing.T) {
 	assert.ErrorContains(t, err, "nope")
 }
 
+func TestTidy_ViteTool(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testApp(t, map[string]string{"main.tsx": `import { ViteSSG } from "vite-ssg"; console.log(ViteSSG);`})
+	client := npmtest.Client(t, npmtest.Registry(t, nil, nil))
+
+	_, err := Tidy(ctx, wasmtest.Helper(t), client, app, []byte(`{ "dependencies": { "vite-ssg": "^28" } }`), nil)
+
+	assert.ErrorContains(t, err, `the app imports "vite-ssg", a package of Vite's own`)
+}
+
 func TestWithDependencies(t *testing.T) {
 	tests := map[string]struct {
 		content string
