@@ -26,6 +26,7 @@ import (
 	"github.com/foalk-inc/udone/internal/files"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/tailwind"
+	"github.com/foalk-inc/udone/internal/testapi"
 	"github.com/foalk-inc/udone/internal/viteenv"
 )
 
@@ -95,6 +96,10 @@ type Map struct {
 	// such CommonJS file and all it requires. A page can declare them up front
 	// too, so they need not wait until the modules have loaded.
 	Fetch []string `json:"fetch,omitempty"`
+	// Own maps the specifiers of udone's own modules, which no package
+	// provides, to their paths below udone's own files. Only udone test has
+	// one, testapi.Specifier; no record keeps it.
+	Own map[string]string `json:"-"`
 }
 
 // CommonJSPlugin is the plugin that lets packages be CommonJS.
@@ -167,6 +172,9 @@ func (r *Map) Head(prefix string, udone func(path string) string, nodeEnv string
 	for _, specifier := range r.Styles {
 		imports[specifier] = udone(StylePath(specifier))
 	}
+	for specifier, path := range r.Own {
+		imports[specifier] = udone(path)
+	}
 	for written, file := range r.Redirects {
 		imports[prefix+written] = prefix + file
 	}
@@ -229,15 +237,67 @@ func Make(ctx context.Context, development, production compiler, appDir, pkgDir 
 			return nil, unknownPlugin(plugin)
 		}
 	}
-	developed, err := makeMap(ctx, development, appDir, pkgDir, packages, plugins, nil, false)
+	developed, err := makeMap(ctx, development, appDir, pkgDir, packages, plugins, nil, false, nil)
 	if err != nil {
 		return nil, err
 	}
-	produced, err := makeMap(ctx, production, appDir, pkgDir, packages, plugins, nil, true)
+	produced, err := makeMap(ctx, production, appDir, pkgDir, packages, plugins, nil, true, nil)
 	if err != nil {
 		return nil, err
 	}
 	return &Record{Plugins: plugins, Map: *developed, Production: *produced}, nil
+}
+
+// MakeTests is the development map of Make for the app with its tests, the
+// files named by tests relative to appDir, as entries too, and with Own
+// pointing testapi.Specifier at testapi.Path. It is udone test's alone:
+// what only the tests import is no part of the app's record. A test that
+// fails the walk, as one that imports what the lock does not have, is left
+// out, with why, in skipped, so that the others still run.
+func MakeTests(ctx context.Context, c compiler, appDir, pkgDir string, packages []npm.Package, plugins, tests []string) (made *Map, skipped map[string]error, err error) {
+	tests = slices.Clone(tests)
+	for {
+		made, err = makeMap(ctx, c, appDir, pkgDir, packages, plugins, nil, false, tests)
+		var at *FileError
+		if errors.As(err, &at) && slices.Contains(tests, at.File) {
+			if skipped == nil {
+				skipped = map[string]error{}
+			}
+			skipped[at.File] = err
+			tests = slices.DeleteFunc(tests, func(t string) bool { return t == at.File })
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		made.Own = map[string]string{testapi.Specifier: testapi.Path}
+		return made, skipped, nil
+	}
+}
+
+// FileError is an error of a walk in a file of the app.
+type FileError struct {
+	File string // relative to the app, slash-separated
+	Text string
+}
+
+func (e *FileError) Error() string { return e.Text }
+
+// buildError is what esbuild says in msg, of a build in dir, as a
+// FileError when it is in a file of the app at appDir.
+func buildError(appDir, dir string, msg api.Message) error {
+	if msg.Location == nil || msg.Location.File == "" {
+		return errors.New(msg.Text)
+	}
+	file := msg.Location.File
+	if !filepath.IsAbs(file) {
+		file = filepath.Join(dir, filepath.FromSlash(file))
+	}
+	rel, err := filepath.Rel(appDir, file)
+	if err != nil || !filepath.IsLocal(rel) {
+		return errors.New(msg.Text)
+	}
+	return &FileError{File: filepath.ToSlash(rel), Text: msg.Text}
 }
 
 // makeMap walks the app once for the development or the production build:
@@ -245,7 +305,7 @@ func Make(ctx context.Context, development, production compiler, appDir, pkgDir 
 // "production" or not. Only the production map lists what to preload, since
 // only build declares it. An app import of a barrel walks through its
 // wrapper, unless published names the specifier: those load as published.
-func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []npm.Package, plugins, published []string, production bool) (*Map, error) {
+func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []npm.Package, plugins, published []string, production bool, tests []string) (*Map, error) {
 	conditions, define := []string{"development"}, map[string]string(nil)
 	if production {
 		conditions, define = nil, map[string]string{"process.env.NODE_ENV": `"production"`}
@@ -253,6 +313,9 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	starts, err := Entries(appDir)
 	if err != nil {
 		return nil, err
+	}
+	for _, test := range tests {
+		starts = append(starts, filepath.Join(appDir, filepath.FromSlash(test)))
 	}
 	app, err := WalkApp(ctx, c, appDir, starts)
 	if err != nil {
@@ -283,6 +346,9 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 			b.OnResolve(api.OnResolveOptions{Filter: `^[^./]`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				if compat.Probing(args) {
 					return api.OnResolveResult{}, nil
+				}
+				if args.Path == testapi.Specifier {
+					return api.OnResolveResult{Path: args.Path, External: true}, nil
 				}
 				// An alias of tsconfig.json names a file of the app, not a package.
 				if relPkg, err := filepath.Rel(pkgDir, args.Importer); err != nil || !filepath.IsLocal(relPkg) {
@@ -341,7 +407,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		}}},
 	})
 	if len(result.Errors) > 0 {
-		return nil, errors.New(result.Errors[0].Text)
+		return nil, buildError(appDir, pkgDir, result.Errors[0])
 	}
 	// An import map is for the whole page: a package that imports a barrel
 	// would get the wrapper too, without the names it needs. Walk again with
@@ -353,7 +419,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		}
 	}
 	if len(shared) > 0 {
-		return makeMap(ctx, c, appDir, pkgDir, packages, plugins, append(shared, published...), production)
+		return makeMap(ctx, c, appDir, pkgDir, packages, plugins, append(shared, published...), production, tests)
 	}
 	var meta metafile
 	if err := json.Unmarshal([]byte(result.Metafile), &meta); err != nil {
@@ -541,7 +607,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 			// the browser fails the same way the package expects. The app's
 			// own imports must all be covered, or the record never is.
 			if imp.External {
-				if inPackage {
+				if inPackage || imp.Path == testapi.Specifier {
 					continue
 				}
 				name := file // as esbuild writes it
@@ -798,6 +864,9 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 				if strings.Contains(args.Path, "://") || compat.Probing(args) {
 					return api.OnResolveResult{}, nil
 				}
+				if args.Path == testapi.Specifier { // udone's, not a package's
+					return api.OnResolveResult{Path: args.Path, External: true}, nil
+				}
 				// An alias of tsconfig.json names a file of the app, not a package.
 				if target, ok := resolveApp(args); ok {
 					return api.OnResolveResult{Path: target}, nil
@@ -811,7 +880,7 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 		}}},
 	})
 	if len(result.Errors) > 0 {
-		return nil, errors.New(result.Errors[0].Text)
+		return nil, buildError(appDir, appDir, result.Errors[0])
 	}
 	var meta metafile
 	if err := json.Unmarshal([]byte(result.Metafile), &meta); err != nil {

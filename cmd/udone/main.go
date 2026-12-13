@@ -7,6 +7,7 @@
 //	udone build [flags] [DIR]  write static files to -out; never write the lock
 //	udone tidy [flags] [DIR]   match package.json to the imports, keep locked versions
 //	udone check [flags] [DIR]  check types and web features with udonels
+//	udone test [flags] [DIR]   run the app's tests in a headless browser
 //	udone env [flags] [DIR]    print the app as JSON for udonels
 //	udone upgrade              replace udone with the latest release
 //	udone version              print the version
@@ -68,6 +69,7 @@ import (
 	"github.com/foalk-inc/udone/internal/offline"
 	"github.com/foalk-inc/udone/internal/scaffold"
 	"github.com/foalk-inc/udone/internal/tailwind"
+	"github.com/foalk-inc/udone/internal/testrun"
 	"github.com/foalk-inc/udone/internal/tidy"
 	"github.com/foalk-inc/udone/internal/tsconfig"
 	"github.com/foalk-inc/udone/internal/upgrade"
@@ -96,6 +98,8 @@ Usage:
   udone build [flags] [DIR]  write static files for production
   udone check [flags] [DIR]  report the app's type errors (-baseline widely: and
                              web features beyond it; -browsers: the browsers it needs)
+  udone test [flags] [DIR]   run the app's tests in a headless browser
+                             (-run: only the tests whose names match)
   udone env [flags] [DIR]    print the app as udonels takes it, as JSON
   udone tidy [flags] [DIR]   match package.json and js.lock to the imports
                              (-u also takes the newest versions)
@@ -106,12 +110,13 @@ DIR is the app, the current directory by default. Flags come before it.
 Run "udone <command> -h" for a command's flags. Docs: https://docs.udone.dev
 `
 
-var commands = []string{"new", "dev", "build", "check", "env", "tidy"}
+var commands = []string{"new", "dev", "build", "check", "test", "env", "tidy"}
 
 type config struct {
 	command, wasm, app, cache, cdn, addr, out, template    string
-	baseline                                               string
-	minAge                                                 time.Duration
+	baseline, run, browser                                 string
+	minAge, timeout                                        time.Duration
+	parallel                                               int
 	update, verbose, check, browsers, webFeatures, offline bool
 }
 
@@ -144,7 +149,7 @@ func cli(args []string) int {
 	}
 
 	level := slog.LevelInfo
-	if cfg.verbose {
+	if cfg.verbose && cfg.command != "test" { // test's -v is about the tests
 		level = slog.LevelDebug
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
@@ -155,8 +160,8 @@ func cli(args []string) int {
 	} else {
 		err = run(ctx, cfg, log)
 	}
-	if errors.Is(err, errReported) || errors.Is(err, errUdonelsFailed) {
-		return 1 // check, or udonels, has printed what it found or why it failed
+	if errors.Is(err, errReported) || errors.Is(err, errUdonelsFailed) || errors.Is(err, testrun.ErrFailed) {
+		return 1 // check, udonels or test has printed what it found or why it failed
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "udone:", err)
@@ -262,7 +267,11 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	set.StringVar(&cfg.wasm, "wasm", os.Getenv("UDONE_WASM"), "udone-solid.wasm to use in place of the built-in one")
 	set.StringVar(&cfg.cache, "cache", cacheDefault, "cache directory, outside the app")
 	set.DurationVar(&cfg.minAge, "min-age", 24*time.Hour, "ignore versions published more recently than this (0 disables)")
-	set.BoolVar(&cfg.verbose, "v", false, "also log every request and fetched package")
+	verbose := "also log every request and fetched package"
+	if cfg.command == "test" {
+		verbose = "print each test as it runs and ends, what it logs, and how long the browser and the server took to start"
+	}
+	set.BoolVar(&cfg.verbose, "v", false, verbose)
 	set.BoolVar(&cfg.offline, "offline", false, "make no request: use only what the cache holds, and fail naming what it lacks")
 	switch cfg.command {
 	case "tidy":
@@ -274,6 +283,11 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	case "check":
 		set.BoolVar(&cfg.browsers, "browsers", false, "also print the earliest version of each browser that supports every web feature the app uses")
 		set.StringVar(&cfg.baseline, "baseline", "", "report each use of a web feature beyond this Baseline, and fail: widely, newly or a year, such as 2024")
+	case "test":
+		set.StringVar(&cfg.run, "run", "", "run only the tests whose names match this regular expression, in the syntax Go and JavaScript share")
+		set.StringVar(&cfg.browser, "browser", "", "the Chrome, Edge or Chromium to run the tests in, a path or a name on the PATH (default: the one installed)")
+		set.DurationVar(&cfg.timeout, "timeout", time.Minute, "fail a test file that has not finished in this time")
+		set.IntVar(&cfg.parallel, "parallel", 0, "how many test files run at once, each in a page of its own (default: up to 4)")
 	case "env":
 		set.BoolVar(&cfg.webFeatures, "web-features", false, "fetch web-features too, as udonels check -browsers needs")
 	case "build":
@@ -421,7 +435,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	var watched interface {
 		Watch(ctx context.Context, file string, poll bool, built func(css []byte), failed func(error)) error
 	}
-	if pin != nil && (cfg.command == "dev" || cfg.command == "build") { // the others compile no styles
+	if pin != nil && (cfg.command == "dev" || cfg.command == "build" || cfg.command == "test") { // the others compile no styles
 		pkgDir := treeDir(cacheDir, lockID)
 		if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 			return err
@@ -432,7 +446,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 				fmt.Fprintf(os.Stderr, "downloading Tailwind %s (about 100 MB, once)\n", version)
 			},
 		}
-		if cfg.command == "dev" {
+		if cfg.command == "dev" || cfg.command == "test" {
 			// The page and its modules load meanwhile; only the style sheets wait.
 			watched = tailwind.OpenInBackground(ctx, o)
 		} else {
@@ -533,6 +547,26 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		warn(record.Production.Slow)
 		fmt.Printf("built %s\n", outDir)
 		return nil
+	case "test":
+		files, err := testrun.Find(appDir)
+		if err != nil {
+			return err
+		}
+		if len(files) == 0 {
+			fmt.Println("no test files: tests are the files below src named as a_test.ts, a.test.tsx or a.spec.ts")
+			return nil
+		}
+		// The server's own log: only what goes wrong, such as a module that
+		// does not compile.
+		quiet := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		return testrun.Run(ctx, testrun.Options{
+			Dev: dev.Options{
+				Compiler: development, Production: production, Styles: watched, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir,
+				PkgDir: treeDir(cacheDir, lockID), LockID: lockID, Packages: packages, Declared: declared, Log: quiet,
+			},
+			Files: files, Run: cfg.run, Browser: cfg.browser, Timeout: cfg.timeout, Parallel: cfg.parallel, Verbose: cfg.verbose,
+			Out: os.Stdout, Log: os.Stderr,
+		})
 	case "dev":
 		pkgDir := treeDir(cacheDir, lockID)
 		if cfg.offline {

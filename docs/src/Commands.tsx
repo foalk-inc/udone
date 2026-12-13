@@ -5,6 +5,7 @@ const usage = `udone new [flags] DIR
 udone dev [flags] [DIR]
 udone build [flags] [DIR]
 udone check [flags] [DIR]
+udone test [flags] [DIR]
 udone env [flags] [DIR]
 udone tidy [flags] [DIR]
 udone version`;
@@ -35,6 +36,12 @@ const commands: readonly Command[] = [
     name: "check",
     body:
       "Reports the app's type errors, one a line as path:line:col: message, and exits with 1 when there are any, like go vet. It runs udonels, which holds TypeScript 7's compiler, so that udone stays small for whoever never checks a type: udone downloads udonels from its own release the first time, checked against the release's SHA256SUMS, and puts it beside itself, or in the cache where it cannot write there; it uses one named in UDONELS instead. The app needs no tsconfig.json and no node_modules, and check writes nothing into it: TypeScript finds the packages' types in the cache, and takes how JSX compiles, the aliases and preact-compat from what dev and build use. Needs js.lock, as dev does. With -baseline widely (or newly, or a year such as 2024), check also reports each use of a web feature beyond that Baseline, such as document.startViewTransition, with the first version of each browser that supports it, and exits with 1 for those too; with -browsers it prints the earliest version of each browser that supports every feature the app uses, and the use that needs it. That counts what the app needs though its source does not use it: import maps, which every page of udone loads its modules through, and, with the tailwind plugin, what Tailwind's output uses (Chrome 111, Safari 16.4 and Firefox 128). Those count for -browsers only, not against -baseline. Only what TypeScript's own declarations declare counts: the DOM, the other web APIs and JavaScript's built-ins, not packages. The styles count too, in the style sheets under src, in index.html's <style> elements and style attributes, and in JSX's style, whether a string or an object such as style={{containerType: \"inline-size\"}}: their properties and the keywords of their values, at-rules and their media features, pseudo-classes and pseudo-elements, functions such as color-mix(), units such as dvh and cqi, media queries' range syntax such as (width >= 40rem), and nesting; not what only a context names, or a package's style sheets. In a sheet the tailwind plugin compiles, Tailwind's own at-rules, such as @apply, do not count; what Tailwind's output needs is not counted. The data is web-features (what caniuse.com and MDN show as Baseline), fetched into the cache once, at a version udone pins.",
+    since: "0.5.0",
+  },
+  {
+    name: "test",
+    body:
+      'Runs the app\'s tests in a real browser, headless: the files below src named as a_test.ts, a.test.tsx or a.spec.ts. A test imports its API, import { test } from "udone:test", whose test takes what Deno.test takes: test(name, fn), test({ name, fn, ignore, only }), and t.step(name, fn) inside, all of them async if need be; so a Deno test moves by replacing Deno.test( with test( and adding the import. Assertions are the app\'s own, such as @std/assert. The tests and what they import are compiled and served as dev serves the app, so they run on the DOM, AudioContext, fetch and the rest of the browser as the page has them. Each file runs in a page of its own, with storage of its own, up to four at once. It prints how the tests went as go test does, ok or FAIL for each file and the tests that failed with their stacks and what they logged, and exits with 1 when one failed. The browser is the Chrome, Edge or Chromium installed, or -browser; udone starts it with a profile of its own, in English, and stops it and removes the profile when it ends, also on Ctrl-C. A file that imports what js.lock does not have fails alone, saying so. Needs js.lock, as dev does. For now it reads no files: a test that needs the file system stays with deno test.',
     since: "0.5.0",
   },
   {
@@ -102,6 +109,30 @@ const flags = [
     since: "0.5.0",
   },
   {
+    name: "-run",
+    value: "regexp",
+    body: "test only: run only the tests whose names match this regular expression, in the syntax Go and JavaScript share.",
+    since: "0.5.0",
+  },
+  {
+    name: "-browser",
+    value: "path",
+    body: "test only: the Chrome, Edge or Chromium to run the tests in, a path or a name on the PATH. Default: the one installed.",
+    since: "0.5.0",
+  },
+  {
+    name: "-timeout",
+    value: "duration",
+    body: "test only: fail a test file whose tests have not all ended in this time. Default: 1m.",
+    since: "0.5.0",
+  },
+  {
+    name: "-parallel",
+    value: "n",
+    body: "test only: how many test files run at once, each in a page of its own. Default: up to 4.",
+    since: "0.5.0",
+  },
+  {
     name: "-template",
     value: "name",
     body: "new only: the app it writes, react, preact or solid. Default: react.",
@@ -118,7 +149,12 @@ const flags = [
     body:
       "A udone-solid.wasm to use in place of the one built in, or UDONE_WASM. For developing udone.",
   },
-  { name: "-v", value: "", body: "Also log every request and fetched package." },
+  {
+    name: "-v",
+    value: "",
+    body:
+      "Also log every request and fetched package. With test: print each test as it runs and ends, and what it logs, as go test -v does.",
+  },
   {
     name: "-offline",
     value: "",

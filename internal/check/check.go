@@ -20,6 +20,7 @@ import (
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/tailwind"
+	"github.com/foalk-inc/udone/internal/testapi"
 	"github.com/foalk-inc/udone/internal/viteenv"
 
 	"github.com/foalk-inc/udone/internal/tsgo/ast"
@@ -163,6 +164,7 @@ func appFS(c Config, app, config string) (vfs.FS, error) {
 func envTypes(plugins []string) string {
 	var b strings.Builder
 	b.WriteString("declare module \"*.css\";\n")
+	b.WriteString(testapi.Types) // what tests import to run under udone test
 	for _, ext := range compat.AssetExts {
 		b.WriteString("declare module \"*" + ext + "\" { const url: string; export default url; }\n")
 	}

@@ -758,3 +758,12 @@ func TestTreePath_Validation(t *testing.T) {
 		assert.Error(t, err, bad)
 	}
 }
+
+func TestMap_Head_Own(t *testing.T) {
+	made := importmap.Map{Imports: map[string]string{}, Own: map[string]string{"udone:test": "test.js"}}
+
+	got, err := made.Head("https://cdn.test/npm/", below("/@udone/"), "development")
+
+	require.NoError(t, err)
+	assert.Contains(t, got, `"udone:test":"/@udone/test.js"`)
+}

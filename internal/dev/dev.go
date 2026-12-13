@@ -61,6 +61,8 @@ type Options struct {
 	// checks nothing.
 	Check func(ctx context.Context) ([]string, error)
 	Out   io.Writer // for the type errors
+	// Tests, when not nil, make this the server of udone test.
+	Tests *Tests
 }
 
 type server struct {
@@ -71,6 +73,7 @@ type server struct {
 	plugins []string // as package.json turns them on
 	imports *mapping
 	clients *hub
+	tests   *Tests        // nil but for udone test
 	refresh bool          // the react-refresh plugin is on
 	checks  chan struct{} // asks for Check; one waiting request stands for any number
 	log     *slog.Logger
@@ -102,13 +105,19 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 		c: o.Compiler, production: o.Production, fetcher: o.Fetcher, appDir: o.AppDir, cacheDir: o.CacheDir, pkgDir: o.PkgDir,
 		lockID: o.LockID, packages: o.Packages, declared: o.Declared, tailwind: o.Tailwind, log: o.Log,
 	}
-	if err := imports.load(); err != nil {
-		return err
-	}
-	if updated, err := imports.refresh(ctx); err != nil {
-		return err
-	} else if !updated {
-		imports.warn() // refresh warns about a record it makes
+	if o.Tests != nil {
+		if err := imports.forTests(ctx, o.Tests); err != nil {
+			return err
+		}
+	} else {
+		if err := imports.load(); err != nil {
+			return err
+		}
+		if updated, err := imports.refresh(ctx); err != nil {
+			return err
+		} else if !updated {
+			imports.warn() // refresh warns about a record it makes
+		}
 	}
 	prefix, local := o.CDN, false
 	if o.PkgDir != "" {
@@ -130,6 +139,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 		clients: &hub{log: o.Log, conns: map[*websocket.Conn]bool{}}, log: o.Log,
 		refresh: slices.Contains(o.Declared.Udone.Plugins, importmap.ReactRefreshPlugin),
 		checks:  make(chan struct{}, 1),
+		tests:   o.Tests,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("GET /@udone/ws", s.clients)
@@ -199,6 +209,9 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 		page(w, r)
 	})
 	mux.HandleFunc("GET /src/", s.source)
+	if o.Tests != nil {
+		s.handleTests(mux, o.Tests, prefix)
+	}
 
 	o.Log.Info("ready", "url", "http://"+ln.Addr().String()+"/")
 	g, ctx := errgroup.WithContext(ctx)
@@ -219,15 +232,22 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 				http.Error(w, "udone dev answers only to localhost or an IP address, not "+r.Host, http.StatusForbidden)
 				return
 			}
+			if o.Tests != nil {
+				// A module that fails fails its test file with no more said
+				// in the page than that it did not load.
+				w = &failures{ResponseWriter: w, log: o.Log, path: r.URL.Path}
+			}
 			mux.ServeHTTP(w, r)
 		}),
 		BaseContext:       func(net.Listener) context.Context { return ctx }, // ends HMR connections too
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	g.Go(func() error {
-		s.watch(ctx)
-		return nil
-	})
+	if o.Tests == nil { // the tests run once, on the app as it is
+		g.Go(func() error {
+			s.watch(ctx)
+			return nil
+		})
+	}
 	if o.Check != nil {
 		ask(s.checks)
 		g.Go(func() error {
@@ -243,6 +263,9 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	})
 	g.Go(func() error {
 		serving = true
+		if o.Tests != nil && o.Tests.Ready != nil {
+			o.Tests.Ready() // the listener holds what comes meanwhile
+		}
 		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
@@ -365,7 +388,7 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "import "+quote("/"+name)+" with its file name, extension included", http.StatusNotFound)
 		return
 	}
-	if compat.IsTest(name) {
+	if compat.IsTest(name) && !s.servesTest(name) {
 		http.Error(w, quote("/"+name)+" is a test: tests are not served", http.StatusNotFound)
 		return
 	}
