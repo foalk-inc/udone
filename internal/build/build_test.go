@@ -1031,9 +1031,10 @@ func TestSplitFaces(t *testing.T) {
 }
 
 // The @font-face rules of a style sheet that the page links, all with
-// font-display: swap, are written to a sheet of their own, linked at the end
-// of the body, after the page's content, where it holds up no paint. The
-// sheet the head links keeps the rest, and the sheet's own name all of it.
+// font-display: swap, are written to a sheet of their own, which the head
+// preloads and the end of the body links, after the page's content, where it
+// holds up no paint. The sheet the head links keeps the rest, and the sheet's
+// own name all of it.
 func TestBuild_SheetFaces(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
@@ -1117,12 +1118,14 @@ func TestBuild_SheetFaces(t *testing.T) {
 			if tt.faces == "" {
 				assert.Empty(t, faceSheets)
 				assert.Regexp(t, tt.link+"</html>$", string(page))
+				assert.NotContains(t, string(page), `rel="preload"`)
 				return
 			}
 			require.Len(t, faceSheets, 1)
 			name, faces := readHashed(t, out, "src/style.fonts.css")
 			assert.Equal(t, dir(tt.faces), faces)
 			assert.Regexp(t, strings.ReplaceAll(tt.link, "FACES", regexp.QuoteMeta(name)), string(page))
+			assert.Regexp(t, `<link rel="preload" as="style" href="\./`+regexp.QuoteMeta(name)+`">.*<script type="module" src="\./src/main\.`, string(page), "preloaded in the head, before the page's scripts")
 		})
 	}
 }

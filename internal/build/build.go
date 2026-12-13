@@ -363,11 +363,18 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 			head += `<link rel="stylesheet" href="./` + html.EscapeString(built) + `">`
 		}
 	}
+	var faceSheets []string // the files of the @font-face rules of the sheets the page links, in its order
+	for _, sheet := range ordered {
+		if file, ok := faces[sheet]; ok {
+			faceSheets = append(faceSheets, file)
+			head += `<link rel="preload" as="style" href="./` + html.EscapeString(file) + `">`
+		}
+	}
 	builtHTML, err := builtPage(string(page), head, hashed)
 	if err != nil {
 		return err
 	}
-	builtHTML = faceLinks(builtHTML, ordered, faces)
+	builtHTML = faceLinks(builtHTML, faceSheets)
 	return os.WriteFile(filepath.Join(outDir, "index.html"), []byte(builtHTML), 0o644)
 }
 
@@ -490,24 +497,17 @@ func linkedSheets(page string) []string {
 // bodyEnd finds the end tag of the page's body.
 var bodyEnd = regexp.MustCompile(`(?i)</body\s*>`)
 
-// faceLinks links, at the end of the page's body, the file of the @font-face
-// rules taken out of each of sheets, in their order, as faces names them.
-//
-// A link in the body does not hold up the page's first paint, as one in the
-// head does, and needs no script, so a Content-Security-Policy that allows
-// no inline script or style lets it through. Only the page's module scripts
-// wait for it, as for every sheet the parser finds; it is fetched while they
-// are. Until it has arrived, the text the faces are for shows in a fallback
-// face, as font-display: swap shows it until each face has loaded.
-func faceLinks(page string, sheets []string, faces map[string]string) string {
+// faceLinks links each of sheets, the files of the @font-face rules taken out
+// of the sheets the page links, at the end of the page's body, after what it
+// shows, where the browser does not wait for it to paint as it does for a
+// sheet the head links. The head preloads them, so that they arrive as soon as
+// the head's sheets would have, and each face is ready to load as early as
+// it was in them. The links need no script, so a Content-Security-Policy that
+// allows no inline script or style lets them through.
+func faceLinks(page string, sheets []string) string {
 	var links strings.Builder
-	for _, sheet := range sheets {
-		if file, ok := faces[sheet]; ok {
-			links.WriteString(`<link rel="stylesheet" href="./` + html.EscapeString(file) + `">`)
-		}
-	}
-	if links.Len() == 0 {
-		return page
+	for _, file := range sheets {
+		links.WriteString(`<link rel="stylesheet" href="./` + html.EscapeString(file) + `">`)
 	}
 	ends := bodyEnd.FindAllStringIndex(page, -1)
 	if len(ends) == 0 {
