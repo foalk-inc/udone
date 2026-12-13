@@ -5,6 +5,7 @@ import PackageManagement from "./PackageManagement.tsx";
 import DevServer from "./DevServer.tsx";
 import Benchmarks from "./Benchmarks.tsx";
 import Plugins from "./Plugins.tsx";
+import FromVite from "./FromVite.tsx";
 import Scope from "./Scope.tsx";
 import Decisions from "./Decisions.tsx";
 
@@ -25,6 +26,7 @@ export const docsPages: readonly DocsPage[] = [
   { slug: "dev-server", title: "Dev server and HMR", view: DevServer },
   { slug: "benchmarks", title: "Benchmarks", view: Benchmarks },
   { slug: "plugins", title: "Plugins", view: Plugins },
+  { slug: "from-vite", title: "Moving from Vite", view: FromVite, since: "0.5.0" },
   { slug: "scope", title: "What udone does", view: Scope },
   { slug: "decisions", title: "Design decisions", view: Decisions },
 ];

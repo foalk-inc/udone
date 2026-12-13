@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- [Moving from Vite](https://docs.udone.dev/from-vite) in the docs. `tidy` does not fetch Vite's own packages, such as `vite`, `@vitejs/plugin-react` and `vite-plugin-solid`, that an app moved from Vite still declares: it names them, for you to take out of `package.json`. In the benchmark's Vite app, `js.lock` holds 3 packages instead of 47.
 - `-offline`: make no request, using only what the cache holds, and fail naming the first thing it lacks. dev then serves every package from the cache, never from the CDN.
 - `hono` plugin: JSX compiles for Hono's `hono/jsx/dom`.
 - Your app's modules may import a package's style sheet, as `import "react-day-picker/style.css"`, the way they import their own: the import adds the sheet to the page, and `build` links it from `index.html` and hosts the fonts and images it refers to beside it. Before, `tidy` stopped with an error.
@@ -19,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `vite.config.*` and other package managers' lockfiles, such as `package-lock.json` and `pnpm-lock.yaml`, stay out of the build and are not served by `dev`, as `package.json` and `js.lock` are not.
 - **Breaking:** Your editor gets the app's types from `udonels`, TypeScript 7's language server with what `udone check` knows: the packages' types in udone's cache, how your JSX compiles, your aliases. Hovering over a web feature, such as `document.startViewTransition`, shows its Baseline after TypeScript's text, as caniuse.com does, and so does hovering over the CSS of a JSX `style`, such as `containerType` in `style={{containerType: "inline-size"}}`; a completion notes it beside the name when the feature is not yet widely available, such as `Baseline 2025` or `Limited availability`. Have the editor start `udonels` with the app's directory, and again after `tidy` changes the packages; udone puts it beside itself, on your `PATH`, the first time it checks types, and `udone upgrade` keeps it with udone. udone writes no `tsconfig.json` for the editor any more: `udone.compilerOptions` and `"tsconfig": true` in `package.json` are gone, and the templates have no `tsconfig.json`. Yours is yours to keep or not: udone reads its `compilerOptions.paths`, your aliases, as TypeScript, Vite apps and shadcn/ui write them, and nothing else. Delete the `tsconfig.json` udone 0.4.0 wrote: udone says so when it finds it. To move an app made with 0.4.0: delete the `tsconfig.json` udone wrote, which starts `// Written by udone`; take `/tsconfig.json` out of `.gitignore` and `"tsconfig": true` out of `package.json`; and if `udone.compilerOptions.paths` holds aliases, move them into a `tsconfig.json` of your own, under `compilerOptions.paths`, and drop `udone.compilerOptions`.
 - **Breaking:** Your app's modules may `import "./index.css"` with no plugin: the import adds the style sheet to the page, once however many modules import it, and `build` links the sheets from `index.html`, by names that carry their content's hash, so no page shows unstyled first. The `css-import` plugin is gone; take it out of `package.json`.
 - **Breaking:** Your app's imports resolve without a plugin; the `ts-resolve` plugin is gone (take it out of `package.json`).
@@ -34,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `tidy`'s list of the plugins an app needs names the app's file that imports a CommonJS package, such as `src/Counter.tsx`, instead of a path relative to the directory udone ran in.
 - A global of window alone, such as `requestIdleCallback`, counts as a web feature: `udone check -baseline` and the editor's hover missed it, which browser-compat-data names by `Window`.
 - With the `commonjs` plugin, an ES module of a package may import a CommonJS file of its own by a relative path, as eventemitter3's `index.mjs` imports `"./index.js"`, so recharts, and shadcn/ui's charts with it, now work. `dev` sends the file's URL to a wrapper, as for a CommonJS package, and `build` makes the file export what that wrapper would. `tidy` used to stop on such an import.
 - The Windows installer (`irm https://udone.dev/install.ps1 | iex`) leaves your PowerShell session as it found it: it used to set `$ErrorActionPreference` to `Stop` there, and leave its own variables behind. In Windows PowerShell, it also no longer draws the download's progress, which slowed the download down.
