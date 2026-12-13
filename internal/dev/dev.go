@@ -101,8 +101,12 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 			_ = ln.Close()
 		}
 	}()
+	c := o.Compiler
+	if o.Tests != nil {
+		c = newCompileOnce(ctx, c)
+	}
 	imports := &mapping{
-		c: o.Compiler, production: o.Production, fetcher: o.Fetcher, appDir: o.AppDir, cacheDir: o.CacheDir, pkgDir: o.PkgDir,
+		c: c, production: o.Production, fetcher: o.Fetcher, appDir: o.AppDir, cacheDir: o.CacheDir, pkgDir: o.PkgDir,
 		lockID: o.LockID, packages: o.Packages, declared: o.Declared, tailwind: o.Tailwind, log: o.Log,
 	}
 	if o.Tests != nil {
@@ -134,7 +138,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	}
 	defer func() { err = errors.Join(err, appRoot.Close()) }()
 	s := &server{
-		c: o.Compiler, dir: o.AppDir, app: appRoot.FS(), imports: imports,
+		c: c, dir: o.AppDir, app: appRoot.FS(), imports: imports,
 		plugins: o.Declared.Udone.Plugins,
 		clients: &hub{log: o.Log, conns: map[*websocket.Conn]bool{}}, log: o.Log,
 		refresh: slices.Contains(o.Declared.Udone.Plugins, importmap.ReactRefreshPlugin),
@@ -235,7 +239,9 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 			if o.Tests != nil {
 				// A module that fails fails its test file with no more said
 				// in the page than that it did not load.
-				w = &failures{ResponseWriter: w, log: o.Log, path: r.URL.Path}
+				f := &failures{ResponseWriter: w, log: o.Log, path: r.URL.Path}
+				defer f.abandoned(ctx, r, time.Now())
+				w = f
 			}
 			mux.ServeHTTP(w, r)
 		}),
@@ -445,13 +451,19 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		code, err = s.module(name, code)
 	}
+	if r.Context().Err() != nil {
+		return // the page gave up on it
+	}
 	if err != nil {
 		s.log.Error("module", "file", name, "err", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if s.tests == nil { // a test is not hot
+		code = withHotContext("/"+name, code)
+	}
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-	_, _ = io.WriteString(w, withHotContext("/"+name, code)) // not actionable: the page has gone
+	_, _ = io.WriteString(w, code) // not actionable: the page has gone
 }
 
 // cssModule compiles the CSS module named name, as compat.CSSModule does, and

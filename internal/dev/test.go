@@ -2,6 +2,7 @@ package dev
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"html"
 	"io"
@@ -9,6 +10,8 @@ import (
 	"net/http"
 	"path"
 	"slices"
+	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -119,19 +122,95 @@ func (s *server) servesTest(name string) bool {
 	return s.tests != nil && compat.IsTest(name) && slices.Contains(s.tests.Files, path.Clean(name))
 }
 
-// failures logs the requests answered with an error.
+// failures logs the requests answered with an error, and those abandoned.
 type failures struct {
 	http.ResponseWriter
-	log  *slog.Logger
-	path string
+	log      *slog.Logger
+	path     string
+	answered bool
 }
 
 func (f *failures) WriteHeader(status int) {
+	f.answered = true
 	if status >= http.StatusBadRequest {
 		f.log.Warn("request failed", "path", f.path, "status", status)
 	}
 	f.ResponseWriter.WriteHeader(status)
 }
 
+func (f *failures) Write(b []byte) (int, error) {
+	f.answered = true
+	return f.ResponseWriter.Write(b)
+}
+
 // Unwrap lets the WebSocket take the connection over.
 func (f *failures) Unwrap() http.ResponseWriter { return f.ResponseWriter }
+
+// compileOnce compiles each module once for udone test, whose app does not
+// change while it runs: the walk that makes the import map and every page
+// get the same compile of a file, keyed by its name and its content. A
+// compile runs under ctx, the server's, not under the request that asked
+// first, so that a page that gives up on a module cancels nothing that
+// another page waits for.
+type compileOnce struct {
+	ctx context.Context
+	c   compiler
+
+	mu       sync.Mutex
+	compiles map[compileKey]*compile
+}
+
+type compileKey struct {
+	name string
+	sum  [sha256.Size]byte
+}
+
+// compile is a compile of one file, done when done is closed.
+type compile struct {
+	done chan struct{}
+	code string
+	err  error
+}
+
+func newCompileOnce(ctx context.Context, c compiler) *compileOnce {
+	return &compileOnce{ctx: ctx, c: c, compiles: map[compileKey]*compile{}}
+}
+
+// Compile returns the compile of source, starting it unless it has been;
+// it stops waiting when ctx is done, but the compile goes on.
+func (o *compileOnce) Compile(ctx context.Context, name string, source []byte) (string, error) {
+	key := compileKey{name: name, sum: sha256.Sum256(source)}
+	o.mu.Lock()
+	c, ok := o.compiles[key]
+	if !ok {
+		c = &compile{done: make(chan struct{})}
+		o.compiles[key] = c
+		source := slices.Clone(source)
+		go func() {
+			defer close(c.done)
+			c.code, c.err = o.c.Compile(o.ctx, name, source)
+		}()
+	}
+	o.mu.Unlock()
+	select {
+	case <-c.done:
+		return c.code, c.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// abandoned logs the request if the page gave up on it before it was
+// answered, and why: a module a page gives up on fails its test file.
+func (f *failures) abandoned(serverCtx context.Context, r *http.Request, start time.Time) {
+	err := r.Context().Err()
+	if f.answered || err == nil || serverCtx.Err() != nil {
+		return // answered, or the server is stopping
+	}
+	why := "the browser closed the connection"
+	if errors.Is(err, context.DeadlineExceeded) {
+		why = "timed out"
+	}
+	f.log.Warn("request abandoned", "path", f.path, "why", why, "cause", context.Cause(r.Context()),
+		"after", time.Since(start).Round(time.Millisecond))
+}
