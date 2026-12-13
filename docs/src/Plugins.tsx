@@ -82,6 +82,11 @@ export default function Plugins() {
         {" "}
         for now.
       </p>
+      <p data-since="0.5.0">
+        From 0.5.0, the loader runs each file as a script from a <code>blob:</code>{" "}
+        URL instead, after checking its integrity, so a Content Security Policy needs{" "}
+        <code>blob:</code> in <code>script-src</code>, not <code>unsafe-eval</code>.
+      </p>
       <p>
         <code>build</code>{" "}
         needs no loader: it writes each CommonJS file as an ES module that runs the file's code, with

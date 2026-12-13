@@ -42,10 +42,7 @@ type Config struct {
 	// compiles to, such as "react", or "@solidjs/web" for Solid's compiler,
 	// or empty for none.
 	JSXImportSource string
-	// Aliases are the app's, as dev and build resolve them, with absolute
-	// targets.
-	Aliases map[string][]string
-	Plugins []string // the app's, which may load one package in place of another
+	Plugins         []string // the app's, which may load one package in place of another
 	// Features, when not nil, is what Check looks up the features of the web
 	// platform the app uses in.
 	Features *baseline.Data
@@ -84,22 +81,32 @@ func Check(ctx context.Context, c Config) (Result, error) {
 	if program != nil {
 		all := compiler.GetDiagnosticsOfAnyProgram(ctx, program, nil, false, program.GetBindDiagnostics, program.GetSemanticDiagnostics)
 		r.Errors = format(app, compiler.SortAndDeduplicateDiagnostics(all))
-		if c.Features != nil {
-			r.Uses = features(ctx, program, app, c.Features)
-		}
 	}
 	if c.Features != nil {
-		uses, err := styleFeatures(c.AppDir, c.Features)
-		if err != nil {
-			return Result{}, err
-		}
-		r.Uses = append(r.Uses, uses...)
-		baseline.Sort(r.Uses)
-		if r.Needs, err = needs(c); err != nil {
+		if r.Uses, r.Needs, err = appUses(ctx, program, c); err != nil {
 			return Result{}, err
 		}
 	}
 	return r, nil
+}
+
+// appUses finds where the app uses a feature that c.Features knows, in its
+// source, which program holds, if not nil, and in its styles; and what it
+// needs though its source does not use it.
+func appUses(ctx context.Context, program *compiler.Program, c Config) (uses, needed []baseline.Use, err error) {
+	if program != nil {
+		uses = features(ctx, program, filepath.ToSlash(c.AppDir), c.Features)
+	}
+	styles, err := styleFeatures(c.AppDir, c.Features)
+	if err != nil {
+		return nil, nil, err
+	}
+	uses = append(uses, styles...)
+	baseline.Sort(uses)
+	if needed, err = needs(c); err != nil {
+		return nil, nil, err
+	}
+	return uses, needed, nil
 }
 
 // needs are the features the app needs though its source does not use them.
@@ -176,16 +183,13 @@ func envTypes(plugins []string) string {
 // tsconfigFor is the tsconfig.json for the app at app, as udone compiles it.
 func tsconfigFor(c Config, app string) (string, error) {
 	options := compilerOptions(c.JSXImportSource)
-	paths := maps.Clone(c.Aliases)
+	// An import that starts with / starts at the app's root, as dev and
+	// build take it.
+	paths := map[string][]string{"/*": {filepath.ToSlash(app) + "/*"}}
 	if slices.Contains(c.Plugins, importmap.PreactCompatPlugin) {
-		if paths == nil {
-			paths = map[string][]string{}
-		}
 		maps.Copy(paths, compatPaths(c, app))
 	}
-	if len(paths) > 0 {
-		options["paths"] = paths
-	}
+	options["paths"] = paths
 	content, err := json.Marshal(map[string]any{"compilerOptions": options, "include": []string{"src", envTypesName}})
 	return string(content), err
 }

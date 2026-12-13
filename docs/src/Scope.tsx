@@ -91,7 +91,7 @@ const handled: readonly Handled[] = [
   },
   {
     name: "Imports as TypeScript resolves them",
-    body: "Without extensions, and through aliases declared in package.json, with no plugin. Only your app's imports are rewritten.",
+    body: "Without extensions, or from the app's root (/src/...), with no plugin and no aliases. Only your app's imports are rewritten.",
     since: "0.5.0",
   },
   {
@@ -138,8 +138,9 @@ const notHandled: readonly NotHandled[] = [
   },
   {
     name: "Server-side rendering",
-    body: "Not yet.",
-    link: { href: `${repo}/discussions/35`, label: "Plan" },
+    body:
+      "udone holds no JavaScript runtime on the server. Your server, in any language, serves the built files and its API; a page that needs its first HTML filled in gets it from the server's own templates.",
+    link: { href: `${repo}/discussions/248`, label: "ADR 0014" },
   },
   {
     name: "Two versions of one package",

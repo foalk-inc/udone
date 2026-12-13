@@ -43,8 +43,9 @@ func Probing(args api.OnResolveArgs) bool {
 	return ok
 }
 
-// Resolver returns a function that resolves an import as a bundler would,
-// tsconfig.json's aliases included, and returns the file of the app it means.
+// Resolver returns a function that resolves an import as a bundler would, one
+// from the app's root (/src/...) included, and returns the file of the app it
+// means.
 // It reports false for a package and for what resolves to nothing.
 //
 // It resolves each specifier once per directory and kind of import. Each
@@ -200,12 +201,12 @@ var moduleExts = append([]string{".js", ".mjs"}, compiledExts...)
 // returned as it is.
 func Rewrite(appDir, file, code string, minify bool) (string, error) {
 	dir := filepath.Dir(filepath.Join(appDir, filepath.FromSlash(file)))
-	tsconfig, aliases := tsconfigRaw(appDir)
-	// Without aliases and a package.json that names itself, a bare specifier
-	// such as "react" means a package, so esbuild need not look. To find that
-	// nothing of the app is there, it lists every directory from the module's
-	// up, and the dev server asks once for each module the page loads.
-	packages := !aliases && !selfReferencing(appDir, dir)
+	tsconfig := Tsconfig(appDir)
+	// Without a package.json that names itself, a bare specifier such as
+	// "react" means a package, so esbuild need not look. To find that nothing
+	// of the app is there, it lists every directory from the module's up, and
+	// the dev server asks once for each module the page loads.
+	packages := !selfReferencing(appDir, dir)
 	var changed atomic.Bool    // whether an import is rewritten
 	var cssModules atomic.Bool // whether a CSS module is imported
 	result := api.Build(api.BuildOptions{

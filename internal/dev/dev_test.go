@@ -233,37 +233,45 @@ func TestServe_StopsWithOpenHMRConnection(t *testing.T) {
 }
 
 // The type errors are printed when they change, as a block of the errors
-// now, and a failure to check is reported once until it changes. The steps
-// run in order, each one check; synctest has no subtests.
+// now, and so are the browsers that run the app, as a line; a failure to
+// check is reported once until it changes. The steps run in order, each one
+// check; synctest has no subtests.
 func TestServer_Check(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var out, logged strings.Builder
 		s := &server{checks: make(chan struct{}, 1), log: slog.New(slog.NewTextHandler(&logged, nil))}
 		steps := []struct {
 			name     string
-			lines    []string
+			found    Checked
 			err      error
 			printed  string // what this check adds to out
 			warnings int    // of the failures so far
 		}{
 			{name: "none at the start: nothing to say"},
-			{name: "one comes", lines: []string{"a.ts:1:1: x"}, printed: "type errors now: 1\n  a.ts:1:1: x\n"},
-			{name: "the same again", lines: []string{"a.ts:1:1: x"}},
+			{name: "one comes", found: Checked{Errors: []string{"a.ts:1:1: x"}}, printed: "type errors now: 1\n  a.ts:1:1: x\n"},
+			{name: "the same again", found: Checked{Errors: []string{"a.ts:1:1: x"}}},
 			{
-				name: "another joins", lines: []string{"a.ts:1:1: x", "b.ts:2:1: y"},
+				name: "another joins", found: Checked{Errors: []string{"a.ts:1:1: x", "b.ts:2:1: y"}},
 				printed: "type errors now: 2\n  a.ts:1:1: x\n  b.ts:2:1: y\n",
 			},
 			{name: "a failure is a warning, and leaves the block", err: errors.New("boom"), warnings: 1},
 			{name: "the same failure again", err: errors.New("boom"), warnings: 1},
 			{name: "another failure", err: errors.New("bang"), warnings: 2},
-			{name: "after a failure, the same errors are not printed again", lines: []string{"a.ts:1:1: x", "b.ts:2:1: y"}, warnings: 2},
+			{name: "after a failure, the same errors are not printed again", found: Checked{Errors: []string{"a.ts:1:1: x", "b.ts:2:1: y"}}, warnings: 2},
 			{name: "they go", printed: "type errors now: none\n", warnings: 2},
 			{name: "the first failure, once more, is new again", err: errors.New("boom"), warnings: 3},
+			{name: "the browsers come", found: Checked{Browsers: "Runs in Chrome 111"}, printed: "Runs in Chrome 111\n", warnings: 3},
+			{name: "the same browsers again", found: Checked{Browsers: "Runs in Chrome 111"}, warnings: 3},
+			{name: "the browsers unknown: what was printed stands", warnings: 3},
+			{
+				name: "an error and other browsers", found: Checked{Errors: []string{"a.ts:1:1: x"}, Browsers: "Runs in Chrome 123"},
+				printed: "type errors now: 1\n  a.ts:1:1: x\nRuns in Chrome 123\n", warnings: 3,
+			},
 		}
 		next := make(chan int, 1) // the step the next check answers
-		check := func(context.Context) ([]string, error) {
+		check := func(context.Context) (Checked, error) {
 			step := steps[<-next]
-			return step.lines, step.err
+			return step.found, step.err
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
@@ -293,9 +301,9 @@ func TestServer_Check_Stopping(t *testing.T) {
 		var out, logged strings.Builder
 		s := &server{checks: make(chan struct{}, 1), log: slog.New(slog.NewTextHandler(&logged, nil))}
 		ctx, cancel := context.WithCancel(t.Context())
-		check := func(ctx context.Context) ([]string, error) {
+		check := func(ctx context.Context) (Checked, error) {
 			<-ctx.Done()
-			return nil, ctx.Err()
+			return Checked{}, ctx.Err()
 		}
 		done := make(chan struct{})
 		go func() {
