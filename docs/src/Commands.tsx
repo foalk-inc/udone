@@ -198,6 +198,18 @@ export default function Commands() {
           only if it matches the hash <code>js.importmap.json</code> records, and keeps its license
           comments. Sheets that Tailwind compiles, and CSS modules, are not joined.
         </p>
+        <p data-since="0.5.0">
+          The <code>@font-face</code> rules of such a sheet, as a font package's, which can be half
+          of it, are written to a sheet of their own, as <code>src/index.fonts.1a2b3c4d.css</code>,
+          linked at the end of the page's <code>{"<body>"}</code>, where it does not hold up the
+          first paint as the head's sheets do, and preloaded from the head, so that the fonts load
+          as early as before. They only declare fonts, so every rule applies as before; the text in
+          such a font shows in a fallback face until the font has loaded, as it does anyway with{" "}
+          <code>font-display: swap</code>. So they are moved only if each of them has{" "}
+          <code>font-display: swap</code>, as Fontsource's do, and is not inside an{" "}
+          <code>@media</code>, <code>@supports</code> or <code>@layer</code>. The links need no
+          script, so a Content-Security-Policy without <code>'unsafe-inline'</code> allows them.
+        </p>
         <p>
           The output holds everything the page loads, packages included, so a host that serves from
           a CDN, as Cloudflare Pages, Netlify and Vercel do, serves the packages from near each
