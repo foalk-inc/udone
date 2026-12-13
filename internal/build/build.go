@@ -73,10 +73,6 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	var hosted *hostedPackages
 	var hostErr error
 	var minifying sync.WaitGroup
-	minifying.Go(func() {
-		hosted, hostErr = hostPackages(pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
-	})
-	defer minifying.Wait()
 	// The bundle finds the packages the app imports, which spares a walk of
 	// the app's modules to check the record, but for when it cannot tell, or
 	// fails: then the walk's error comes first, as it would without the
@@ -102,6 +98,13 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if err := scripts.write(outDir); err != nil {
 		return nil, err
 	}
+	var appScripts [][]byte
+	for _, name := range slices.Sorted(maps.Keys(scripts.files)) {
+		appScripts = append(appScripts, []byte(scripts.files[name]))
+	}
+	minifying.Go(func() {
+		hosted, hostErr = hostPackages(pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production, appScripts)
+	})
 	minifying.Wait()
 	if hostErr != nil {
 		return nil, hostErr
