@@ -254,6 +254,11 @@ func TestName(t *testing.T) {
 		"html.elements.dialog":                               "<dialog>",
 		"html.elements.img.loading":                          "<img loading>",
 		"html.elements.script.type.importmap":                `<script type="importmap">`,
+		"html.elements.input.type_date":                      `<input type="date">`,
+		"html.elements.input.type_color.list":                `<input type="color" list>`,
+		"html.elements.link.rel.preload.as-fetch":            "html.elements.link.rel.preload.as-fetch",
+		"html.global_attributes.popover":                     "popover",
+		"html.global_attributes.hidden.until-found":          `hidden="until-found"`,
 		"html.elements.a.b.c.d":                              "html.elements.a.b.c.d",
 		"css.something-new.x":                                "css.something-new.x",
 	}

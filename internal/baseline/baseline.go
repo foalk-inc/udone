@@ -218,7 +218,7 @@ func Name(key string) string {
 	switch {
 	case strings.HasPrefix(key, "css."):
 		return cssName(key)
-	case strings.HasPrefix(key, "html.elements."):
+	case strings.HasPrefix(key, "html."):
 		return htmlName(key)
 	}
 	name := strings.TrimPrefix(strings.TrimPrefix(key, "api."), "javascript.builtins.")
@@ -228,19 +228,39 @@ func Name(key string) string {
 	return name
 }
 
-// htmlName is how a key of an HTML element is written in a page, such as
-// <script type="importmap"> for "html.elements.script.type.importmap".
+// htmlName is how a key of HTML is written in a page, such as
+// <script type="importmap"> for "html.elements.script.type.importmap",
+// <input type="date"> for "html.elements.input.type_date", or popover for
+// the global attribute "html.global_attributes.popover", or the key itself
+// for one deeper than that.
 func htmlName(key string) string {
-	parts := strings.Split(strings.TrimPrefix(key, "html.elements."), ".")
-	switch len(parts) {
-	case 1:
-		return "<" + parts[0] + ">"
-	case 2:
-		return "<" + parts[0] + " " + parts[1] + ">"
-	case 3:
-		return "<" + parts[0] + " " + parts[1] + `="` + parts[2] + `">`
+	if rest, ok := strings.CutPrefix(key, "html.global_attributes."); ok {
+		attr, value, ok := strings.Cut(rest, ".")
+		switch {
+		case !ok:
+			return attr
+		case !strings.Contains(value, "."):
+			return attr + `="` + value + `"`
+		}
+		return key
 	}
-	return key
+	parts := strings.Split(strings.TrimPrefix(key, "html.elements."), ".")
+	name, rest := "<"+parts[0], parts[1:]
+	if len(rest) > 0 && parts[0] == "input" {
+		if value, ok := strings.CutPrefix(rest[0], "type_"); ok {
+			name, rest = name+` type="`+value+`"`, rest[1:]
+		}
+	}
+	switch len(rest) {
+	case 0:
+	case 1:
+		name += " " + rest[0]
+	case 2:
+		name += " " + rest[0] + `="` + rest[1] + `"`
+	default:
+		return key
+	}
+	return name + ">"
 }
 
 // cssName is how a key of CSS is written in a style sheet, or the key itself
