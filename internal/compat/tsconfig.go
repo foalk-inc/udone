@@ -16,7 +16,8 @@ func Tsconfig(appDir string) string {
 
 // tsconfigRaw is Tsconfig, and whether it has any alias.
 func tsconfigRaw(appDir string) (raw string, aliases bool) {
-	paths := tsconfig.Aliases(appDir)
+	// not actionable: udone reports it as each command starts
+	paths, _ := tsconfig.Aliases(appDir)
 	// not actionable: strings always marshal
 	out, _ := json.Marshal(map[string]any{"compilerOptions": map[string]any{"paths": paths}})
 	return string(out), len(paths) > 0

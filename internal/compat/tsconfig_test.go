@@ -25,6 +25,11 @@ func TestTsconfig_Aliases(t *testing.T) {
 			"tsconfig.json":    `{"extends":"./config/base.json"}`,
 			"config/base.json": `{"compilerOptions":{"paths":{"@/*":["../src/*"]}}}`,
 		},
+		"in the project it references for src, as Vite's templates write it": {
+			"tsconfig.json":      `{"files":[],"references":[{"path":"./tsconfig.app.json"},{"path":"./tsconfig.node.json"}]}`,
+			"tsconfig.app.json":  `{"compilerOptions":{"paths":{"@/*":["./src/*"]}},"include":["src"]}`,
+			"tsconfig.node.json": `{"include":["vite.config.ts"]}`,
+		},
 	}
 	for name, files := range tests {
 		t.Run(name, func(t *testing.T) {

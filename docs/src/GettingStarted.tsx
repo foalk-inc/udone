@@ -115,6 +115,13 @@ export default function GettingStarted() {
         Packages are served as published.
       </p>
       <p data-since="0.5.0">
+        A <code>tsconfig.json</code> that only lists <code>references</code>, as Vite's templates
+        write it, has no <code>paths</code> of its own: udone takes them from the referenced project
+        whose <code>include</code> covers <code>src</code>, their <code>tsconfig.app.json</code>, as
+        your editor does for the files there. Two such projects with different <code>paths</code>{" "}
+        are an error naming both.
+      </p>
+      <p data-since="0.5.0">
         A module may also <code>import "./index.css"</code>, as bundlers allow: the import adds the
         style sheet to the page, once however many modules import it. <code>build</code> links
         such sheets from <code>index.html</code>, so the page is styled when it first shows. A package's

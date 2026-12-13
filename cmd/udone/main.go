@@ -370,6 +370,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if tsconfig.WrittenByUdone(appDir) {
 		fmt.Fprintln(os.Stderr, `note: udone 0.4.0 wrote tsconfig.json for the editor, which udonels now serves: delete tsconfig.json, and "tsconfig": true from package.json`)
 	}
+	if _, err := tsconfig.Aliases(appDir); err != nil {
+		return err
+	}
 	// From the plugins, which tidy leaves as they are.
 	runtime, err := importmap.Runtime(declared.Udone.Plugins)
 	if err != nil {
@@ -455,9 +458,13 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		if err := client.FetchTypes(ctx, cacheDir, pkgDir, packages); err != nil {
 			return appenv.Env{}, err
 		}
+		aliases, err := tsconfig.Aliases(appDir)
+		if err != nil {
+			return appenv.Env{}, err
+		}
 		env := appenv.Env{
 			App: filepath.ToSlash(appDir), Packages: filepath.ToSlash(pkgDir), JSXImportSource: jsxSource,
-			Aliases: tsconfig.Aliases(appDir), Plugins: declared.Udone.Plugins,
+			Aliases: aliases, Plugins: declared.Udone.Plugins,
 		}
 		if withWebFeatures {
 			data, err := webFeatures(ctx, client, cacheDir)
