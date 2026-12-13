@@ -23,7 +23,7 @@ Read these before changing anything, and list what each says:
 - `package.json`: dependencies, scripts.
 - `deno.json` / `deno.jsonc`, if the app runs Vite through Deno: `imports`
   (`npm:`, `jsr:`, relative paths) and `tasks`.
-- `tsconfig.json` and what it `extends` or `references`: `paths`.
+- `tsconfig.json` and what it `extends` or `references`: `paths` (aliases such as `@/`).
 - `index.html`: module scripts, links to `/…` files.
 - `public/`, and files below `src` named `*_test.*`, `*.test.*`, `*.spec.*`.
 - Imports in `src` of things Vite makes up: `virtual:…`, `?raw`, `?url`,
@@ -42,9 +42,9 @@ Read these before changing anything, and list what each says:
 | `define: { __X__: … }` | a `VITE_X` variable read as `import.meta.env.VITE_X`, set in the environment of `build` (CI) and `.env` files; or, for a value that never changes, an export of a module such as `src/config.ts` |
 | `server.proxy: { "/api": target }` or `{ target, changeOrigin }` | `"udone": { "proxy": { "/api": "http://127.0.0.1:8080" } }`; a value `"$NAME"` reads the origin from the environment, and leaves the prefix out while it is unset |
 | `server.proxy` with `rewrite`, or a target with a path | not supported: serve the backend at the same paths, or stop and report it |
-| `resolve.alias` | `compilerOptions.paths` in `tsconfig.json` (or the project it references whose `include` covers `src`) |
+| `resolve.alias`, tsconfig `paths` (`@/lib/utils`) | none: udone reads no aliases and no `tsconfig.json`. Rewrite each import as relative or root-absolute (`/src/lib/utils.ts`, the root being the app's directory); `tidy` names each `@/` import with its rewrite. Code shared with another app becomes a `file:` local package |
 | `resolve.dedupe` | nothing: udone allows one version of each package |
-| `public/` | stays: served at `/`, copied to `dist` as it is |
+| `public/` | none. Move each file beside the module that uses it, and import it (`import logo from "./logo.svg"`) or name it with `new URL("./logo.svg", import.meta.url)`. Only files a browser asks for by a fixed URL (`favicon.ico`, `robots.txt`, `manifest.webmanifest`, `.well-known/`) go beside `index.html` |
 | tests beside modules | stay: udone leaves them out of `dist` and `dev`, and `tidy` does not read their imports; run them as before |
 | `base` | nothing: `build` writes relative URLs, for any base path |
 | `build.rollupOptions`, `manualChunks`, `build.target` | nothing to move; `udone check -browsers` says which browsers the app needs |
