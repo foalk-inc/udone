@@ -75,6 +75,9 @@ type bundled struct {
 	// imports are the package specifiers the modules import, which the
 	// bundle leaves to the import map.
 	imports map[string]bool
+	// names are, sorted, the names the bundle imports from each of imports,
+	// as importmap.App has them.
+	names map[string][]string
 	// rewritten is whether the bundle changed a module's code before esbuild
 	// read it, giving it the env or its own URL, and with it, perhaps, what
 	// the module imports.
@@ -91,12 +94,13 @@ func (b *bundled) write(outDir string) error {
 	return nil
 }
 
-// covers reports whether made has every package the bundle imports, which
-// spares the build importmap.WalkApp. It cannot stand in for the walk when
-// the bundle rewrote a module, which the walk reads as compiled, nor when
-// made has barrels, whose names the walk reads; then it reports false.
+// covers reports whether made has every package the bundle imports, and
+// every name it imports from a barrel, which spares the build
+// importmap.WalkApp. It cannot stand in for the walk when the bundle rewrote
+// a module, which the walk reads as compiled; then it reports false, as it
+// does when made falls short, for the walk to name what is missing.
 func (b *bundled) covers(made *importmap.Map) bool {
-	if b.rewritten || len(made.Barrels) > 0 {
+	if b.rewritten {
 		return false
 	}
 	for specifier := range b.imports {
@@ -104,7 +108,7 @@ func (b *bundled) covers(made *importmap.Map) bool {
 			return false
 		}
 	}
-	return true
+	return len(made.Stale(&importmap.App{Names: b.names})) == 0
 }
 
 // bundle bundles the app's own modules, which the entries reach through
@@ -177,6 +181,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		return nil, err
 	}
 	made.styles = styles
+	made.names = importmap.MinifiedNames(result.OutputFiles[0].Contents, made.imports)
 	code := dynamicStyleImport.ReplaceAllString(string(result.OutputFiles[0].Contents), "Promise.resolve({})")
 	code = relativePaths(code, path.Dir(script))
 	made.script = contentName(script, code)

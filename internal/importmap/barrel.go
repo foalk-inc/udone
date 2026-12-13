@@ -313,6 +313,10 @@ var (
 	importOnly = regexp.MustCompile(`(?m)^import ("[^"]+");$`)
 	// esbuild heads the code of each file with a comment naming it.
 	fileComment = regexp.MustCompile(`(?m)^// (.+)$`)
+	// Minified, esbuild writes the imports of packages one after another,
+	// with no spaces but around as.
+	minifiedImportFrom = regexp.MustCompile(`(?:^|[;}\n])import\s*((?:[A-Za-z_$][\w$]*\s*,\s*)?(?:\{[^}]*\}|\*\s*as\s+[A-Za-z_$][\w$]*)|[A-Za-z_$][\w$]*)\s*from\s*("[^"]+")`)
+	minifiedImportOnly = regexp.MustCompile(`(?:^|[;}\n])import\s*("[^"]+")`)
 )
 
 // importedNames reads, from esbuild's output for the app, the names imported
@@ -349,8 +353,28 @@ func importedNames(outputs []api.OutputFile, inputs map[string]bool, specifiers 
 	return names, whole
 }
 
+// MinifiedNames reads, from code that esbuild bundled and minified, the names
+// imported from each of specifiers, as App.Names has them. A mention of a
+// specifier that it cannot read counts as used whole, so an import it misreads
+// can only add "*", never leave a name out.
+func MinifiedNames(code []byte, specifiers map[string]bool) map[string][]string {
+	names := readNames(code, specifiers, minifiedImportFrom, minifiedImportOnly)
+	for specifier := range names {
+		slices.Sort(names[specifier])
+		names[specifier] = slices.Compact(names[specifier])
+	}
+	return names
+}
+
 // fileNames reads the names one file's code imports from each specifier.
 func fileNames(code []byte, specifiers map[string]bool) map[string][]string {
+	return readNames(code, specifiers, importFrom, importOnly)
+}
+
+// readNames reads the names code imports from each specifier, by from, which
+// matches an import's clause and its quoted specifier, and only, which matches
+// an import of the specifier alone.
+func readNames(code []byte, specifiers map[string]bool, from, only *regexp.Regexp) map[string][]string {
 	names := map[string][]string{}
 	read := map[string]int{} // the mentions understood, by specifier
 	add := func(quoted []byte, more ...string) {
@@ -361,10 +385,10 @@ func fileNames(code []byte, specifiers map[string]bool) map[string][]string {
 		read[specifier]++
 		names[specifier] = append(names[specifier], more...)
 	}
-	for _, m := range importFrom.FindAllSubmatch(code, -1) {
+	for _, m := range from.FindAllSubmatch(code, -1) {
 		add(m[2], clauseNames(string(m[1]))...)
 	}
-	for _, m := range importOnly.FindAllSubmatch(code, -1) {
+	for _, m := range only.FindAllSubmatch(code, -1) {
 		add(m[1])
 	}
 	for specifier := range specifiers {

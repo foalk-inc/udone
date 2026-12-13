@@ -19,6 +19,7 @@ import (
 
 	"github.com/foalk-inc/udone/internal/apptest"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/viteenv"
 	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -652,26 +653,144 @@ func TestBuild_RecordWalked(t *testing.T) {
 	}
 }
 
+// The bundle reads the names the app imports from a barrel; the walk runs, to
+// name the barrel, only when the record lacks one.
+func TestBuild_RecordBarrel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	tests := map[string]struct {
+		main    string
+		wantErr string
+	}{
+		"covered":      {main: `import { hello } from "greet"; console.log(hello);`},
+		"name missing": {main: `import { hello, wave } from "greet"; console.log(hello, wave);`, wantErr: "does not cover greet; run udone tidy"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := testBuildApp(t, map[string]string{"index.html": testPage, "src/main.tsx": tt.main})
+			recordPath := filepath.Join(app, "js.importmap.json")
+			made, err := importmap.Read(recordPath)
+			require.NoError(t, err)
+			made.Production.Barrels = map[string]importmap.Barrel{"greet": {Names: []string{"hello"}, Module: `export const hello = "hi";`}}
+			_, err = importmap.Write(recordPath, &made)
+			require.NoError(t, err)
+			out := filepath.Join(app, "dist")
+
+			err = build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil)
+
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, tt.wantErr)
+				assert.NoDirExists(t, out, "a failed check must write nothing")
+				return
+			}
+			require.NoError(t, err)
+			barrels, err := filepath.Glob(filepath.Join(out, udone, "barrel", "greet.*.js"))
+			require.NoError(t, err)
+			assert.Len(t, barrels, 1)
+		})
+	}
+}
+
 func TestBundled_Covers(t *testing.T) {
 	record := &importmap.Map{Imports: map[string]string{"greet": "greet@1.0.0/index.js"}}
+	barrels := &importmap.Map{
+		Imports: record.Imports,
+		Barrels: map[string]importmap.Barrel{"greet": {Names: []string{"bye", "hello"}}},
+	}
+	greet := map[string]bool{"greet": true}
 	tests := map[string]struct {
 		scripts *bundled
 		made    *importmap.Map
 		want    bool
 	}{
-		"covered":      {scripts: &bundled{imports: map[string]bool{"greet": true}}, made: record, want: true},
+		"covered":      {scripts: &bundled{imports: greet}, made: record, want: true},
 		"not covering": {scripts: &bundled{imports: map[string]bool{"greet": true, "other": true}}, made: record},
-		"rewritten":    {scripts: &bundled{imports: map[string]bool{"greet": true}, rewritten: true}, made: record},
-		"with barrels": {scripts: &bundled{imports: map[string]bool{"greet": true}}, made: &importmap.Map{
-			Imports: record.Imports,
-			Barrels: map[string]importmap.Barrel{"greet": {Names: []string{"hello"}}},
-		}},
+		"rewritten":    {scripts: &bundled{imports: greet, rewritten: true}, made: record},
+		"barrel names covered": {
+			scripts: &bundled{imports: greet, names: map[string][]string{"greet": {"hello"}}},
+			made:    barrels, want: true,
+		},
+		"barrel name missing": {
+			scripts: &bundled{imports: greet, names: map[string][]string{"greet": {"hello", "wave"}}},
+			made:    barrels,
+		},
+		"barrel used whole": {
+			scripts: &bundled{imports: greet, names: map[string][]string{"greet": {"*"}}},
+			made:    barrels,
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tt.want, tt.scripts.covers(tt.made))
 		})
 	}
+}
+
+// The bundle reads the same names as importmap.WalkApp, which the build no
+// longer runs when the bundle covers the record.
+func TestBundle_NamesAsWalked(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	tests := map[string]map[string]string{
+		"clauses": {"src/main.tsx": `import D, { a as b, c } from "one";
+import { a } from "one";
+import * as two from "two";
+export * from "three";
+export { d } from "four";
+import "five";
+console.log(D, a, b, c, two, import("six"));`},
+		"default and namespace": {"src/main.tsx": `import D, * as ns from "one"; console.log(D, ns);`},
+		"across files": {
+			"src/main.tsx": `import { A } from "icons"; import "./b.tsx"; console.log(A);`,
+			"src/b.tsx":    `import { B, A as C } from "icons"; import("./c.tsx"); console.log(B, C);`,
+			"src/c.tsx":    `import { D as E, default as F } from "icons"; console.log(E, F);`,
+		},
+		"long list": {"src/main.tsx": `import { Alpha, Bravo, Charlie, Delta, Echo, Foxtrot, Golf, Hotel, India, Juliett, Kilo, Lima, Mike, November } from "icons";
+console.log(Alpha, Bravo, Charlie, Delta, Echo, Foxtrot, Golf, Hotel, India, Juliett, Kilo, Lima, Mike, November);`},
+		"JSX": {"src/main.tsx": `import { render } from "@solidjs/web"; import { Camera } from "icons"; render(() => <Camera size={2} />, document.body);`},
+	}
+	for name, files := range tests {
+		t.Run(name, func(t *testing.T) {
+			files["index.html"] = testPage
+			app := apptest.App(t, files)
+			entries, err := importmap.Entries(app)
+			require.NoError(t, err)
+			env, err := viteenv.New(nil, app, "production")
+			require.NoError(t, err)
+			c := wasmtest.Helper(t).Production()
+			walked, err := importmap.WalkApp(ctx, c, app, entries)
+			require.NoError(t, err)
+
+			got, err := bundle(ctx, c, env, app, filepath.Join(app, "dist"), entries)
+
+			require.NoError(t, err)
+			assert.Equal(t, walked.Imports, got.imports)
+			assert.Equal(t, walked.Names, got.names)
+		})
+	}
+}
+
+// Minified, the bundle drops the names a module imports and never uses, which
+// the walk keeps for dev, where the browser requires them. The built page
+// does not import them, so its barrels need not export them.
+func TestBundle_NamesUnused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := apptest.App(t, map[string]string{
+		"index.html":   testPage,
+		"src/main.tsx": `import "./other.js";`,
+		"src/other.js": `import { used, unused } from "one"; import { never } from "two"; console.log(used);`,
+	})
+	entries, err := importmap.Entries(app)
+	require.NoError(t, err)
+	env, err := viteenv.New(nil, app, "production")
+	require.NoError(t, err)
+
+	got, err := bundle(ctx, wasmtest.Helper(t).Production(), env, app, filepath.Join(app, "dist"), entries)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"one": true, "two": true}, got.imports)
+	assert.Equal(t, map[string][]string{"one": {"used"}, "two": nil}, got.names)
 }
 
 func TestClearOut(t *testing.T) {
