@@ -98,7 +98,11 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 		return nil, err
 	}
 	head += preloads("./"+dir, scripts, packages, own)
-	if err := copyApp(ctx, styles, env, appDir, outDir, head, scripts); err != nil {
+	sheetOf := func(specifier string) (href, integrity string, ok bool) {
+		file, integrity, ok := packages.Style(specifier)
+		return "./" + dir + file, integrity, ok
+	}
+	if err := copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf); err != nil {
 		return nil, err
 	}
 	return env.Unset(), nil
@@ -174,6 +178,13 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 			return nil, err
 		}
 	}
+	for _, specifier := range made.Styles {
+		module := udone + "/" + importmap.StylePath(specifier)
+		file, integrity, _ := made.Style(specifier) // one of Styles
+		if err := write(importmap.StylePath(specifier), compat.StyleModule(relativeURL(path.Dir(module), dir+file), integrity)); err != nil {
+			return nil, err
+		}
+	}
 	for specifier, b := range made.Barrels {
 		if err := write(importmap.BarrelPath(specifier), b.Module); err != nil {
 			return nil, err
@@ -190,8 +201,9 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 // content's hash, as src/style.1a2b3c4d.css, which index.html links to, so
 // that a host can keep it for good; its own name still serves what imports
 // it by that. index.html also links each style sheet the bundled modules
-// import, so that the page is styled when it first shows.
-func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled) error {
+// import, so that the page is styled when it first shows; sheetOf gives the
+// URL and integrity of a package's, by the specifier the app imports it by.
+func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool)) error {
 	written := map[string]string{} // output file -> the app file it came from
 	for entry := range scripts.entries {
 		// bundle names the entry's file by its content, but the entry's
@@ -295,7 +307,7 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 		if _, ok := written[filepath.Join(outDir, filepath.FromSlash(sheet+".js"))]; ok {
 			return fmt.Errorf("%s.js is what an import of %[1]s builds to; rename it", sheet)
 		}
-		if err := writeFile(outDir, sheet+".js", compat.StyleModule(path.Base(sheet))); err != nil {
+		if err := writeFile(outDir, sheet+".js", compat.StyleModule("./"+path.Base(sheet), "")); err != nil {
 			return err
 		}
 	}
@@ -304,6 +316,14 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 	}
 	linked := linkedSheets(string(page))
 	for _, sheet := range scripts.styles {
+		if specifier, ok := strings.CutPrefix(sheet, packageSheet); ok {
+			href, integrity, ok := sheetOf(specifier)
+			if !ok {
+				return fmt.Errorf("the app imports %q, which js.importmap.json does not list as a style sheet; run udone tidy", specifier)
+			}
+			head += `<link rel="stylesheet" href="` + html.EscapeString(href) + `" integrity="` + html.EscapeString(integrity) + `" crossorigin="anonymous">`
+			continue
+		}
 		if !linked[sheet] { // unless the page links it already
 			built, ok := hashed[sheet]
 			if !ok {

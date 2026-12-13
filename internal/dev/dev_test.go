@@ -31,13 +31,15 @@ func testServe(tb testing.TB, ctx context.Context) (string, context.CancelFunc, 
 	greet, _ := npmtest.Package(tb, "greet", "1.0.0", map[string]string{
 		"package.json": `{"name":"greet","version":"1.0.0","type":"module","main":"index.js"}`,
 		"index.js":     `export const hello = () => "hi";`,
+		"style.css":    `p { color: blue }`,
 	})
 	app := apptest.App(tb, map[string]string{
-		"index.html":   `<html><!-- importmap --><script type="module" src="/src/main.tsx"></script></html>`,
-		"src/main.tsx": importsGreet,
-		"src/a.css":    `p { color: red }`,
-		"src/util.ts":  `export const double = (n: number): number => n * 2;`,
-		"src/plain.js": `export const plain = 1;`,
+		"index.html":    `<html><!-- importmap --><script type="module" src="/src/main.tsx"></script><script type="module" src="/src/styled.ts"></script></html>`,
+		"src/styled.ts": `import "greet/style.css";`,
+		"src/main.tsx":  importsGreet,
+		"src/a.css":     `p { color: red }`,
+		"src/util.ts":   `export const double = (n: number): number => n * 2;`,
+		"src/plain.js":  `export const plain = 1;`,
 	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(tb, err)
@@ -137,7 +139,15 @@ func TestServe(t *testing.T) {
 		},
 		"missing module": {path: "/src/nope.tsx", wantStatus: http.StatusNotFound},
 		"client":         {path: "/@udone/client", wantStatus: http.StatusOK, wantType: "text/javascript"},
-		"outside src":    {path: "/package.json", wantStatus: http.StatusNotFound},
+		"page sends a package's style sheet to its module": {
+			path: "/", wantStatus: http.StatusOK, wantType: "text/html", wantBody: `"greet/style.css":"/@udone/css/greet/style.css.js"`,
+		},
+		"module of a package's style sheet links it": {
+			path: "/@udone/css/greet/style.css.js", wantStatus: http.StatusOK, wantType: "text/javascript",
+			wantBody: `new URL("https://cdn.test/npm/greet@1.0.0/style.css", import.meta.url)`,
+		},
+		"module of a style sheet the app does not import": {path: "/@udone/css/greet/other.css.js", wantStatus: http.StatusNotFound},
+		"outside src": {path: "/package.json", wantStatus: http.StatusNotFound},
 		"route of the app is the page": {
 			path: "/docs/commands", wantStatus: http.StatusOK, wantType: "text/html", wantBody: `"greet":`,
 		},

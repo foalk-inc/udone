@@ -331,13 +331,19 @@ func AssetURL(url string) string {
 	return "export default new URL(" + string(quoted) + ", import.meta.url).href;\n"
 }
 
-// StyleModule is the module that importing the style sheet named name loads:
-// it adds the sheet, which sits beside it, to the page.
-func StyleModule(name string) string {
-	url, _ := json.Marshal("./" + name) // not actionable: a string always marshals
-	return `const link = document.createElement("link");
+// StyleModule is the module that importing a style sheet loads: it adds the
+// sheet at url, relative to the module, to the page. A sheet of a package
+// comes with its integrity, which the browser then checks, as the import map
+// has it check the package's modules.
+func StyleModule(url, integrity string) string {
+	quoted, _ := json.Marshal(url) // not actionable: a string always marshals
+	code := `const link = document.createElement("link");
 link.rel = "stylesheet";
-link.href = new URL(` + string(url) + `, import.meta.url).href;
-document.head.append(link);
+link.href = new URL(` + string(quoted) + `, import.meta.url).href;
 `
+	if integrity != "" {
+		quoted, _ = json.Marshal(integrity) // not actionable: a string always marshals
+		code += "link.integrity = " + string(quoted) + ";\nlink.crossOrigin = \"anonymous\";\n"
+	}
+	return code + "document.head.append(link);\n"
 }
