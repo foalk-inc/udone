@@ -24,7 +24,7 @@ import (
 // Client resolves against registry with the shared helper and no age limit.
 func Client(tb testing.TB, registry string) *npm.Client {
 	tb.Helper()
-	return npm.NewClient(registry, wasmtest.Helper(tb), 0, slog.New(slog.DiscardHandler))
+	return npm.NewClient(registry, wasmtest.Helper(tb), 0, "", slog.New(slog.DiscardHandler))
 }
 
 // archive is an npm style tarball: every file below "package/".

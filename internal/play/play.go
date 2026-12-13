@@ -10,11 +10,15 @@ import (
 	"fmt"
 	"html"
 	"maps"
+	"os"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
+	"github.com/evanw/esbuild/pkg/api"
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/jsx"
 )
@@ -127,15 +131,17 @@ func Build(ctx context.Context, req Request) Response {
 		mappable[name] = true
 	}
 
+	cssModules := make(map[string]bool)
+	cssImported := make(map[string]bool)
 	for _, name := range jsFiles {
-		rewritten, err := rewriteRelativeImports(name, compiled[name], mappable)
+		rewritten, err := rewriteRelativeImports(name, compiled[name], mappable, cssModules, cssImported)
 		if err != nil {
 			return fail(err.Error())
 		}
 		compiled[name] = rewritten
 	}
 
-	execMapJSON, err := buildExecutableImportMap(m, nodeEnv, compiled, files, jsFiles, cssFiles, jsonFiles)
+	execMapJSON, err := buildExecutableImportMap(m, nodeEnv, compiled, files, jsFiles, cssFiles, cssModules, cssImported, jsonFiles)
 	if err != nil {
 		return fail(err.Error())
 	}
@@ -144,7 +150,7 @@ func Build(ctx context.Context, req Request) Response {
 		return fail(err.Error())
 	}
 
-	doc := buildHTML(m, nodeEnv, entry, files, cssFiles, execMapJSON)
+	doc := buildHTML(m, nodeEnv, entry, files, execMapJSON)
 	return Response{
 		OK:        true,
 		HTML:      doc,
@@ -268,170 +274,68 @@ func normalizePath(p string) (string, error) {
 	return cleaned, nil
 }
 
-func isIdentStart(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$'
-}
-
-func isIdentPart(b byte) bool {
-	return isIdentStart(b) || (b >= '0' && b <= '9')
-}
-
-func skipSpace(s string, i int) int {
-	for i < len(s) {
-		switch s[i] {
-		case ' ', '\t', '\r', '\n':
-			i++
-		default:
-			return i
-		}
-	}
-	return i
-}
-
-func readQuoted(s string, i int) (val string, end int, ok bool) {
-	if i >= len(s) || (s[i] != '\'' && s[i] != '"') {
-		return "", i, false
-	}
-	quote := s[i]
-	j := i + 1
-	for j < len(s) {
-		if s[j] == '\\' {
-			j += 2
-			continue
-		}
-		if s[j] == quote {
-			return s[i+1 : j], j + 1, true
-		}
-		if s[j] == '\n' || s[j] == '\r' {
-			return "", i, false
-		}
-		j++
-	}
-	return "", i, false
-}
-
-func rewriteRelativeImports(name, code string, mappable map[string]bool) (string, error) {
+func rewriteRelativeImports(name, code string, mappable, cssModules, cssImported map[string]bool) (string, error) {
 	dir := path.Dir(name)
-	var out strings.Builder
-	last := 0
-	var templateBraceDepth []int
-	braceDepth := 0
-
-	for i := 0; i < len(code); {
-		ch := code[i]
-
-		// Line comment.
-		if ch == '/' && i+1 < len(code) && code[i+1] == '/' {
-			i += 2
-			for i < len(code) && code[i] != '\n' {
-				i++
-			}
-			continue
-		}
-		// Block comment.
-		if ch == '/' && i+1 < len(code) && code[i+1] == '*' {
-			i += 2
-			for i+1 < len(code) && (code[i] != '*' || code[i+1] != '/') {
-				i++
-			}
-			if i+1 < len(code) {
-				i += 2
-			} else {
-				i = len(code)
-			}
-			continue
-		}
-		// String literal.
-		if ch == '\'' || ch == '"' {
-			if _, end, ok := readQuoted(code, i); ok {
-				i = end
-			} else {
-				i++
-			}
-			continue
-		}
-		// Template literal start or continuation after '}'.
-		if ch == '`' || (ch == '}' && len(templateBraceDepth) > 0 && braceDepth == templateBraceDepth[len(templateBraceDepth)-1]) {
-			if ch == '}' {
-				templateBraceDepth = templateBraceDepth[:len(templateBraceDepth)-1]
-			}
-			i++
-			for i < len(code) {
-				if code[i] == '\\' {
-					i += 2
-					continue
+	var mu sync.Mutex
+	changed := false
+	resolveDir := os.TempDir()
+	result := api.Build(api.BuildOptions{
+		Stdin:         &api.StdinOptions{Contents: code, ResolveDir: resolveDir, Sourcefile: name, Loader: api.LoaderJS},
+		AbsWorkingDir: resolveDir,
+		Bundle:        true, Write: false, TreeShaking: api.TreeShakingFalse,
+		Platform: api.PlatformNeutral, Format: api.FormatESModule, Charset: api.CharsetUTF8,
+		TsconfigRaw: "{}",
+		LogLevel:    api.LogLevelSilent,
+		Plugins: []api.Plugin{{Name: "play", Setup: func(b api.PluginBuild) {
+			b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+				if args.Kind == api.ResolveEntryPoint {
+					return api.OnResolveResult{}, nil
 				}
-				if code[i] == '`' {
-					i++
-					break
+				spec := args.Path
+				if spec != "." && spec != ".." && !strings.HasPrefix(spec, "./") && !strings.HasPrefix(spec, "../") {
+					return api.OnResolveResult{Path: spec, External: true}, nil
 				}
-				if code[i] == '$' && i+1 < len(code) && code[i+1] == '{' {
-					i += 2
-					braceDepth++
-					templateBraceDepth = append(templateBraceDepth, braceDepth)
-					break
+				target := path.Clean(path.Join(dir, spec))
+				if target == ".." || strings.HasPrefix(target, "../") {
+					return api.OnResolveResult{}, fmt.Errorf("%s: cannot import %q outside playground", name, spec)
 				}
-				i++
-			}
-			continue
-		}
-		if ch == '{' {
-			braceDepth++
-			i++
-			continue
-		}
-		if ch == '}' {
-			if braceDepth > 0 {
-				braceDepth--
-			}
-			i++
-			continue
-		}
-
-		if isIdentStart(ch) {
-			prev := byte(0)
-			if i > 0 {
-				prev = code[i-1]
-			}
-			j := i + 1
-			for j < len(code) && isIdentPart(code[j]) {
-				j++
-			}
-			ident := code[i:j]
-			if prev != '.' && (ident == "from" || ident == "import") {
-				k := skipSpace(code, j)
-				if ident == "import" && k < len(code) && code[k] == '(' {
-					k = skipSpace(code, k+1)
+				resolved, found := resolveFile(target, mappable)
+				if !found {
+					return api.OnResolveResult{}, fmt.Errorf("%s: cannot find %q", name, spec)
 				}
-				if spec, end, ok := readQuoted(code, k); ok {
-					if strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") {
-						target := path.Clean(path.Join(dir, spec))
-						if target == ".." || strings.HasPrefix(target, "../") {
-							return "", fmt.Errorf("%s: cannot import %q outside playground", name, spec)
-						}
-						resolved, found := resolveFile(target, mappable)
-						if !found {
-							return "", fmt.Errorf("%s: cannot find %q", name, spec)
-						}
-						out.WriteString(code[last:k])
-						out.WriteString(`"@play/` + resolved + `"`)
-						last = end
+				ext := path.Ext(resolved)
+				withType := args.With["type"]
+				if ext == ".json" && withType != "json" {
+					return api.OnResolveResult{}, fmt.Errorf(`%s imports %q, which a browser takes only as: with { type: "json" }`, name, spec)
+				}
+				mu.Lock()
+				changed = true
+				outSpec := "@play/" + resolved
+				if ext == ".css" {
+					if withType == "css" {
+						outSpec = "@play-css/" + resolved
+						cssModules[resolved] = true
+					} else {
+						cssImported[resolved] = true
 					}
-					i = end
-					continue
 				}
-			}
-			i = j
-			continue
+				mu.Unlock()
+				return api.OnResolveResult{Path: outSpec, External: true}, nil
+			})
+		}}},
+	})
+	for _, e := range result.Errors {
+		if e.PluginName == "play" {
+			return "", fmt.Errorf("%s", e.Text)
 		}
-		i++
 	}
-
-	if last == 0 {
+	if len(result.Errors) > 0 {
+		return "", fmt.Errorf("%s: %s", name, result.Errors[0].Text)
+	}
+	if !changed {
 		return code, nil
 	}
-	out.WriteString(code[last:])
-	return out.String(), nil
+	return string(result.OutputFiles[0].Contents), nil
 }
 
 func resolveFile(target string, mappable map[string]bool) (string, bool) {
@@ -439,25 +343,41 @@ func resolveFile(target string, mappable map[string]bool) (string, bool) {
 		return target, true
 	}
 	ext := path.Ext(target)
-	if ext == "" {
-		for _, tryExt := range []string{".tsx", ".ts", ".jsx", ".js"} {
-			if mappable[target+tryExt] {
-				return target + tryExt, true
-			}
-		}
-	}
-	if ext == ".js" {
+	switch ext {
+	case ".js":
 		stem := strings.TrimSuffix(target, ext)
 		for _, tryExt := range []string{".tsx", ".ts", ".jsx"} {
 			if mappable[stem+tryExt] {
 				return stem + tryExt, true
 			}
 		}
+	case ".jsx":
+		stem := strings.TrimSuffix(target, ext)
+		if mappable[stem+".tsx"] {
+			return stem + ".tsx", true
+		}
+	case ".mjs":
+		stem := strings.TrimSuffix(target, ext)
+		if mappable[stem+".ts"] {
+			return stem + ".ts", true
+		}
+	case ".ts", ".tsx", ".css", ".json":
+	default:
+		for _, tryExt := range []string{".tsx", ".ts", ".jsx", ".js", ".mjs"} {
+			if mappable[target+tryExt] {
+				return target + tryExt, true
+			}
+		}
+		for _, tryExt := range []string{".tsx", ".ts", ".jsx", ".js", ".mjs"} {
+			if idx := path.Join(target, "index"+tryExt); mappable[idx] {
+				return idx, true
+			}
+		}
 	}
 	return "", false
 }
 
-func buildExecutableImportMap(m *importmap.Map, nodeEnv string, compiled, files map[string]string, jsFiles, cssFiles, jsonFiles []string) (string, error) {
+func buildExecutableImportMap(m *importmap.Map, nodeEnv string, compiled, files map[string]string, jsFiles, cssFiles []string, cssModules, cssImported map[string]bool, jsonFiles []string) (string, error) {
 	imports := make(map[string]string)
 	integrity := make(map[string]string)
 
@@ -485,20 +405,34 @@ func buildExecutableImportMap(m *importmap.Map, nodeEnv string, compiled, files 
 			wrapperCode = wrapperCJSPath.ReplaceAllString(wrapperCode, `from "@udone/cjs.js"`)
 			imports[spec] = dataURL(wrapperCode)
 		}
+		for _, file := range m.Relative {
+			wrapperCode, _ := m.Wrapper(file) // a file of Relative has one
+			wrapperCode = wrapperCJSPath.ReplaceAllString(wrapperCode, `from "@udone/cjs.js"`)
+			imports[defaultCDN+file] = dataURL(wrapperCode)
+		}
 	}
 
 	for spec, barrel := range m.Barrels {
 		imports[spec] = dataURL(barrel.Module)
+	}
+	for _, spec := range m.Styles {
+		file, integrity, _ := m.Style(spec) // one of Styles
+		imports[spec] = dataURL(compat.StyleModule(defaultCDN+file, integrity))
 	}
 
 	for _, name := range jsFiles {
 		imports["@play/"+name] = dataURL(compiled[name])
 	}
 	for _, name := range cssFiles {
-		imports["@play/"+name] = dataURL("")
+		if cssImported[name] {
+			imports["@play/"+name] = dataURL(cssStyleModule(name, files[name]))
+		}
+		if cssModules[name] {
+			imports["@play-css/"+name] = dataURLWithMIME("text/css", files[name])
+		}
 	}
 	for _, name := range jsonFiles {
-		imports["@play/"+name] = dataURL("export default " + files[name] + ";\n")
+		imports["@play/"+name] = dataURLWithMIME("application/json", files[name])
 	}
 
 	b, err := json.Marshal(map[string]any{
@@ -542,7 +476,7 @@ func buildDisplayImportMap(m *importmap.Map) (string, error) {
 	return string(b), nil
 }
 
-func buildHTML(m *importmap.Map, nodeEnv, entry string, files map[string]string, cssFiles []string, execMapJSON string) string {
+func buildHTML(m *importmap.Map, nodeEnv, entry string, files map[string]string, execMapJSON string) string {
 	var headParts strings.Builder
 	if m.Process {
 		headParts.WriteString(`<script>globalThis.process = { env: { NODE_ENV: "` + html.EscapeString(nodeEnv) + `" } };</script>` + "\n")
@@ -565,38 +499,11 @@ func buildHTML(m *importmap.Map, nodeEnv, entry string, files map[string]string,
 		"\n</script>"
 
 	if page, ok := files["index.html"]; ok {
-		injectedCSS := map[string]bool{}
-		page = linkTag.ReplaceAllStringFunc(page, func(tag string) string {
-			if !stylesheetAttr.MatchString(tag) {
-				return tag
-			}
-			m := hrefAttr.FindStringSubmatch(tag)
-			if m == nil {
-				return tag
-			}
-			norm, err := normalizePath(m[1])
-			if err != nil || path.Ext(norm) != ".css" {
-				return tag
-			}
-			css, exists := files[norm]
-			if !exists {
-				return tag
-			}
-			injectedCSS[norm] = true
-			return styleTag(norm, css)
-		})
-
-		var extraCSS strings.Builder
-		for _, name := range cssFiles {
-			if !injectedCSS[name] {
-				extraCSS.WriteString(styleTag(name, files[name]))
-				extraCSS.WriteByte('\n')
-			}
-		}
-
-		headInject := headParts.String() + extraCSS.String()
+		headInject := headParts.String()
 		if strings.Contains(page, "<!-- importmap -->") {
 			page = strings.Replace(page, "<!-- importmap -->", headInject, 1)
+		} else if loc := findHeadModuleScript(page); loc >= 0 {
+			page = page[:loc] + headInject + page[loc:]
 		} else if loc := closeHeadTag.FindStringIndex(page); loc != nil {
 			page = page[:loc[0]] + headInject + page[loc[0]:]
 		} else {
@@ -626,20 +533,59 @@ func buildHTML(m *importmap.Map, nodeEnv, entry string, files map[string]string,
 				page += "\n" + entryScript + "\n"
 			}
 		}
+
+		page = linkTag.ReplaceAllStringFunc(page, func(tag string) string {
+			if !stylesheetAttr.MatchString(tag) {
+				return tag
+			}
+			m := hrefAttr.FindStringSubmatch(tag)
+			if m == nil {
+				return tag
+			}
+			norm, err := normalizePath(m[1])
+			if err != nil || path.Ext(norm) != ".css" {
+				return tag
+			}
+			css, exists := files[norm]
+			if !exists {
+				return tag
+			}
+			return styleTag(norm, css)
+		})
 		return page
 	}
 
 	var b strings.Builder
 	b.WriteString("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
-	for _, name := range cssFiles {
-		b.WriteString(styleTag(name, files[name]))
-		b.WriteByte('\n')
-	}
 	b.WriteString(headParts.String())
 	b.WriteString("</head>\n<body>\n<div id=\"root\"></div>\n")
 	b.WriteString(entryScript)
 	b.WriteString("\n</body>\n</html>\n")
 	return b.String()
+}
+
+func findHeadModuleScript(page string) int {
+	headEnd := len(page)
+	if loc := closeHeadTag.FindStringIndex(page); loc != nil {
+		headEnd = loc[0]
+	}
+	for _, loc := range scriptTag.FindAllStringIndex(page[:headEnd], -1) {
+		if moduleAttr.MatchString(page[loc[0]:loc[1]]) {
+			return loc[0]
+		}
+	}
+	return -1
+}
+
+func cssStyleModule(name, css string) string {
+	key, _ := json.Marshal(name)
+	body, _ := json.Marshal(css)
+	return "if (!document.querySelector('style[data-udone-file=' + JSON.stringify(" + string(key) + ") + ']')) {\n" +
+		`  const s = document.createElement("style");` + "\n" +
+		"  s.dataset.udoneFile = " + string(key) + ";\n" +
+		"  s.textContent = " + string(body) + ";\n" +
+		"  document.head.append(s);\n" +
+		"}\n"
 }
 
 func styleTag(name, css string) string {
@@ -649,7 +595,11 @@ func styleTag(name, css string) string {
 }
 
 func dataURL(js string) string {
-	return "data:text/javascript;base64," + base64.StdEncoding.EncodeToString([]byte(js))
+	return dataURLWithMIME("text/javascript", js)
+}
+
+func dataURLWithMIME(mime, content string) string {
+	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString([]byte(content))
 }
 
 const bridgeScript = `<script>

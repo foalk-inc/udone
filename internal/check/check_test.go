@@ -214,11 +214,13 @@ console.log(useState(0), createRoot, jsx, useShim);`})
 
 func TestCheck_BuiltinCSSAssetAndViteEnv(t *testing.T) {
 	app := apptest.App(t, map[string]string{
-		"src/style.css": "body { color: red; }\n",
-		"src/logo.svg":  "<svg/>\n",
+		"src/style.css":       "body { color: red; }\n",
+		"src/logo.svg":        "<svg/>\n",
+		"src/card.module.css": ".title { color: red; }\n",
 		"src/main.ts": `import "./style.css";
 import logo from "./logo.svg";
-export const x: string = logo + import.meta.env.MODE;
+import styles from "./card.module.css";
+export const x: string = logo + import.meta.env.MODE + styles.title;
 `,
 	})
 	got, err := check.Check(t.Context(), check.Config{

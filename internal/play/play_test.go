@@ -17,6 +17,7 @@ func TestBuild_React(t *testing.T) {
 		Files: map[string]string{
 			"main.tsx": `import { createRoot } from "react-dom/client";
 import { Hello } from "./Hello.tsx";
+import "./style.css";
 createRoot(document.getElementById("root")!).render(<Hello name="udone" />);`,
 			"Hello.tsx": `export function Hello(props: { name: string }) { return <h1>{props.name}</h1>; }`,
 			"style.css": `h1 { color: #111; }`,
@@ -24,12 +25,13 @@ createRoot(document.getElementById("root")!).render(<Hello name="udone" />);`,
 	})
 	require.True(t, resp.OK, resp.Error)
 	assert.Contains(t, resp.Compiled["main.tsx"], `"@play/Hello.tsx"`)
+	assert.Contains(t, resp.Compiled["main.tsx"], `"@play/style.css"`)
 	assert.Contains(t, resp.Compiled["main.tsx"], `jsxDEV`)
 	assert.Contains(t, resp.HTML, `<script type="importmap">`)
 	assert.Contains(t, resp.HTML, `"@udone/cjs.js":"data:text/javascript;base64,`)
 	assert.Contains(t, resp.HTML, `"react":"data:text/javascript;base64,`)
 	assert.Contains(t, resp.HTML, `sha384-`)
-	assert.Contains(t, resp.HTML, `<style data-file="style.css">h1 { color: #111; }</style>`)
+	assert.Contains(t, resp.HTML, `"@play/style.css":"data:text/javascript;base64,`)
 	assert.Contains(t, resp.ImportMap, `"/@udone/cjs/react.js"`)
 }
 
@@ -167,6 +169,7 @@ func TestBuild_EscapesClosingTags(t *testing.T) {
 	resp := play.Build(t.Context(), play.Request{
 		Framework: "preact",
 		Files: map[string]string{
+			"index.html":      `<!doctype html><html><head><!-- importmap --><link rel="stylesheet" href="/style.css"></head><body><div id="root"></div><script type="module" src="/main.tsx"></script></body></html>`,
 			"main.tsx":        `export const s = "</script>";`,
 			"a</script>b.tsx": `export const x = 1;`,
 			"style.css":       `/* </style> */ body { margin: 0; }`,
@@ -232,4 +235,100 @@ func TestImportMapsMatchDemos(t *testing.T) {
 			assert.Equal(t, demo, embedded, "internal/play/importmaps/%s.json must match demos/%s/js.importmap.json", fw, fw)
 		})
 	}
+}
+
+func TestBuild_ResolverAndAssets(t *testing.T) {
+	t.Run("nested template literals and regex literals do not confuse import rewriting", func(t *testing.T) {
+		resp := play.Build(t.Context(), play.Request{
+			Framework: "preact",
+			Files: map[string]string{
+				"main.tsx": `import { x } from "./dep";
+export const re1 = /'/;
+export const re2 = /https?:\/\//;
+export const tpl = ` + "`outer ${`inner ${'import \"./nope\"'}`} end`" + `;
+console.log(x, re1, re2, tpl);`,
+				"dep.ts": `export const x = 42;`,
+			},
+		})
+		require.True(t, resp.OK, resp.Error)
+		assert.Contains(t, resp.Compiled["main.tsx"], `"@play/dep.ts"`)
+	})
+
+	t.Run("resolves dotted stems, directory index, .mjs, and .jsx to .tsx", func(t *testing.T) {
+		resp := play.Build(t.Context(), play.Request{
+			Framework: "preact",
+			Files: map[string]string{
+				"main.tsx": `import { ping } from "./api.client";
+import { Box } from "./components";
+import { util } from "./util.mjs";
+import { Card } from "./Card.jsx";
+console.log(ping, Box, util, Card);`,
+				"api.client.ts":        `export const ping = 1;`,
+				"components/index.tsx": `export const Box = () => <div />;`,
+				"util.mjs":             `export const util = 2;`,
+				"Card.tsx":             `export const Card = () => <span />;`,
+			},
+		})
+		require.True(t, resp.OK, resp.Error)
+		assert.Contains(t, resp.Compiled["main.tsx"], `"@play/api.client.ts"`)
+		assert.Contains(t, resp.Compiled["main.tsx"], `"@play/components/index.tsx"`)
+		assert.Contains(t, resp.Compiled["main.tsx"], `"@play/util.mjs"`)
+		assert.Contains(t, resp.Compiled["main.tsx"], `"@play/Card.tsx"`)
+	})
+
+	t.Run("json import requires with type json", func(t *testing.T) {
+		bad := play.Build(t.Context(), play.Request{
+			Framework: "preact",
+			Files: map[string]string{
+				"main.tsx":  `import data from "./data.json"; console.log(data);`,
+				"data.json": `{"ok":true}`,
+			},
+		})
+		assert.False(t, bad.OK)
+		assert.Contains(t, bad.Error, `with { type: "json" }`)
+
+		good := play.Build(t.Context(), play.Request{
+			Framework: "preact",
+			Files: map[string]string{
+				"main.tsx":  `import data from "./data.json" with { type: "json" }; console.log(data);`,
+				"data.json": `{"ok":true}`,
+			},
+		})
+		require.True(t, good.OK, good.Error)
+		assert.Contains(t, good.Compiled["main.tsx"], `"@play/data.json"`)
+		assert.Contains(t, good.HTML, `"@play/data.json":"data:application/json;base64,`)
+	})
+
+	t.Run("css side-effect module, with type css, and unreferenced css", func(t *testing.T) {
+		resp := play.Build(t.Context(), play.Request{
+			Framework: "preact",
+			Files: map[string]string{
+				"main.tsx": `import "./extra.css";
+import sheet from "./theme.css" with { type: "css" };
+console.log(sheet);`,
+				"extra.css":  `.a { color: red; }`,
+				"theme.css":  `.b { color: blue; }`,
+				"unused.css": `.c { color: green; }`,
+			},
+		})
+		require.True(t, resp.OK, resp.Error)
+		assert.Contains(t, resp.Compiled["main.tsx"], `"@play/extra.css"`)
+		assert.Contains(t, resp.Compiled["main.tsx"], `"@play-css/theme.css"`)
+		assert.Contains(t, resp.HTML, `"@play-css/theme.css":"data:text/css;base64,`)
+		assert.NotContains(t, resp.HTML, `unused.css`)
+	})
+
+	t.Run("css containing html markers does not break importmap injection", func(t *testing.T) {
+		resp := play.Build(t.Context(), play.Request{
+			Framework: "preact",
+			Files: map[string]string{
+				"index.html": `<!doctype html><html><head><!-- importmap --><link rel="stylesheet" href="/evil.css"></head><body><div id="root"></div><script type="module" src="/main.tsx"></script></body></html>`,
+				"main.tsx":   `export const ok = true;`,
+				"evil.css":   `/* </head> <!-- importmap --> */ body { color: #000; }`,
+			},
+		})
+		require.True(t, resp.OK, resp.Error)
+		assert.Contains(t, resp.HTML, `<script type="importmap">`)
+		assert.Contains(t, resp.HTML, `<style data-file="evil.css">/* </head> <!-- importmap --> */ body { color: #000; }</style></head>`)
+	})
 }

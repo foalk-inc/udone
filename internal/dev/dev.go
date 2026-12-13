@@ -42,9 +42,9 @@ type Options struct {
 	// Production compiles for production, only to find what a production
 	// build imports for js.importmap.json.
 	Production compiler
-	// Styles compiles the style sheets that import Tailwind, with the
+	// Styles runs Tailwind on the style sheets that import it, with the
 	// executable Tailwind pins. Both are nil without the tailwind plugin.
-	Styles   styleCompiler
+	Styles   styleWatcher
 	Tailwind *tailwind.Pin
 	Fetcher  fetcher
 	AppDir   string
@@ -63,13 +63,9 @@ type Options struct {
 	Out   io.Writer // for the type errors
 }
 
-type styleCompiler interface {
-	Compile(ctx context.Context, file string, minify bool) ([]byte, error)
-}
-
 type server struct {
 	c       compiler
-	styles  styleCompiler
+	sheets  *sheets  // nil without the tailwind plugin
 	dir     string   // the app on disk
 	app     fs.FS    // the same app
 	plugins []string // as package.json turns them on
@@ -78,6 +74,9 @@ type server struct {
 	refresh bool          // the react-refresh plugin is on
 	checks  chan struct{} // asks for Check; one waiting request stands for any number
 	log     *slog.Logger
+	// cssClasses holds, by name, the classes each CSS module last gave
+	// the page.
+	cssClasses sync.Map
 
 	envMu     sync.Mutex
 	envCached viteenv.Env
@@ -126,7 +125,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	}
 	defer func() { err = errors.Join(err, appRoot.Close()) }()
 	s := &server{
-		c: o.Compiler, styles: o.Styles, dir: o.AppDir, app: appRoot.FS(), imports: imports,
+		c: o.Compiler, dir: o.AppDir, app: appRoot.FS(), imports: imports,
 		plugins: o.Declared.Udone.Plugins,
 		clients: &hub{log: o.Log, conns: map[*websocket.Conn]bool{}}, log: o.Log,
 		refresh: slices.Contains(o.Declared.Udone.Plugins, importmap.ReactRefreshPlugin),
@@ -163,6 +162,15 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 		}
 		module(w, code)
 	})
+	mux.HandleFunc("GET /@udone/css/", func(w http.ResponseWriter, r *http.Request) {
+		specifier := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/@udone/css/"), ".js")
+		file, integrity, ok := imports.style(specifier)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		module(w, compat.StyleModule(prefix+file, integrity))
+	})
 	mux.HandleFunc("GET /@udone/cjs/", func(w http.ResponseWriter, r *http.Request) {
 		specifier := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/@udone/cjs/"), ".js")
 		code, ok := imports.wrapper(specifier)
@@ -194,6 +202,13 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 
 	o.Log.Info("ready", "url", "http://"+ln.Addr().String()+"/")
 	g, ctx := errgroup.WithContext(ctx)
+	if o.Styles != nil {
+		s.sheets = &sheets{ctx: ctx, watcher: o.Styles, log: o.Log, running: map[string]*sheet{}, changed: func(name string) {
+			s.log.Info("hmr: css", "id", "/"+name)
+			s.clients.send(ctx, message{Type: "css", ID: "/" + name})
+		}}
+		defer s.sheets.wait()
+	}
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			o.Log.Debug("request", "method", r.Method, "path", r.URL.Path)
@@ -354,9 +369,31 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 		// A file of that name is served as it is.
 		_, own := fs.Stat(s.app, name)
 		if info, err := fs.Stat(s.app, sheet); err == nil && !info.IsDir() && errors.Is(own, fs.ErrNotExist) {
-			module(w, compat.StyleModule(path.Base(sheet)))
+			if !compat.IsCSSModule(sheet) {
+				module(w, compat.StyleModule("./"+path.Base(sheet), ""))
+				return
+			}
+			_, classes, err := s.cssModule(sheet)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			module(w, compat.CSSModuleScript(classes, path.Base(sheet)))
 			return
 		}
+	}
+	if compat.IsCSSModule(name) {
+		css, _, err := s.cssModule(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			http.NotFound(w, r)
+			return
+		} else if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		_, _ = io.WriteString(w, css) // not actionable: the page has gone
+		return
 	}
 	if path.Ext(name) == ".css" {
 		if uses, err := tailwind.UsesFile(s.app, name); err == nil && uses {
@@ -388,6 +425,25 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	_, _ = io.WriteString(w, withHotContext("/"+name, code)) // not actionable: the page has gone
+}
+
+// cssModule compiles the CSS module named name, as compat.CSSModule does, and
+// notes the classes it gives, by which the next change to it tells whether
+// the page must reload to have them.
+func (s *server) cssModule(name string) (css, classes string, err error) {
+	if _, err := fs.Stat(s.app, name); err != nil {
+		return "", "", err
+	}
+	if uses, err := tailwind.UsesFile(s.app, name); err != nil {
+		return "", "", err
+	} else if uses {
+		return "", "", fmt.Errorf("%s: a CSS module that uses Tailwind is not supported", name)
+	}
+	css, classes, err = compat.CSSModule(s.dir, name, false)
+	if err == nil {
+		s.cssClasses.Store(name, classes)
+	}
+	return css, classes, err
 }
 
 // module readies code, the compiled module of the app file named name, for
@@ -430,11 +486,11 @@ func (s *server) env() (viteenv.Env, error) {
 func (s *server) stylesheet(w http.ResponseWriter, r *http.Request, name string) {
 	var css []byte
 	err := tailwind.NotEnabled(name)
-	if s.styles != nil {
-		css, err = s.styles.Compile(r.Context(), name, false)
+	if s.sheets != nil {
+		css, err = s.sheets.css(r.Context(), name)
 	}
 	if r.Context().Err() != nil {
-		return // the page was left, which stops Tailwind
+		return // the page was left
 	}
 	if err != nil {
 		s.log.Error("tailwind", "err", err) // a page does not show why a style sheet failed

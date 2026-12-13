@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { createPlaygroundCompiler, type CompilerStatus, type Framework } from "./compiler.ts";
 import Editor from "./Editor.tsx";
 import FileTree from "./FileTree.tsx";
-import { defaultOpenFile, templates } from "./presets.js";
+import { defaultOpenFile, templates } from "./presets.ts";
 import { decodeShareHash, encodeShareHash } from "./share.ts";
 import { FRAMEWORK_LABELS, TemplateCards } from "./TemplateCards.tsx";
 import { buildZip } from "./zip.ts";
@@ -45,7 +45,8 @@ export default function App() {
   const initialTemplate = parseTemplateParam(window.location.search);
   const startFramework: Framework = initialTemplate ?? "react";
 
-  const [view, setView] = createSignal<"picker" | "ide">(hasShareHash || initialTemplate ? "ide" : "picker");
+  const [view, setView] = createSignal<"picker" | "ide">(initialTemplate && !hasShareHash ? "ide" : "picker");
+  const [decodingShare, setDecodingShare] = createSignal(hasShareHash);
   const [newOpen, setNewOpen] = createSignal(false);
   const [shareOpen, setShareOpen] = createSignal(false);
   const [shareURL, setShareURL] = createSignal("");
@@ -81,7 +82,7 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = createSignal(true);
   const [drawerTab, setDrawerTab] = createSignal<DrawerTab>("logs");
 
-  let workspaceRef: HTMLDivElement | undefined;
+  let workspaceRef: HTMLElement | undefined;
   let iframeRef: HTMLIFrameElement | undefined;
   let shareWrapRef: HTMLDivElement | undefined;
   let logListRef: HTMLDivElement | undefined;
@@ -91,6 +92,13 @@ export default function App() {
   let nextLogId = 1;
   let loadingKind: "go" | "solid" | null = null;
   let loadStarted = 0;
+  let projectSeq = 0;
+
+  const clearShareHash = (fw: Framework) => {
+    if (window.location.hash.startsWith("#v1=")) {
+      window.history.replaceState(null, "", `${window.location.pathname}?template=${fw}`);
+    }
+  };
 
   const pushBuildLog = (text: string, level: "udone" | "error" = "udone") => {
     setBuildLogs((prev) => [...prev.slice(-99), { id: nextLogId++, time: formatTime(), level, text }]);
@@ -240,7 +248,10 @@ export default function App() {
 
   void (async () => {
     if (hasShareHash) {
+      const seq = projectSeq;
       const shared = await decodeShareHash(window.location.hash);
+      if (projectSeq !== seq) return;
+      setDecodingShare(false);
       if (shared) {
         const initial = shared.active && Object.hasOwn(shared.files, shared.active)
           ? shared.active
@@ -256,7 +267,9 @@ export default function App() {
         scheduleCompile(shared.framework, shared.files, true);
         return;
       }
-      if (!initialTemplate) {
+      if (initialTemplate) {
+        setView("ide");
+      } else {
         setView("picker");
         return;
       }
@@ -267,6 +280,8 @@ export default function App() {
   })();
 
   const startProject = (fw: Framework) => {
+    projectSeq++;
+    setDecodingShare(false);
     const nextFiles = { ...templates[fw] };
     const tabs = [defaultOpenFile, "src/components/Counter.tsx"].filter((t) => t in nextFiles);
     setFramework(fw);
@@ -316,6 +331,8 @@ export default function App() {
     const name = activeFile();
     const updated = { ...files(), [name]: next };
     setFiles(updated);
+    clearShareHash(framework());
+    if (name === "package.json") return;
     scheduleCompile(framework(), updated, false);
   };
 
@@ -355,6 +372,7 @@ export default function App() {
           : `export {};\n`;
     const updated = { ...files(), [normalized]: starter };
     setFiles(updated);
+    clearShareHash(framework());
     selectFile(normalized);
     scheduleCompile(framework(), updated, true);
     return null;
@@ -365,12 +383,17 @@ export default function App() {
     const res = normalizeFilePath(newPath);
     if ("error" in res) return res.error;
     const target = res.path;
+    if (target === oldPath) return null;
+    if (!/\.(tsx|ts|jsx|js|mjs|css|json)$/.test(target)) {
+      return "Use .tsx, .ts, .jsx, .js, .mjs, .css, or .json";
+    }
     if (Object.hasOwn(files(), target)) return "Target path already exists";
     if (shareOpen()) setShareOpen(false);
     const updated = { ...files() };
     updated[target] = updated[oldPath];
     delete updated[oldPath];
     setFiles(updated);
+    clearShareHash(framework());
     setOpenTabs((prev) => prev.map((t) => (t === oldPath ? target : t)));
     if (activeFile() === oldPath) {
       setActiveFile(target);
@@ -385,6 +408,7 @@ export default function App() {
     const updated = { ...files() };
     delete updated[filePath];
     setFiles(updated);
+    clearShareHash(framework());
     const nextTabs = openTabs().filter((t) => t !== filePath);
     const fallback = nextTabs[0] ?? (defaultOpenFile in updated ? defaultOpenFile : Object.keys(updated)[0]);
     setOpenTabs(nextTabs.length > 0 ? nextTabs : [fallback]);
@@ -423,7 +447,6 @@ export default function App() {
       active: activeFile(),
     });
     const url = `${window.location.origin}${window.location.pathname}${hash}`;
-    window.history.replaceState(null, "", `${window.location.pathname}${hash}`);
     setShareURL(url);
     setShareCopied(false);
     setNewOpen(false);
@@ -454,6 +477,8 @@ export default function App() {
   };
 
   const goHome = () => {
+    projectSeq++;
+    setDecodingShare(false);
     setShareOpen(false);
     setNewOpen(false);
     setView("picker");
@@ -588,19 +613,29 @@ export default function App() {
       </header>
 
       <Show
-        when={view() === "ide"}
+        when={!decodingShare()}
         fallback={
           <main class="launcher">
             <div class="launcher-inner">
-              <h1>Start a new playground</h1>
-              <p class="launcher-sub">
-                Pick a framework to launch an in-browser workspace. No Node.js, no bundler — native ES modules and import maps.
-              </p>
-              <TemplateCards onSelect={startProject} />
+              <p class="launcher-sub">Loading shared playground…</p>
             </div>
           </main>
         }
       >
+        <Show
+          when={view() === "ide"}
+          fallback={
+            <main class="launcher">
+              <div class="launcher-inner">
+                <h1>Start a new playground</h1>
+                <p class="launcher-sub">
+                  Pick a framework to launch an in-browser workspace. No Node.js, no bundler — native ES modules and import maps.
+                </p>
+                <TemplateCards onSelect={startProject} />
+              </div>
+            </main>
+          }
+        >
 
       <main
         class="workspace"
@@ -613,6 +648,7 @@ export default function App() {
           <FileTree
             files={files()}
             activeFile={activeFile()}
+            projectKey={projectKey()}
             protectedFiles={PROTECTED_FILES}
             onSelect={selectFile}
             onCreate={createFile}
@@ -656,6 +692,7 @@ export default function App() {
                     aria-selected={activeFile() === name ? "true" : "false"}
                     onClick={() => setActiveFile(name)}
                     onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
                         setActiveFile(name);
@@ -694,6 +731,12 @@ export default function App() {
             </span>
             <span class="crumb-meta">{activeContent().split("\n").length} lines</span>
           </div>
+
+          <Show when={activeFile() === "package.json"}>
+            <div class="editor-notice">
+              Included in Download ZIP; live preview uses udone&apos;s built-in import maps.
+            </div>
+          </Show>
 
           <Editor
             filename={activeFile()}
@@ -777,7 +820,7 @@ export default function App() {
           </div>
 
           <div class="preview-body">
-            <Show when={inspector() === "preview"}>
+            <div class={`preview-pane ${inspector() === "preview" ? "" : "is-hidden"}`}>
               <div class={`preview-stage ${viewport() === "mobile" ? "is-mobile" : ""}`}>
                 <iframe
                   ref={(el) => {
@@ -888,7 +931,7 @@ export default function App() {
                   </div>
                 </Show>
               </div>
-            </Show>
+            </div>
 
             <Show when={inspector() === "output"}>
               <pre class="inspector-code">
@@ -928,6 +971,7 @@ export default function App() {
             <TemplateCards current={framework()} onSelect={startProject} />
           </div>
         </div>
+      </Show>
       </Show>
       </Show>
     </div>

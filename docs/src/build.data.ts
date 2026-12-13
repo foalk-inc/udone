@@ -65,7 +65,7 @@ export const build: BuildReport = {
       "bytes": 219695
     },
     {
-      "tool": "udone",
+      "tool": "udone-cached",
       "runs": 10,
       "medianMs": 101.173484,
       "cv": 1.4903756517270255,
@@ -687,7 +687,7 @@ export const buildLarge: BuildReport = {
       "bytes": 421799
     },
     {
-      "tool": "udone",
+      "tool": "udone-cached",
       "runs": 5,
       "medianMs": 538.091778,
       "cv": 1.7770060509354317,

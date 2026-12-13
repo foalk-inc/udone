@@ -5,6 +5,7 @@ package jsx
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path"
 
 	"github.com/evanw/esbuild/pkg/api"
@@ -31,6 +32,19 @@ func (c Compiler) Compile(ctx context.Context, name string, source []byte) (stri
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	options := c.options(name)
+	result := api.Transform(string(source), options)
+	if len(result.Errors) > 0 {
+		return "", errors.New(result.Errors[0].Text)
+	}
+	if c.Refresh && !c.Production {
+		return withRefresh(string(result.Code)), nil
+	}
+	return string(result.Code), nil
+}
+
+// options are the esbuild options that Compile compiles name with.
+func (c Compiler) options(name string) api.TransformOptions {
 	options := api.TransformOptions{
 		Loader: loader(name), Format: api.FormatDefault, Sourcefile: name,
 		MinifyWhitespace: c.Production, MinifyIdentifiers: c.Production, MinifySyntax: c.Production,
@@ -40,14 +54,18 @@ func (c Compiler) Compile(ctx context.Context, name string, source []byte) (stri
 		options.JSXImportSource = c.ImportSource
 		options.JSXDev = !c.Production
 	}
-	result := api.Transform(string(source), options)
-	if len(result.Errors) > 0 {
-		return "", errors.New(result.Errors[0].Text)
-	}
+	return options
+}
+
+// CacheKey is all that Compile's output depends on besides the file's name
+// and source and the version of esbuild: the options it gives esbuild, here
+// for a .tsx file, since the name says the language. It is empty with
+// Refresh, whose output also depends on udone's own code.
+func (c Compiler) CacheKey() string {
 	if c.Refresh && !c.Production {
-		return withRefresh(string(result.Code)), nil
+		return ""
 	}
-	return string(result.Code), nil
+	return fmt.Sprintf("jsx %#v", c.options("x.tsx"))
 }
 
 func loader(name string) api.Loader {

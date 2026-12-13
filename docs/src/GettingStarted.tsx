@@ -80,7 +80,8 @@ export default function GettingStarted() {
         React is published as CommonJS only. Turn on the <code>commonjs</code> plugin in{" "}
         <code>package.json</code>{" "}
         and a small loader runs React's files in the browser as they are published, checked against
-        their hashes; nothing is converted. <span data-since="0.4.0">
+        their hashes; nothing is converted.{" "}
+        <span>
           <code>build</code> minifies them and makes them ES modules.
         </span>{" "}
         Or turn on <code>preact-compat</code>{" "}
@@ -88,7 +89,7 @@ export default function GettingStarted() {
         <a href="/plugins">Plugins</a>. For Preact, and for React by default, an edit reloads the
         page.
       </p>
-      <p data-since="0.4.0">
+      <p>
         Turn on the <code>react-refresh</code>{" "}
         plugin too, and an edit to a React component keeps the page's state.
       </p>
@@ -102,8 +103,8 @@ export default function GettingStarted() {
         <code>/src/main.tsx</code>; <code>build</code> makes these URLs relative.
       </p>
 
-      <h2 data-since="0.4.0">Imports</h2>
-      <p data-since="0.4.0">
+      <h2>Imports</h2>
+      <p>
         Your app's imports may be written as TypeScript resolves them with{" "}
         <code>moduleResolution: "bundler"</code>: without the extension (<code>./App</code>), naming
         a folder for its index file (<code>./components</code>), or through an alias such as{" "}
@@ -116,9 +117,18 @@ export default function GettingStarted() {
       <p data-since="0.5.0">
         A module may also <code>import "./index.css"</code>, as bundlers allow: the import adds the
         style sheet to the page, once however many modules import it. <code>build</code> links
-        such sheets from <code>index.html</code>, so the page is styled when it first shows. CSS modules and the style
-        sheets of packages are not supported; link those from <code>index.html</code>, or{" "}
-        <code>@import</code> them from your CSS with the <code>tailwind</code> plugin.
+        such sheets from <code>index.html</code>, so the page is styled when it first shows. A package's
+        style sheet is imported the same way, as <code>import "react-day-picker/style.css"</code>, and
+        its fonts and images are served beside it. A package whose own modules import its style sheet is
+        not supported.
+      </p>
+      <p data-since="0.5.0">
+        A CSS module, a file named as <code>card.module.css</code>, gives its class names:{" "}
+        <code>import styles from "./card.module.css"</code>, then{" "}
+        <code>{"<p className={styles.title}>"}</code>. Each name becomes the file's own, as{" "}
+        <code>card_1a2b3c4d_title</code>, the same in <code>dev</code> and in a build, so two files never
+        clash. Import it by default, as above; <code>composes</code> from another file, and Tailwind in a
+        CSS module, are not supported.
       </p>
 
       <h2 data-since="0.5.0">Type errors</h2>
@@ -139,7 +149,7 @@ export default function GettingStarted() {
         waits for it. <code>-check=false</code> turns it off.
       </p>
 
-      <h2 data-since="0.4.0">Types in your editor</h2>
+      <h2>Types in your editor</h2>
       <p data-since="0.5.0">
         Your editor gets the app's types from <code>udonels</code>, TypeScript 7's own language
         server with what <code>udone check</code> knows: the packages' types in udone's cache, how
@@ -163,7 +173,7 @@ export default function GettingStarted() {
         A <code>tsconfig.json</code> is yours to keep or not: udone reads its{" "}
         <code>paths</code>, your aliases, and nothing else.
       </p>
-      <p data-since="0.4.0">
+      <p>
         Before 0.5.0, with <code>"udone": {"{"}"tsconfig": true{"}"}</code> in{" "}
         <code>package.json</code>, as the templates have it, udone wrote the app's{" "}
         <code>tsconfig.json</code> itself, pointing each import at its types in the cache;{" "}

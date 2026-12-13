@@ -47,7 +47,6 @@ const commands: readonly Command[] = [
     name: "upgrade",
     body:
       "Replaces udone itself with the latest release, or the one UDONE_VERSION names. The download is checked against the release's SHA256SUMS, and it prints the command that verifies where the binary was built. tidy -u is for your app's packages.",
-    since: "0.3.0",
   },
   {
     name: "version",
@@ -126,9 +125,7 @@ export default function Commands() {
   return (
     <>
       <CodeBlock code={usage} label="Usage" />
-      <div data-since="0.3.0">
-        <CodeBlock code="udone upgrade" label="Usage of upgrade" />
-      </div>
+      <CodeBlock code="udone upgrade" label="Usage of upgrade" />
       <p>
         DIR is the app, the current directory by default. Flags come after the command and before
         DIR, as in <code>udone dev -addr :3000 my-app</code>.
@@ -164,7 +161,7 @@ export default function Commands() {
         </For>
       </dl>
 
-      <div data-since="0.4.0">
+      <div>
         <h2>Hashed file names</h2>
         <p>
           <code>build</code> names the files it bundles the app into by their content, as{" "}

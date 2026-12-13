@@ -64,6 +64,7 @@ async function ensureGoWasm() {
     return globalThis.__udone;
   })().catch((err) => {
     goReadyPromise = null;
+    postMessage({ type: "status", status: "error", error: String((err && err.message) || err) });
     throw err;
   });
 
@@ -89,6 +90,7 @@ async function ensureSolidWasm() {
     return mod;
   })().catch((err) => {
     solidModulePromise = null;
+    postMessage({ type: "status", status: "error", error: String((err && err.message) || err) });
     throw err;
   });
 
@@ -108,6 +110,9 @@ async function precompileSolid(files) {
   const mod = await ensureSolidWasm();
   const chunks = [];
   for (const [name, source] of entries) {
+    if (/[\t\r\n\0]/.test(name)) {
+      throw new Error(`Invalid filename for Solid compiler: ${JSON.stringify(name)}`);
+    }
     const body = encoder.encode(source);
     const header = encoder.encode(`${name}\t${body.length}\tproduction\n`);
     chunks.push(header, body);

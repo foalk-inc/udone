@@ -79,8 +79,7 @@ func TestHelper_Close(t *testing.T) {
 	path, cache := wasmtest.Paths(t)
 	binary, err := os.ReadFile(path)
 	require.NoError(t, err)
-	h, err := wasm.New(ctx, binary, cache, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
+	h := wasm.New(ctx, binary, cache, slog.New(slog.DiscardHandler))
 	_, err = h.Compile(ctx, "a.tsx", []byte(`export const a = 1;`))
 	require.NoError(t, err)
 
@@ -90,10 +89,21 @@ func TestHelper_Close(t *testing.T) {
 	assert.Error(t, err, "a closed helper must refuse work")
 }
 
-func TestNew_NotWasm(t *testing.T) {
-	_, err := wasm.New(t.Context(), []byte("not wasm"), "", slog.New(slog.DiscardHandler))
+func TestHelper_Resolve_NotWasm(t *testing.T) {
+	h := wasm.New(t.Context(), []byte("not wasm"), "", slog.New(slog.DiscardHandler))
 
-	assert.ErrorContains(t, err, "compile wasm")
+	_, err := h.Resolve(t.Context(), []byte(`{}`))
+
+	assert.ErrorContains(t, err, "compile wasm", "the module is compiled on first use")
+}
+
+func TestHelper_Close_Unused(t *testing.T) {
+	h := wasm.New(t.Context(), []byte("not wasm"), "", slog.New(slog.DiscardHandler))
+
+	require.NoError(t, h.Close(t.Context()), "a helper never used has nothing to release")
+
+	_, err := h.Compile(t.Context(), "a.tsx", []byte(`export const a = 1;`))
+	assert.Error(t, err, "a closed helper must refuse work")
 }
 
 func TestHelper_InvalidInputLeavesUsable(t *testing.T) {

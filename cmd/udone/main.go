@@ -49,6 +49,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -70,6 +71,9 @@ import (
 	"github.com/foalk-inc/udone/internal/upgrade"
 	"github.com/foalk-inc/udone/internal/wasm"
 )
+
+// buildGCPercent is the GOGC of udone build: see run.
+const buildGCPercent = 400
 
 // The release build sets these with -ldflags -X.
 var (
@@ -301,6 +305,12 @@ func solidCompiler(path string) ([]byte, error) {
 }
 
 func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
+	if cfg.command == "build" && os.Getenv("GOGC") == "" {
+		// A build allocates its way through esbuild's parses and exits: a
+		// heap up to five times what is live, rather than twice, collects
+		// less often for its time. GOGC still decides, if set.
+		debug.SetGCPercent(buildGCPercent)
+	}
 	appDir, err := filepath.Abs(cfg.app)
 	if err != nil {
 		return err
@@ -325,12 +335,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
-	h, err := wasm.New(ctx, binary, filepath.Join(cacheDir, "wazero"), log)
-	if err != nil {
-		return err
-	}
+	h := wasm.New(ctx, binary, filepath.Join(cacheDir, "wazero"), log)
 	defer func() { err = errors.Join(err, h.Close(context.WithoutCancel(ctx))) }()
-	client := npm.NewClient(npm.Registry, h, cfg.minAge, log)
+	client := npm.NewClient(npm.Registry, h, cfg.minAge, filepath.Join(cacheDir, "resolved"), log)
 
 	manifestPath := filepath.Join(appDir, "package.json")
 	content, err := os.ReadFile(manifestPath)
@@ -398,25 +405,35 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
-	// Left nil, not a nil pointer, without the plugin.
+	// Left nil, not a nil pointer, without the plugin: build compiles the
+	// styles, and dev watches them.
 	var styles interface {
 		Compile(ctx context.Context, file string, minify bool) ([]byte, error)
+	}
+	var watched interface {
+		Watch(ctx context.Context, file string, poll bool, built func(css []byte), failed func(error)) error
 	}
 	if pin != nil && (cfg.command == "dev" || cfg.command == "build") { // the others compile no styles
 		pkgDir := treeDir(cacheDir, lockID)
 		if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 			return err
 		}
-		opened, err := tailwind.Open(ctx, tailwind.Options{
+		o := tailwind.Options{
 			Pin: pin, Releases: tailwind.Releases, AppDir: appDir, CacheDir: cacheDir, PkgDir: pkgDir, LockID: lockID,
 			Downloading: func(version string) {
 				fmt.Fprintf(os.Stderr, "downloading Tailwind %s (about 100 MB, once)\n", version)
 			},
-		})
-		if err != nil {
-			return err
 		}
-		styles = opened
+		if cfg.command == "dev" {
+			// The page and its modules load meanwhile; only the style sheets wait.
+			watched = tailwind.OpenInBackground(ctx, o)
+		} else {
+			opened, err := tailwind.Open(ctx, o)
+			if err != nil {
+				return err
+			}
+			styles = opened
+		}
 	}
 
 	// appEnv fetches the app's packages, and web-features when withWebFeatures,
@@ -494,7 +511,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 			return err
 		}
-		warnings, err := build.Build(ctx, production, styles, appDir, outDir, pkgDir, filepath.Join(cacheDir, "minified"), lockID, declared.Udone.Plugins)
+		warnings, err := build.Build(ctx, production, styles, appDir, outDir, pkgDir, cacheDir, lockID, declared.Udone.Plugins)
 		if err != nil {
 			return err
 		}
@@ -532,7 +549,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			}
 		}
 		return dev.Serve(ctx, ln, dev.Options{
-			Compiler: development, Production: production, Styles: styles, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir, PkgDir: pkgDir,
+			Compiler: development, Production: production, Styles: watched, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir, PkgDir: pkgDir,
 			LockID: lockID, Packages: packages, Declared: declared, CDN: cfg.cdn, Log: log,
 			Check: checkTypes, Out: os.Stdout,
 		})

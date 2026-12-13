@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -39,6 +41,13 @@ const assetNamespace = "udone-asset"
 // styleNamespace holds empty modules for imported style sheets.
 const styleNamespace = "udone-style"
 
+// cssModuleNamespace holds the class names of the CSS modules the app imports.
+const cssModuleNamespace = "udone-css-module"
+
+// packageSheet starts, in styles, a style sheet of a package, by the specifier
+// the app imports it by.
+const packageSheet = "npm:"
+
 // styleMark starts the external path for dynamic CSS imports, which bundle
 // replaces with Promise.resolve({}).
 const styleMark = "udone-style:"
@@ -49,7 +58,7 @@ var dynamicStyleImport = regexp.MustCompile(`import\("` + regexp.QuoteMeta(style
 // double quotes because it holds none.
 var marked = regexp.MustCompile(`"` + regexp.QuoteMeta(pathMark) + `([^"]*)"`)
 
-// bundled is what bundle wrote.
+// bundled is what bundle made.
 type bundled struct {
 	// script is, relative to the output, the file that holds the app's
 	// modules.
@@ -58,8 +67,44 @@ type bundled struct {
 	// it, relative to the output: script, or a file that imports it.
 	entries map[string]string
 	// styles are the style sheets the app's modules import, relative to the
-	// app, in the order they apply.
+	// app or, after packageSheet, by the specifier of a package's, in the
+	// order they apply.
 	styles []string
+	// files are what write writes: code by its name relative to the output.
+	files map[string]string
+	// imports are the package specifiers the modules import, which the
+	// bundle leaves to the import map.
+	imports map[string]bool
+	// rewritten is whether the bundle changed a module's code before esbuild
+	// read it, giving it the env or its own URL, and with it, perhaps, what
+	// the module imports.
+	rewritten bool
+}
+
+// write writes the files of b into outDir.
+func (b *bundled) write(outDir string) error {
+	for _, name := range slices.Sorted(maps.Keys(b.files)) {
+		if err := writeFile(outDir, name, b.files[name]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// covers reports whether made has every package the bundle imports, which
+// spares the build importmap.WalkApp. It cannot stand in for the walk when
+// the bundle rewrote a module, which the walk reads as compiled, nor when
+// made has barrels, whose names the walk reads; then it reports false.
+func (b *bundled) covers(made *importmap.Map) bool {
+	if b.rewritten || len(made.Barrels) > 0 {
+		return false
+	}
+	for specifier := range b.imports {
+		if _, ok := made.Imports[specifier]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // bundle bundles the app's own modules, which the entries reach through
@@ -75,7 +120,7 @@ type bundled struct {
 // The join starts each entry with import(), so that, as with separate
 // scripts, one that awaits at the top or throws does not hold up the next.
 //
-// Every file bundle writes is named by its content, as src/main.1a2b3c4d.js,
+// Every file bundle makes is named by its content, as src/main.1a2b3c4d.js,
 // so that a host can keep it for good; index.html, which names them, is
 // revalidated.
 //
@@ -86,8 +131,10 @@ type bundled struct {
 // file. Not so the packages: they are imports of the one file, so they all
 // load and run before the app's first module, even those only an import()
 // needs.
+//
+// bundle writes nothing; bundled.write does.
 func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, entries []string) (*bundled, error) {
-	made := &bundled{entries: map[string]string{}}
+	made := &bundled{entries: map[string]string{}, files: map[string]string{}, imports: map[string]bool{}}
 	relEntries := make([]string, len(entries))
 	for i, entry := range entries {
 		rel, err := filepath.Rel(appDir, entry)
@@ -115,7 +162,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		LegalComments: api.LegalCommentsNone,
 		LogLevel:      api.LogLevelSilent,
 		TsconfigRaw:   compat.Tsconfig(appDir),
-		Plugins:       []api.Plugin{appModules(ctx, c, env, appDir, relEntries)},
+		Plugins:       []api.Plugin{appModules(ctx, c, env, appDir, relEntries, made)},
 	})
 	if len(result.Errors) > 0 {
 		return nil, bundleError(appDir, result.Errors[0])
@@ -133,9 +180,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 	code := dynamicStyleImport.ReplaceAllString(string(result.OutputFiles[0].Contents), "Promise.resolve({})")
 	code = relativePaths(code, path.Dir(script))
 	made.script = contentName(script, code)
-	if err := writeFile(outDir, made.script, code); err != nil {
-		return nil, err
-	}
+	made.files[made.script] = code
 	if len(entries) == 1 {
 		made.entries[relEntries[0]] = made.script
 		return made, nil
@@ -145,16 +190,17 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		quotedURL, _ := json.Marshal(relativeURL(path.Dir(out), made.script))
 		code := `import ` + string(quotedURL) + `;`
 		made.entries[entry] = contentName(out, code)
-		if err := writeFile(outDir, made.entries[entry], code); err != nil {
-			return nil, err
-		}
+		made.files[made.entries[entry]] = code
 	}
 	return made, nil
 }
 
 // appModules resolves and loads the app's modules for esbuild, as the
-// browser would find them: by the exact file an import names.
-func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string, entries []string) api.Plugin {
+// browser would find them: by the exact file an import names. It notes in
+// made the packages they import, as importmap.WalkApp finds them, and whether
+// it rewrote one.
+func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string, entries []string, made *bundled) api.Plugin {
+	var mu sync.Mutex
 	return api.Plugin{Name: "app", Setup: func(b api.PluginBuild) {
 		resolve := compat.Resolver(b, appDir)
 		b.OnResolve(api.OnResolveOptions{Filter: `^app$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
@@ -184,8 +230,19 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			switch {
 			case !ok && (args.Path == "." || args.Path == ".." || strings.HasPrefix(args.Path, "./") || strings.HasPrefix(args.Path, "../")):
 				return api.OnResolveResult{}, fmt.Errorf("%s imports %q, which is not a file of the app", importer, args.Path)
+			case !ok && path.Ext(args.Path) == ".css" && len(args.With) == 0 && !strings.HasPrefix(args.Path, "/") && !strings.Contains(args.Path, ":"):
+				// A style sheet of a package, linked from index.html too.
+				if args.Kind == api.ResolveJSDynamicImport {
+					return api.OnResolveResult{Path: styleMark + packageSheet + args.Path, External: true}, nil
+				}
+				return api.OnResolveResult{Path: packageSheet + args.Path, Namespace: styleNamespace, SideEffects: api.SideEffectsFalse}, nil
 			case !ok:
 				// Packages, for the import map, and URLs.
+				if !strings.HasPrefix(args.Path, ".") && !strings.HasPrefix(args.Path, "/") && !strings.Contains(args.Path, "://") {
+					mu.Lock()
+					made.imports[args.Path] = true
+					mu.Unlock()
+				}
 				return api.OnResolveResult{Path: args.Path, External: true}, nil
 			}
 			// As dev serves the app's modules: see compat.Rewrite.
@@ -201,8 +258,10 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			case with:
 				// The web's own kind of import, of a file copyApp copies.
 				return api.OnResolveResult{Path: pathMark + builtName(rel), External: true}, nil
-			case strings.HasSuffix(rel, ".module.css"):
-				return api.OnResolveResult{}, fmt.Errorf("%s imports %q: CSS modules are not supported", importer, args.Path)
+			case compat.IsCSSModule(rel):
+				// Its classes are bundled in; its sheet is linked from
+				// index.html.
+				return api.OnResolveResult{Path: rel, Namespace: cssModuleNamespace}, nil
 			case compat.IsAsset(rel):
 				// Bundled in as the asset's URL, which copyApp copies.
 				return api.OnResolveResult{Path: rel, Namespace: assetNamespace}, nil
@@ -220,6 +279,10 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 		b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: styleNamespace}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 			empty := "export default {};\n"
 			return api.OnLoadResult{Contents: &empty, Loader: api.LoaderJS}, nil
+		})
+		b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: cssModuleNamespace}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
+			_, classes, err := compat.CSSModule(appDir, args.Path, true)
+			return api.OnLoadResult{Contents: &classes, Loader: api.LoaderJS}, err
 		})
 		b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: assetNamespace}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 			// Its URL is the file's own, as in dev.
@@ -239,6 +302,7 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			if importmap.Compiled(filepath.Ext(args.Path)) {
 				code, err = c.Compile(ctx, filepath.Base(args.Path), source)
 			}
+			compiled := code
 			if err == nil {
 				code, err = env.Module(filepath.ToSlash(rel), code)
 			}
@@ -247,6 +311,11 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			}
 			if err != nil {
 				return api.OnLoadResult{}, fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
+			}
+			if code != compiled {
+				mu.Lock()
+				made.rewritten = true
+				mu.Unlock()
 			}
 			// It is a module, as the browser runs it, though it has no import
 			// or export: else esbuild takes one that names module or exports,
@@ -302,7 +371,11 @@ func bundleStyles(rawMeta, appDir string, entries []string) ([]string, error) {
 			return
 		}
 		seen[key] = true
-		if sheet, ok := strings.CutPrefix(key, styleNamespace+":"); ok {
+		sheet, ok := strings.CutPrefix(key, styleNamespace+":")
+		if !ok {
+			sheet, ok = strings.CutPrefix(key, cssModuleNamespace+":")
+		}
+		if ok {
 			if !slices.Contains(styles, sheet) {
 				styles = append(styles, sheet)
 			}
@@ -391,15 +464,37 @@ func writeFile(outDir, rel, code string) error {
 	return os.WriteFile(target, []byte(code), 0o644)
 }
 
-// cachedCompiler compiles each file once, though the build reads the app's
-// modules twice: to check the import map, then to bundle them.
+// cachedCompiler compiles each file once, though the build may read the
+// app's modules twice: to bundle them, then to check the import map.
+//
+// If c says what its output depends on besides the file, by a CacheKey
+// method, and pack and esbuild are not empty, it also keeps what c compiles
+// in the file pack, by a hash of esbuild's version, that key, the file's name
+// and its source, so that the next build reads a file it has not changed
+// instead of compiling it again. The pack is one file for the whole app, read
+// on first use and written by keep: a thousand modules kept as a thousand
+// files cost more to write than to compile.
 type cachedCompiler struct {
-	c    compiler
-	mu   sync.Mutex
-	done map[string]string
+	c       compiler
+	pack    string
+	esbuild string // the version of esbuild, as esbuildVersion gives it
+
+	once sync.Once
+	kept map[string]string // the pack as read, by entry; read-only after once
+
+	mu       sync.Mutex
+	done     map[string]string // by name and source
+	used     map[string]string // by entry: what keep writes
+	compiled bool              // whether c compiled a file it keeps
 }
 
 var _ compiler = (*cachedCompiler)(nil)
+
+// keyed is a compiler whose output depends only on the file and on what
+// CacheKey returns, given the same esbuild; an empty key keeps nothing.
+type keyed interface {
+	CacheKey() string
+}
 
 func (cc *cachedCompiler) Compile(ctx context.Context, name string, source []byte) (string, error) {
 	key := name + "\x00" + string(source)
@@ -409,15 +504,85 @@ func (cc *cachedCompiler) Compile(ctx context.Context, name string, source []byt
 	if ok {
 		return code, nil
 	}
-	code, err := cc.c.Compile(ctx, name, source)
-	if err != nil {
-		return "", err // not kept: it may be the context's
+	entry := cc.entry(name, source)
+	if entry != "" {
+		cc.once.Do(cc.read)
+		code, ok = cc.kept[entry]
+	}
+	read := ok
+	if !ok {
+		var err error
+		if code, err = cc.c.Compile(ctx, name, source); err != nil {
+			return "", err // not kept: it may be the context's
+		}
 	}
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
 	if cc.done == nil {
-		cc.done = map[string]string{}
+		cc.done, cc.used = map[string]string{}, map[string]string{}
 	}
 	cc.done[key] = code
+	if entry != "" {
+		cc.used[entry] = code
+		cc.compiled = cc.compiled || !read
+	}
 	return code, nil
+}
+
+// entry is the key in the pack of what compiling source as name gives, or ""
+// if cc keeps nothing.
+func (cc *cachedCompiler) entry(name string, source []byte) string {
+	k, ok := cc.c.(keyed)
+	if !ok || cc.pack == "" || cc.esbuild == "" || k.CacheKey() == "" {
+		return ""
+	}
+	key := sha256.New()
+	key.Write([]byte(cc.esbuild + "\x00" + k.CacheKey() + "\x00" + name + "\x00"))
+	key.Write(source)
+	return hex.EncodeToString(key.Sum(nil))
+}
+
+// packHeader starts a pack. Each entry follows it: its key, a space, the
+// length of its code in bytes and a newline, then the code.
+const packHeader = "udone compiled 1\n"
+
+// read reads the pack into kept. A pack it cannot read whole is left out.
+func (cc *cachedCompiler) read() {
+	data, err := os.ReadFile(cc.pack)
+	if err != nil {
+		return
+	}
+	rest, ok := strings.CutPrefix(string(data), packHeader)
+	if !ok {
+		return
+	}
+	kept := map[string]string{}
+	for rest != "" {
+		line, after, ok := strings.Cut(rest, "\n")
+		entry, size, _ := strings.Cut(line, " ")
+		n, err := strconv.Atoi(size)
+		if !ok || err != nil || n < 0 || n > len(after) {
+			return
+		}
+		kept[entry], rest = after[:n], after[n:]
+	}
+	cc.kept = kept
+}
+
+// keep writes into the pack what this build compiled and read, if it
+// compiled anything: then the pack holds what the next build of the same
+// files reads, and no more.
+func (cc *cachedCompiler) keep() {
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+	if !cc.compiled {
+		return
+	}
+	var b strings.Builder
+	b.WriteString(packHeader)
+	for _, entry := range slices.Sorted(maps.Keys(cc.used)) {
+		code := cc.used[entry]
+		b.WriteString(entry + " " + strconv.Itoa(len(code)) + "\n" + code)
+	}
+	keep(cc.pack, []byte(b.String()))
 }

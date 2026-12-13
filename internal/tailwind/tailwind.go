@@ -8,6 +8,7 @@
 package tailwind
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -25,6 +26,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/foalk-inc/udone/internal/npm"
 )
@@ -452,6 +454,14 @@ func styles(pkgDir, dir string) (err error) {
 	return nil
 }
 
+// command runs Tailwind on the app.
+func (c *Compiler) command(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, c.executable, args...)
+	cmd.Dir = c.appDir // where it looks for the classes in use
+	cmd.Env = append(os.Environ(), "NODE_PATH="+c.modules)
+	return cmd
+}
+
 // Compile returns the CSS that Tailwind makes of the style sheet, a file of
 // the app, with the classes its source files use.
 func (c *Compiler) Compile(ctx context.Context, file string, minify bool) ([]byte, error) {
@@ -459,13 +469,115 @@ func (c *Compiler) Compile(ctx context.Context, file string, minify bool) ([]byt
 	if minify {
 		args = append(args, "--minify")
 	}
-	cmd := exec.CommandContext(ctx, c.executable, args...)
-	cmd.Dir = c.appDir // where it looks for the classes in use
-	cmd.Env = append(os.Environ(), "NODE_PATH="+c.modules)
+	cmd := c.command(ctx, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("tailwindcss %s: %w\n%s", file, err, bytes.TrimSpace(stderr.Bytes()))
 	}
 	return stdout.Bytes(), nil
+}
+
+// Watch runs Tailwind on the style sheet, a file of the app, in its watch
+// mode until ctx is done: Tailwind notices itself when the app's files
+// change, and builds again. Watch calls built with the CSS after each build
+// and failed with the error of each that fails, in which case Tailwind keeps
+// the CSS of the last. With poll, Tailwind looks for changes by polling, for
+// file systems that do not report them.
+func (c *Compiler) Watch(ctx context.Context, file string, poll bool, built func(css []byte), failed func(error)) (err error) {
+	dir, err := os.MkdirTemp("", "udone-tailwind-*")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	output := filepath.Join(dir, "out.css")
+	args := []string{"--input", file, "--output", output, "--watch"}
+	if poll {
+		args = append(args, "--poll")
+	}
+	cmd := c.command(ctx, args...)
+	// Tailwind stops watching when its input closes, so it does not outlive
+	// udone, however that ends.
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return err
+	}
+	cmd.Cancel = stdin.Close
+	cmd.WaitDelay = 5 * time.Second // then it is killed
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	err = errors.Join(follow(stderr, file, output, built, failed), cmd.Wait())
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return fmt.Errorf("tailwindcss %s stopped: %w", file, err)
+}
+
+// follow reads what Tailwind in watch mode prints, until it ends. Tailwind
+// prints "Done in" after each build, after the error if it failed; on success
+// the CSS is in output.
+func follow(stderr io.Reader, file, output string, built func(css []byte), failed func(error)) error {
+	lines := bufio.NewScanner(stderr)
+	var report []string // what Tailwind said since the last build
+	for lines.Scan() {
+		line := strings.TrimSpace(escapes.ReplaceAllString(lines.Text(), ""))
+		switch {
+		case strings.HasPrefix(line, "Done in "):
+			if len(report) > 0 {
+				failed(fmt.Errorf("tailwindcss %s: %s", file, strings.Join(report, "\n")))
+				report = nil
+				continue
+			}
+			css, err := os.ReadFile(output)
+			if err != nil {
+				failed(err)
+				continue
+			}
+			built(css)
+		case line == "" || line == "Error:" || line == "┌" || line == "└" || strings.HasPrefix(line, "≈ tailwindcss"):
+			// the frame of an error, and the banner
+		default:
+			report = append(report, strings.TrimSpace(strings.TrimPrefix(line, "│")))
+		}
+	}
+	return lines.Err()
+}
+
+// escapes are the colours Tailwind may print.
+var escapes = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+// Opening is a Compiler that is made ready in the background, so that a first
+// download of Tailwind does not hold up what does not need it.
+type Opening struct {
+	done chan struct{}
+	c    *Compiler
+	err  error
+}
+
+// OpenInBackground starts to Open with o, until ctx is done.
+func OpenInBackground(ctx context.Context, o Options) *Opening {
+	op := &Opening{done: make(chan struct{})}
+	go func() {
+		defer close(op.done)
+		op.c, op.err = Open(ctx, o)
+	}()
+	return op
+}
+
+// Watch waits for the Compiler to be ready, then watches as its Watch does.
+func (op *Opening) Watch(ctx context.Context, file string, poll bool, built func(css []byte), failed func(error)) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-op.done:
+	}
+	if op.err != nil {
+		return op.err
+	}
+	return op.c.Watch(ctx, file, poll, built, failed)
 }

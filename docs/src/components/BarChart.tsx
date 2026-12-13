@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 export interface BarItem {
@@ -43,13 +43,99 @@ function pct(value: number, max: number): string {
   return `${Math.min((value / max) * 100, 100).toFixed(2)}%`;
 }
 
+interface Tick {
+  /** Where the tick sits along the track, 0 to 100. */
+  readonly at: number;
+  readonly label: string;
+  /** Major ticks keep their label on narrow screens. */
+  readonly major: boolean;
+}
+
+interface LogScale {
+  /** The bar's width for a value: "0%" for zero or less. */
+  readonly width: (value: number) => string;
+  readonly ticks: readonly Tick[];
+  /** The gridlines at the ticks, as a background image for the tracks. */
+  readonly lines: string;
+}
+
+/** Labels a tick value short: 500, 2k, 10M. */
+function compact(n: number): string {
+  const units = [[1e9, "G"], [1e6, "M"], [1e3, "k"]] as const;
+  const unit = units.find(([size]) => n >= size);
+  const scaled = unit ? n / unit[0] : n;
+  return `${Number(scaled.toPrecision(3))}${unit ? unit[1] : ""}`;
+}
+
+/**
+ * A log scale for one chart. It runs from the largest of 1, 2 or 5 times a
+ * power of ten at most two thirds of the smallest positive value, so that
+ * value's bar still shows, to the smallest such step at or above the largest
+ * value. The ticks
+ * are those 1-2-5 steps, or only the powers of ten when there are too many.
+ */
+function logScale(values: readonly number[]): LogScale {
+  const positive = values.filter((v) => v > 0 && Number.isFinite(v));
+  const min = positive.length > 0 ? Math.min(...positive) : 1;
+  const max = positive.length > 0 ? Math.max(...positive) : 10;
+
+  const steps: { readonly value: number; readonly decade: boolean }[] = [];
+  for (let e = Math.floor(Math.log10(min)) - 1; e <= Math.ceil(Math.log10(max)); e++) {
+    for (const s of [1, 2, 5]) {
+      steps.push({ value: Number((s * 10 ** e).toPrecision(1)), decade: s === 1 });
+    }
+  }
+  const below = steps.filter((s) => s.value <= min / 1.5);
+  const lo = below[below.length - 1]?.value ?? min / 10;
+  const hi = steps.find((s) => s.value >= max)?.value ?? max * 10;
+  const span = Math.log10(hi) - Math.log10(lo);
+  const at = (v: number) =>
+    Math.min(Math.max(((Math.log10(v) - Math.log10(lo)) / span) * 100, 0), 100);
+
+  const inRange = steps.filter((s) => s.value >= lo && s.value <= hi);
+  // Narrow charts label the powers of ten (every other one past three), and
+  // the ends when no labelled power of ten is within a quarter of the track.
+  const powers = inRange.filter((s) => s.decade).map((s) => s.value);
+  const labelled = powers.filter((_, i) => powers.length <= 3 || i % 2 === 0);
+  const ticks = (inRange.length > 7 ? inRange.filter((s) => s.decade) : inRange).map((s) => ({
+    at: at(s.value),
+    label: compact(s.value),
+    major: labelled.includes(s.value) ||
+      ((s.value === lo || s.value === hi) &&
+        labelled.every((p) => Math.abs(at(p) - at(s.value)) >= 25)),
+  }));
+
+  const stops = ticks
+    .filter((t) => t.at > 0 && t.at < 100)
+    .map((t) => {
+      const x = t.at.toFixed(2);
+      return `transparent calc(${x}% - 0.5px), var(--chart-grid) calc(${x}% - 0.5px), var(--chart-grid) calc(${x}% + 0.5px), transparent calc(${x}% + 0.5px)`;
+    });
+
+  return {
+    width: (v) => (v > 0 ? `${at(v).toFixed(2)}%` : "0%"),
+    ticks,
+    lines: stops.length > 0 ? `linear-gradient(to right, ${stops.join(", ")})` : "none",
+  };
+}
+
+/** Prints a value that has no detail text. */
+function plain(n: number): string {
+  return Number(n.toPrecision(3)).toLocaleString("en");
+}
+
 function ChartCard(props: {
   readonly title: string;
   readonly cue: string;
+  readonly scale?: LogScale;
   readonly children: JSX.Element;
 }) {
   return (
-    <section class="chart-card" aria-label={props.title}>
+    <section
+      class="chart-card"
+      aria-label={props.title}
+      style={props.scale ? { "--chart-lines": props.scale.lines } : undefined}
+    >
       <header class="chart-head">
         <h4 class="chart-title">{props.title}</h4>
         <span class="chart-cue">{props.cue}</span>
@@ -59,16 +145,40 @@ function ChartCard(props: {
   );
 }
 
+/** The tick labels under a log-scale chart, with its "log scale" note. */
+function Axis(props: { readonly scale: LogScale }) {
+  return (
+    <div class="chart-axis" aria-hidden="true">
+      <span class="chart-axis-note">log scale</span>
+      <div class="chart-axis-ticks">
+        <For each={props.scale.ticks}>
+          {(t) => (
+            <span
+              class={[
+                "chart-tick",
+                { "is-minor": !t.major, "is-start": t.at === 0, "is-end": t.at === 100 },
+              ]}
+              style={{ left: `${t.at.toFixed(2)}%` }}
+            >
+              {t.label}
+            </span>
+          )}
+        </For>
+      </div>
+    </div>
+  );
+}
+
 export function BarChart(props: {
   readonly title: string;
   readonly cue: string;
   readonly items: readonly BarItem[];
 }) {
-  const max = () => Math.max(...props.items.map((i) => i.value), 0);
+  const scale = createMemo(() => logScale(props.items.map((i) => i.value)));
 
   return (
-    <ChartCard title={props.title} cue={props.cue}>
-      <div class="chart-rows">
+    <ChartCard title={props.title} cue={props.cue} scale={scale()}>
+      <div class="chart-rows chart-rows-valued">
         <For each={props.items}>
           {(item) => {
             const label = item.detail ? `${item.label}: ${item.detail}` : item.label;
@@ -82,13 +192,15 @@ export function BarChart(props: {
                 <div class="chart-track">
                   <div
                     class={["chart-bar", { "is-zero": item.value <= 0 }]}
-                    style={{ width: pct(item.value, max()) }}
+                    style={{ width: scale().width(item.value) }}
                   />
                 </div>
+                <span class="chart-value">{item.detail ?? plain(item.value)}</span>
               </div>
             );
           }}
         </For>
+        <Axis scale={scale()} />
       </div>
     </ChartCard>
   );
@@ -100,14 +212,15 @@ export function GroupedBarChart(props: {
   readonly series: readonly [SeriesMeta, SeriesMeta];
   readonly rows: readonly GroupedRow[];
 }) {
-  const max = () =>
-    Math.max(...props.rows.flatMap((r) => [r.values[0], r.values[1]]), 0);
+  const scale = createMemo(() =>
+    logScale(props.rows.flatMap((r) => [r.values[0], r.values[1]]))
+  );
 
   const toneClass = (tone?: "udone" | "other") =>
     tone === "udone" ? "tone-udone" : "tone-other";
 
   return (
-    <ChartCard title={props.title} cue={props.cue}>
+    <ChartCard title={props.title} cue={props.cue} scale={scale()}>
       <div class="chart-legend" aria-hidden="true">
         <For each={props.series}>
           {(s) => (
@@ -118,7 +231,7 @@ export function GroupedBarChart(props: {
           )}
         </For>
       </div>
-      <div class="chart-rows">
+      <div class="chart-rows chart-rows-valued chart-rows-paired">
         <For each={props.rows}>
           {(row) => {
             const summary = row.details
@@ -135,20 +248,25 @@ export function GroupedBarChart(props: {
                   <div class="chart-track chart-track-thin">
                     <div
                       class={["chart-bar", toneClass(props.series[0].tone), { "is-zero": row.values[0] <= 0 }]}
-                      style={{ width: pct(row.values[0], max()) }}
+                      style={{ width: scale().width(row.values[0]) }}
                     />
                   </div>
                   <div class="chart-track chart-track-thin">
                     <div
                       class={["chart-bar", toneClass(props.series[1].tone), { "is-zero": row.values[1] <= 0 }]}
-                      style={{ width: pct(row.values[1], max()) }}
+                      style={{ width: scale().width(row.values[1]) }}
                     />
                   </div>
+                </div>
+                <div class="chart-values-pair">
+                  <span class="chart-value">{row.details?.[0] ?? plain(row.values[0])}</span>
+                  <span class="chart-value">{row.details?.[1] ?? plain(row.values[1])}</span>
                 </div>
               </div>
             );
           }}
         </For>
+        <Axis scale={scale()} />
       </div>
     </ChartCard>
   );

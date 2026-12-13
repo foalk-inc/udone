@@ -35,12 +35,10 @@ const handled: readonly Handled[] = [
   {
     name: "Imports inside a package that leave out the extension",
     body: "The import map redirects ./util to ./util.js, or a folder to its index.js.",
-    since: "0.2.0",
   },
   {
     name: 'Entries that only re-export, in packages marked "sideEffects": false',
     body: "The package's name points at a small module that re-exports just what your app imports.",
-    since: "0.2.0",
   },
   {
     name: "Packages that read process.env",
@@ -52,10 +50,20 @@ const handled: readonly Handled[] = [
     body: "A loader in the page runs them as published.",
   },
   {
+    name: "An ES module of a package that imports a CommonJS file by a relative path (commonjs plugin)",
+    body: "As eventemitter3, and so recharts, does: the import map sends the file to a wrapper, as for a CommonJS package.",
+    since: "0.5.0",
+  },
+  {
     name: "Packages in a build",
     body:
       "Written into the output, minified with their license comments kept, so the page loads them from its own host, still one file per package file. Each CommonJS file becomes an ES module that runs its code when it is first required, so the page needs no loader, and a file that only passes on another file's exports is left out.",
-    since: "0.4.0",
+  },
+  {
+    name: "CommonJS entries in a build that no file requires",
+    body:
+      "The import points straight at the file's module, which runs its code when the page imports it and exports what the wrapper would, so the page makes one request less for each. A file that another file requires keeps its wrapper, so that its code still runs when it is first required.",
+    since: "0.5.0",
   },
   {
     name: "React code on Preact (preact-compat plugin)",
@@ -64,32 +72,33 @@ const handled: readonly Handled[] = [
   {
     name: "React Fast Refresh (react-refresh plugin)",
     body: "Components keep their state across edits in dev; react-refresh's runtime loads in the page like any package.",
-    since: "0.4.0",
   },
   {
     name: "Tailwind CSS (tailwind plugin)",
     body: "Tailwind's own executable compiles your style sheets, checked against a recorded hash.",
-    since: "0.4.0",
   },
   {
     name: "Imports as TypeScript resolves them",
     body: "Without extensions, and through aliases declared in package.json, with no plugin. Only your app's imports are rewritten.",
-    since: "0.4.0",
+    since: "0.5.0",
   },
   {
     name: "Imports of style sheets",
-    body: 'import "./index.css" adds the sheet to the page, once however many modules import it. No plugin needed.',
-    since: "0.4.0",
+    body: 'import "./index.css", or a package\'s import "react-day-picker/style.css", adds the sheet to the page, once however many modules import it. No plugin needed.',
+    since: "0.5.0",
+  },
+  {
+    name: "CSS modules",
+    body: 'import styles from "./card.module.css" gives the class names, each made the file\'s own; the sheet is added to the page as any other. No plugin needed.',
+    since: "0.5.0",
   },
   {
     name: "Imports of images and other files",
     body: 'import logo from "./logo.svg" gives the file\'s URL, written as new URL("./logo.svg", import.meta.url).href. No plugin needed.',
-    since: "0.4.0",
   },
   {
     name: "import.meta.env (vite-env plugin)",
     body: "The VITE_ variables of .env files and the environment are written into your modules, as Vite does.",
-    since: "0.4.0",
   },
 ];
 
@@ -124,11 +133,6 @@ const notHandled: readonly NotHandled[] = [
     name: "Two versions of one package",
     body: "An error for now.",
     link: { href: `${repo}/issues/23`, label: "Issue" },
-  },
-  {
-    name: "An ES module that imports a CommonJS file by a relative path",
-    body: "An error for now. It stops recharts, among others.",
-    link: { href: `${repo}/issues/62`, label: "Issue" },
   },
 ];
 

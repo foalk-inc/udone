@@ -41,18 +41,23 @@ func (r *Map) Loader(prefix, nodeEnv string) (string, error) {
 	return "const config = " + string(config) + ";\n" + loaderJS, nil
 }
 
-// Wrapper is the ES module for a CommonJS specifier of the record, which
-// imports the loader from LoaderPath, its path below udone's own files. Its
-// default export is module.exports, or its default when the file was compiled
-// from an ES module, as bundlers do; each name in Exports is a named export.
+// Wrapper is the ES module for a CommonJS specifier of the record, or for a
+// file of Relative, which imports the loader from LoaderPath, its path below
+// udone's own files. Its default export is module.exports, or its default
+// when the file was compiled from an ES module, as bundlers do; each name in
+// Exports is a named export.
 func (r *Map) Wrapper(specifier string) (string, bool) {
+	file := r.Imports[specifier]
 	if !slices.Contains(r.CommonJS, specifier) {
-		return "", false
+		if !slices.Contains(r.Relative, specifier) {
+			return "", false
+		}
+		file = specifier
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "import { load } from %q;\n", strings.Repeat("../", strings.Count(WrapperPath(specifier), "/"))+LoaderPath)
-	fmt.Fprintf(&b, "const m = await load(%q);\n", r.Imports[specifier])
-	r.reexport(&b, specifier)
+	fmt.Fprintf(&b, "const m = await load(%q);\n", file)
+	r.ReExport(&b, file)
 	return b.String(), true
 }
 
@@ -67,18 +72,18 @@ func (r *Map) ModuleWrapper(specifier, url string) (string, bool) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "import { r } from %q;\n", url)
 	b.WriteString("const m = r();\n")
-	r.reexport(&b, specifier)
+	r.ReExport(&b, r.Imports[specifier])
 	return b.String(), true
 }
 
-// reexport writes the exports of the wrapper of specifier, whose
-// module.exports is m.
-func (r *Map) reexport(b *strings.Builder, specifier string) {
+// ReExport writes the end of an ES module whose m is the module.exports of
+// the CommonJS file: the exports of a wrapper of that file.
+func (r *Map) ReExport(b *strings.Builder, file string) {
 	b.WriteString("export default m != null && typeof m === \"object\" && m.__esModule && \"default\" in m ? m.default : m;\n")
 	// Through a local, since a name may be a reserved word, which only
 	// export { x as name } allows.
 	var names []string
-	for i, name := range r.Exports[r.Imports[specifier]] {
+	for i, name := range r.Exports[file] {
 		fmt.Fprintf(b, "const _%d = m.%s;\n", i, name)
 		names = append(names, fmt.Sprintf("_%d as %s", i, name))
 	}

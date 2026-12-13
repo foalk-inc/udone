@@ -61,7 +61,7 @@ export default function Hmr() {
         }))}
       />
 
-      <p data-since="0.4.0">
+      <p>
         Both keep the counter's state: the React example turns on the{" "}
         <a href="/plugins">react-refresh plugin</a>.
       </p>

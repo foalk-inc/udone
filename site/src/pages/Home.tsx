@@ -12,7 +12,6 @@ import Benchmarks from "../features/bench/Benchmarks.tsx";
 
 const repo = "https://github.com/foalk-inc/udone";
 const docs = "https://docs.udone.dev";
-const play = "https://play.udone.dev";
 
 const session: readonly Line[] = [
   { kind: "cmd", text: "udone new my-app" },
@@ -118,9 +117,6 @@ export default function Home() {
           <div class="hero-actions">
             <ButtonLink variant="primary" href={docs}>
               Get started
-            </ButtonLink>
-            <ButtonLink variant="ghost" href={play}>
-              Try in browser
             </ButtonLink>
             <ButtonLink variant="ghost" href={repo}>
               View on GitHub
@@ -240,11 +236,12 @@ export default function Home() {
 
       <section class="section oss" aria-labelledby="oss-title">
         <div>
-          <p class="kicker">Free & open source</p>
-          <h2 id="oss-title" class="section-title">MIT licensed, built in the open</h2>
+          <p class="kicker">Free to use</p>
+          <h2 id="oss-title" class="section-title">Open source, built in the open</h2>
           <p class="section-lead">
-            Every design decision is written down as an ADR in GitHub Discussions, with what we
-            measured and what is still open. Come and argue with them.
+            <strong class="name">udone</strong> is MIT licensed. Every design decision is written
+            down as an ADR in GitHub Discussions, with what we measured and what is still undecided.
+            Come and argue with them.
           </p>
         </div>
         <div class="oss-links">

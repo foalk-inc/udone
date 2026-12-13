@@ -223,7 +223,8 @@ export default function Editor(props: EditorProps) {
       }
 
       if (next.filename !== activeFilename) {
-        if (activeFilename) {
+        const valid = props.fileKeys === undefined ? null : new Set(props.fileKeys ? props.fileKeys.split("\0") : []);
+        if (activeFilename && (!valid || valid.has(activeFilename))) {
           states.set(activeFilename, view.state);
         }
         activeFilename = next.filename;

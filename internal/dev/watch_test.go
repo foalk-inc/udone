@@ -102,6 +102,55 @@ func TestSources_Run_Polling(t *testing.T) {
 	assert.Equal(t, "src/a.css", got)
 }
 
+func TestSources_Run_Unreported(t *testing.T) {
+	tests := map[string]struct {
+		silent bool // the watches are accepted, but nothing is reported
+		want   bool
+	}{
+		"notifications that arrive":       {silent: false, want: false},
+		"notifications that never arrive": {silent: true, want: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := testApp(t)
+			s := newSources(dir, os.DirFS(dir), slog.New(slog.DiscardHandler))
+			require.NotNil(t, s.notify)
+			defer func() { assert.NoError(t, s.Close()) }()
+			if tt.silent {
+				// As on a network drive: still watched, as far as s knows.
+				for w := range s.watched {
+					require.NoError(t, s.notify.Remove(filepath.Join(dir, filepath.FromSlash(w))))
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			changed := make(chan string, 100)
+			polling := make(chan struct{}, 100)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				s.run(ctx, func(name string) { changed <- name }, func() { polling <- struct{}{} })
+			}()
+			defer func() { cancel(); <-done }()
+
+			write(t, filepath.Join(dir, "src", "a.css"), "p { color: blue }")
+			select {
+			case <-changed:
+			case <-ctx.Done():
+				t.Fatal("no change reported")
+			}
+			got := false
+			select {
+			case <-polling:
+				got = true
+			case <-time.After(pollSlow + 500*time.Millisecond): // a scan came and went
+			}
+
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestSources_Look(t *testing.T) {
 	tests := map[string]struct {
 		file    string
@@ -203,7 +252,7 @@ func runFor(tb testing.TB, s *sources, edit func()) (string, time.Duration) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.run(ctx, func(name string) { changed <- name })
+		s.run(ctx, func(name string) { changed <- name }, func() {})
 	}()
 	defer func() { cancel(); <-done }()
 

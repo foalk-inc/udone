@@ -3,6 +3,8 @@ package build
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html"
@@ -40,32 +42,57 @@ type styleCompiler interface {
 // through the production import map recorded in js.importmap.json, which
 // Build only reads; it must have been made from the js.lock named lockID and
 // with plugins. With CommonJS packages or barrels the output also holds the
-// wrappers. What it minifies it keeps in minifiedDir, unless that is empty,
-// so that the next build of the same packages need not minify them again.
+// wrappers. What it minifies it keeps below cacheDir, unless that is empty,
+// so that the next build of the same packages need not minify them again;
+// so too what c compiles, if c has a CacheKey method, so that the next build
+// compiles only the files that changed.
 //
 // c must compile for production, and CSS under src is minified here.
 // styles compiles the style sheets that import Tailwind; it is nil without
 // the tailwind plugin.
 //
 // It returns what the user should know of the build that did not stop it.
-func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir, pkgDir, minifiedDir, lockID string, plugins []string) (warnings []string, err error) {
-	c = &cachedCompiler{c: c}
-	made, entries, err := builtRecord(ctx, c, appDir, lockID, plugins)
+func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir, pkgDir, cacheDir, lockID string, plugins []string) (warnings []string, err error) {
+	minifiedDir, pack := "", ""
+	if cacheDir != "" {
+		// The pack of one app, by its directory: builds of two apps at once
+		// write two.
+		sum := sha256.Sum256([]byte(appDir))
+		minifiedDir, pack = filepath.Join(cacheDir, "minified"), filepath.Join(cacheDir, "compiled", hex.EncodeToString(sum[:8])+".pack")
+	}
+	version := esbuildVersion()
+	cc := &cachedCompiler{c: c, pack: pack, esbuild: version}
+	c = cc
+	made, entries, err := builtRecord(appDir, lockID, plugins)
 	if err != nil {
 		return nil, err
 	}
+	// The bundle finds the packages the app imports, which spares a walk of
+	// the app's modules to check the record, but for when it cannot tell, or
+	// fails: then the walk's error comes first, as it would without the
+	// bundle, and nothing is written before the record is checked.
+	env, envErr := viteenv.New(plugins, appDir, "production")
+	var scripts *bundled
+	bundleErr := envErr
+	if envErr == nil {
+		scripts, bundleErr = bundle(ctx, c, env, appDir, outDir, entries)
+	}
+	if bundleErr != nil || !scripts.covers(&made.Production) {
+		if err := walkedRecord(ctx, c, appDir, entries, made); err != nil {
+			return nil, err
+		}
+	}
+	cc.keep()
 	if err := clearOut(appDir, outDir); err != nil {
 		return nil, err
 	}
-	env, err := viteenv.New(plugins, appDir, "production")
-	if err != nil {
+	if bundleErr != nil {
+		return nil, bundleErr
+	}
+	if err := scripts.write(outDir); err != nil {
 		return nil, err
 	}
-	scripts, err := bundle(ctx, c, env, appDir, outDir, entries)
-	if err != nil {
-		return nil, err
-	}
-	dir, packages, err := hostPackages(outDir, pkgDir, minifier{dir: minifiedDir, esbuild: esbuildVersion()}, &made.Production)
+	dir, packages, err := hostPackages(outDir, pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +105,11 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 		return nil, err
 	}
 	head += preloads("./"+dir, scripts, packages, own)
-	if err := copyApp(ctx, styles, env, appDir, outDir, head, scripts); err != nil {
+	sheetOf := func(specifier string) (href, integrity string, ok bool) {
+		file, integrity, ok := packages.Style(specifier)
+		return "./" + dir + file, integrity, ok
+	}
+	if err := copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf); err != nil {
 		return nil, err
 	}
 	return env.Unset(), nil
@@ -154,6 +185,13 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 			return nil, err
 		}
 	}
+	for _, specifier := range made.Styles {
+		module := udone + "/" + importmap.StylePath(specifier)
+		file, integrity, _ := made.Style(specifier) // one of Styles
+		if err := write(importmap.StylePath(specifier), compat.StyleModule(relativeURL(path.Dir(module), dir+file), integrity)); err != nil {
+			return nil, err
+		}
+	}
 	for specifier, b := range made.Barrels {
 		if err := write(importmap.BarrelPath(specifier), b.Module); err != nil {
 			return nil, err
@@ -170,8 +208,9 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 // content's hash, as src/style.1a2b3c4d.css, which index.html links to, so
 // that a host can keep it for good; its own name still serves what imports
 // it by that. index.html also links each style sheet the bundled modules
-// import, so that the page is styled when it first shows.
-func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled) error {
+// import, so that the page is styled when it first shows; sheetOf gives the
+// URL and integrity of a package's, by the specifier the app imports it by.
+func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool)) error {
 	written := map[string]string{} // output file -> the app file it came from
 	for entry := range scripts.entries {
 		// bundle names the entry's file by its content, but the entry's
@@ -223,6 +262,15 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 		case rel == "index.html":
 			page = content
 			return nil
+		case sheet && compat.IsCSSModule(slashRel):
+			if usesTailwind {
+				return fmt.Errorf("%s: a CSS module that uses Tailwind is not supported", slashRel)
+			}
+			css, _, err := compat.CSSModule(appDir, slashRel, true)
+			if err != nil {
+				return err
+			}
+			content = []byte(css)
 		case usesTailwind:
 			if styles == nil {
 				return tailwind.NotEnabled(slashRel)
@@ -275,7 +323,15 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 		if _, ok := written[filepath.Join(outDir, filepath.FromSlash(sheet+".js"))]; ok {
 			return fmt.Errorf("%s.js is what an import of %[1]s builds to; rename it", sheet)
 		}
-		if err := writeFile(outDir, sheet+".js", compat.StyleModule(path.Base(sheet))); err != nil {
+		code := compat.StyleModule("./"+path.Base(sheet), "")
+		if compat.IsCSSModule(sheet) {
+			_, classes, err := compat.CSSModule(appDir, sheet, false)
+			if err != nil {
+				return err
+			}
+			code = compat.CSSModuleScript(classes, path.Base(sheet))
+		}
+		if err := writeFile(outDir, sheet+".js", code); err != nil {
 			return err
 		}
 	}
@@ -284,6 +340,14 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 	}
 	linked := linkedSheets(string(page))
 	for _, sheet := range scripts.styles {
+		if specifier, ok := strings.CutPrefix(sheet, packageSheet); ok {
+			href, integrity, ok := sheetOf(specifier)
+			if !ok {
+				return fmt.Errorf("the app imports %q, which js.importmap.json does not list as a style sheet; run udone tidy", specifier)
+			}
+			head += `<link rel="stylesheet" href="` + html.EscapeString(href) + `" integrity="` + html.EscapeString(integrity) + `" crossorigin="anonymous">`
+			continue
+		}
 		if !linked[sheet] { // unless the page links it already
 			built, ok := hashed[sheet]
 			if !ok {
@@ -300,8 +364,8 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 }
 
 // builtRecord reads js.importmap.json and checks that it was made from the
-// current js.lock and plugins and covers every package the app imports.
-func builtRecord(ctx context.Context, c compiler, appDir, lockID string, plugins []string) (*importmap.Record, []string, error) {
+// current js.lock and plugins. It returns the record and the app's entries.
+func builtRecord(appDir, lockID string, plugins []string) (*importmap.Record, []string, error) {
 	made, err := importmap.Read(filepath.Join(appDir, "js.importmap.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, errors.New("js.importmap.json is missing; run udone tidy")
@@ -318,9 +382,15 @@ func builtRecord(ctx context.Context, c compiler, appDir, lockID string, plugins
 	if err != nil {
 		return nil, nil, err
 	}
+	return &made, entries, nil
+}
+
+// walkedRecord checks that made covers every package the app's modules
+// import from entries, and every name they import from a barrel.
+func walkedRecord(ctx context.Context, c compiler, appDir string, entries []string, made *importmap.Record) error {
 	app, err := importmap.WalkApp(ctx, c, appDir, entries)
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	var missing []string
 	for specifier := range app.Imports {
@@ -331,9 +401,9 @@ func builtRecord(ctx context.Context, c compiler, appDir, lockID string, plugins
 	missing = append(missing, made.Production.Stale(app)...)
 	if len(missing) > 0 {
 		slices.Sort(missing)
-		return nil, nil, fmt.Errorf("js.importmap.json does not cover %s; run udone tidy", strings.Join(missing, ", "))
+		return fmt.Errorf("js.importmap.json does not cover %s; run udone tidy", strings.Join(missing, ", "))
 	}
-	return &made, entries, nil
+	return nil
 }
 
 // skipped reports whether rel, relative to the app, stays out of the output.

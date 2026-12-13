@@ -20,9 +20,30 @@ function crc32(bytes: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
+function sanitizeZipPath(raw: string): string {
+  const norm = raw.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!norm || norm.endsWith("/") || norm.includes("//") || /[\x00-\x1f\x7f]/.test(norm)) {
+    throw new Error(`Unsafe ZIP entry path: ${raw}`);
+  }
+  for (const seg of norm.split("/")) {
+    if (!seg || seg === "." || seg === "..") {
+      throw new Error(`Unsafe ZIP entry path: ${raw}`);
+    }
+  }
+  return norm;
+}
+
 export function buildZip(files: Record<string, string>): Blob {
   const encoder = new TextEncoder();
-  const entries = Object.entries(files).sort(([a], [b]) => a.localeCompare(b));
+  const seen = new Set<string>();
+  const entries = Object.entries(files)
+    .map(([raw, content]): [string, string] => {
+      const name = sanitizeZipPath(raw);
+      if (seen.has(name)) throw new Error(`Duplicate ZIP entry path: ${name}`);
+      seen.add(name);
+      return [name, content];
+    })
+    .sort(([a], [b]) => a.localeCompare(b));
   const localParts: Uint8Array[] = [];
   const centralParts: Uint8Array[] = [];
   let offset = 0;

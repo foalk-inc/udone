@@ -63,17 +63,23 @@ func (s *sources) Close() error {
 }
 
 // run calls changed with the slash name of each source that is added or
-// modified, until ctx is done.
-func (s *sources) run(ctx context.Context, changed func(name string)) {
+// modified, until ctx is done. It calls polling whenever it finds that file notifications do not do: none can be had, a directory
+// cannot be watched, or a scan finds a change that no notification reported.
+func (s *sources) run(ctx context.Context, changed func(name string), polling func()) {
 	var events <-chan fsnotify.Event
 	var errs <-chan error
 	if s.notify != nil {
 		events, errs = s.notify.Events, s.notify.Errors
 	}
+	if s.notify == nil || s.failed {
+		polling()
+	}
 	poll := time.NewTimer(s.interval())
 	defer poll.Stop()
 	var due <-chan time.Time // a scan awaits the end of a save
+	heard := false           // a notification came since the last scan
 	for {
+		periodic := false
 		select {
 		case <-ctx.Done():
 			return
@@ -82,6 +88,7 @@ func (s *sources) run(ctx context.Context, changed func(name string)) {
 				events = nil
 				continue
 			}
+			heard = true
 			if !s.event(e) {
 				continue
 			}
@@ -98,9 +105,20 @@ func (s *sources) run(ctx context.Context, changed func(name string)) {
 			s.log.Debug("watch", "err", err) // an overflow loses events: scan
 		case <-due:
 		case <-poll.C:
+			periodic = true
 		}
 		due = nil
-		s.scan(changed)
+		// A scan between notifications that finds a change found one they
+		// did not report.
+		missed := false
+		s.scan(func(name string) {
+			missed = periodic && !heard
+			changed(name)
+		})
+		if missed || s.failed {
+			polling()
+		}
+		heard = false
 		poll.Reset(s.interval())
 	}
 }

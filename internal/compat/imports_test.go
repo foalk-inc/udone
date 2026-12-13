@@ -48,6 +48,7 @@ func TestImports_Rewrite(t *testing.T) {
 		"an alias":                            {code: `import "@/lib/utils";`, want: `import "./lib/utils.ts";`},
 		"an alias from below":                 {file: "src/components/ui/b.tsx", code: `import "@/lib/utils";`, want: `import "../../lib/utils.ts";`},
 		"a style sheet":                       {code: `import "./index.css";`, want: `import "./index.css.js";`},
+		"a CSS module":                        {code: `import s from "./card.module.css"; s;`, want: `from "./card.module.css.js"`},
 		"an asset":                            {code: `import logo from "./logo.svg"; logo;`, want: `new URL("./logo.svg", import.meta.url).href`},
 		"an asset through an alias":           {file: "src/components/ui/b.tsx", code: `import logo from "@/logo.svg"; logo;`, want: `new URL("../../logo.svg", import.meta.url).href`},
 		"import()":                            {code: `import("./App");`, want: `import("./App.tsx");`},
@@ -77,8 +78,7 @@ func TestImports_Rewrite_Refused(t *testing.T) {
 		code string
 		want string
 	}{
-		"CSS modules": {code: `import s from "./card.module.css"; s;`, want: "CSS modules are not supported"},
-		"JSON":        {code: `import d from "./data.json"; d;`, want: "not a module a browser can run"},
+		"JSON": {code: `import d from "./data.json"; d;`, want: "not a module a browser can run"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -196,6 +196,22 @@ func TestImports_Rewrite_LinkDirEscape(t *testing.T) {
 	}
 
 	_, err := Rewrite(app, "src/main.tsx", `import "./ext/secret.ts";`, false)
+
+	assert.ErrorContains(t, err, "outside src")
+}
+
+// A folder below a linked one is where the link points too, after the folders
+// of the app's own imports are known.
+func TestImports_Rewrite_LinkDirEscapeDeep(t *testing.T) {
+	app := testApp(t)
+	outside := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(outside, "deep"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "deep", "secret.ts"), []byte("export const x = 1;\n"), 0o644))
+	if err := os.Symlink(outside, filepath.Join(app, "src", "ext")); err != nil {
+		t.Skip("cannot make a link here:", err)
+	}
+
+	_, err := Rewrite(app, "src/main.tsx", `import "./lib/utils.ts"; import "./ext/deep/secret.ts";`, false)
 
 	assert.ErrorContains(t, err, "outside src")
 }

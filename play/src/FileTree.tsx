@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 type FileTreeProps = {
   files: Record<string, string>;
   activeFile: string;
+  projectKey: number;
   protectedFiles: ReadonlySet<string>;
   onSelect: (path: string) => void;
   onCreate: (path: string) => string | null;
@@ -97,6 +98,29 @@ export default function FileTree(props: FileTreeProps) {
     },
   );
 
+  createEffect(
+    () => props.projectKey,
+    () => {
+      setExpanded({});
+      setCreating(false);
+      setCreateError(null);
+      setRenaming(null);
+      setRenameError(null);
+    },
+  );
+
+  const expandAncestors = (filePath: string) => {
+    const parts = filePath.split("/");
+    if (parts.length <= 1) return;
+    setExpanded((prev) => {
+      const next = { ...prev };
+      for (let i = 1; i < parts.length; i++) {
+        next[parts.slice(0, i).join("/")] = true;
+      }
+      return next;
+    });
+  };
+
   const toggleDir = (dirPath: string) => {
     setExpanded((prev) => ({ ...prev, [dirPath]: !(prev[dirPath] ?? true) }));
   };
@@ -120,16 +144,7 @@ export default function FileTree(props: FileTreeProps) {
       setCreateError(err);
       return;
     }
-    const parts = raw.split("/");
-    if (parts.length > 1) {
-      setExpanded((prev) => {
-        const next = { ...prev };
-        for (let i = 1; i < parts.length; i++) {
-          next[parts.slice(0, i).join("/")] = true;
-        }
-        return next;
-      });
-    }
+    expandAncestors(raw);
     setCreating(false);
     setCreateError(null);
   };
@@ -156,6 +171,7 @@ export default function FileTree(props: FileTreeProps) {
       setRenameError(err);
       return;
     }
+    expandAncestors(nextPath);
     setRenaming(null);
     setRenameError(null);
   };
@@ -199,6 +215,7 @@ export default function FileTree(props: FileTreeProps) {
                 aria-selected={props.activeFile === node.path ? "true" : "false"}
                 onClick={() => props.onSelect(node.path)}
                 onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
                     props.onSelect(node.path);

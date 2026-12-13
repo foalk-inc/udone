@@ -6,6 +6,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -24,11 +26,22 @@ import (
 
 // Helper is the compiled module. Resolve starts a short-lived instance per
 // call; Compile talks to one long-lived instance, one file at a time.
+//
+// The module is compiled when either is first called, so that a command that
+// needs neither, as a build of a React app whose resolution is kept, does not
+// pay for it.
 type Helper struct {
+	ctx      context.Context
+	binary   []byte
+	cacheDir string
+	log      *slog.Logger
+	id       string
+
+	once    sync.Once
+	loadErr error // why the module is not loaded, once once has run
 	runtime wazero.Runtime
 	cache   wazero.CompilationCache
 	module  wazero.CompiledModule
-	ctx     context.Context
 
 	mu     sync.Mutex // guards the long-lived compile instance
 	closed bool
@@ -37,32 +50,50 @@ type Helper struct {
 	done   chan struct{} // closed when the compile instance has exited
 }
 
-// New compiles the module binary, caching the machine code in cacheDir when
-// it is not empty. The compile instance is started lazily on first Compile.
-// Close releases it.
-func New(ctx context.Context, binary []byte, cacheDir string, log *slog.Logger) (*Helper, error) {
+// errClosed is why a closed helper refuses work.
+var errClosed = errors.New("compiler closed")
+
+// New returns the helper for the module binary, which it compiles on first
+// use, caching the machine code in cacheDir when it is not empty. The compile
+// instance is started on first Compile. Close releases them.
+func New(ctx context.Context, binary []byte, cacheDir string, log *slog.Logger) *Helper {
+	sum := sha256.Sum256(binary)
+	return &Helper{ctx: ctx, binary: binary, cacheDir: cacheDir, log: log, id: hex.EncodeToString(sum[:])}
+}
+
+// ID names the module: two helpers with the same ID answer alike.
+func (h *Helper) ID() string { return h.id }
+
+// load compiles the module, once.
+func (h *Helper) load() error {
+	h.once.Do(func() { h.loadErr = h.compileModule() })
+	return h.loadErr
+}
+
+func (h *Helper) compileModule() error {
 	config := wazero.NewRuntimeConfig()
 	var cache wazero.CompilationCache
-	if cacheDir != "" {
+	if h.cacheDir != "" {
 		var err error
-		cache, err = wazero.NewCompilationCacheWithDir(cacheDir)
+		cache, err = wazero.NewCompilationCacheWithDir(h.cacheDir)
 		if err != nil {
-			return nil, fmt.Errorf("wasm cache: %w", err)
+			return fmt.Errorf("wasm cache: %w", err)
 		}
 		config = config.WithCompilationCache(cache)
 	}
-	runtime := wazero.NewRuntimeWithConfig(ctx, config)
+	runtime := wazero.NewRuntimeWithConfig(h.ctx, config)
 	start := time.Now()
-	module, err := compile(ctx, runtime, binary)
+	module, err := compile(h.ctx, runtime, h.binary)
 	if err != nil {
 		var cerr error
 		if cache != nil {
-			cerr = cache.Close(ctx)
+			cerr = cache.Close(h.ctx)
 		}
-		return nil, errors.Join(fmt.Errorf("compile wasm: %w", err), runtime.Close(ctx), cerr)
+		return errors.Join(fmt.Errorf("compile wasm: %w", err), runtime.Close(h.ctx), cerr)
 	}
-	log.Debug("wasm loaded", "took", time.Since(start).Round(time.Millisecond))
-	return &Helper{runtime: runtime, cache: cache, module: module, ctx: ctx}, nil
+	h.log.Debug("wasm loaded", "took", time.Since(start).Round(time.Millisecond))
+	h.runtime, h.cache, h.module = runtime, cache, module
+	return nil
 }
 
 func (h *Helper) startServe() {
@@ -94,14 +125,20 @@ func compile(ctx context.Context, runtime wazero.Runtime, binary []byte) (wazero
 	return runtime.CompileModule(ctx, binary)
 }
 
-// Close stops the compile instance and releases the runtime. The instance
-// ends at the end of its input; it is only stopped by force when ctx is done
-// first, since closing the runtime under a running instance races with it.
+// Close stops the compile instance and releases the runtime, if they were
+// started; a helper never used has nothing to release. Either way it refuses
+// work after. The instance ends at the end of its input; it is only stopped
+// by force when ctx is done first, since closing the runtime under a running
+// instance races with it.
 func (h *Helper) Close(ctx context.Context) error {
+	h.once.Do(func() { h.loadErr = errClosed })
 	h.mu.Lock()
 	h.closed = true
 	stdin, done := h.stdin, h.done
 	h.mu.Unlock()
+	if h.runtime == nil {
+		return nil
+	}
 	var err error
 	if stdin != nil {
 		err = stdin.Close()
@@ -122,6 +159,9 @@ func (h *Helper) Close(ctx context.Context) error {
 
 // Resolve runs the resolver on one JSON request and returns its JSON answer.
 func (h *Helper) Resolve(ctx context.Context, request []byte) ([]byte, error) {
+	if err := h.load(); err != nil {
+		return nil, err
+	}
 	var out, errOut bytes.Buffer
 	mod, err := h.runtime.InstantiateModule(ctx, h.module, wazero.NewModuleConfig().WithName("").
 		WithArgs("udone-solid", "resolve").WithStdin(bytes.NewReader(request)).
@@ -163,10 +203,13 @@ func (h *Helper) compileSource(ctx context.Context, name string, source []byte, 
 	if !utf8.Valid(source) {
 		return "", fmt.Errorf("%s: invalid UTF-8", name)
 	}
+	if err := h.load(); err != nil {
+		return "", err
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
-		return "", errors.New("compiler closed")
+		return "", errClosed
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err

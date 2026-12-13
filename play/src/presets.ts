@@ -1,6 +1,8 @@
+import type { Framework } from "./compiler.ts";
+
 export const defaultOpenFile = "src/App.tsx";
 
-const appHTML = (title) => `<!doctype html>
+const appHTML = (title: string) => `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -19,7 +21,7 @@ const appHTML = (title) => `<!doctype html>
 const reactPkg = `{
   "private": true,
   "udone": {
-    "plugins": ["commonjs"]
+    "plugins": ["commonjs", "react"]
   },
   "dependencies": {
     "react": "^19.3.1",
@@ -30,6 +32,9 @@ const reactPkg = `{
 
 const solidPkg = `{
   "private": true,
+  "udone": {
+    "plugins": ["solid"]
+  },
   "dependencies": {
     "@solidjs/web": "^2.0.5",
     "solid-js": "^2.0.5"
@@ -39,13 +44,16 @@ const solidPkg = `{
 
 const preactPkg = `{
   "private": true,
+  "udone": {
+    "plugins": ["preact"]
+  },
   "dependencies": {
     "preact": "^11.3.0"
   }
 }
 `;
 
-function logoComponent(camel) {
+function logoComponent(camel: boolean) {
   const cls = camel ? "className" : "class";
   const clip = camel ? "clipPath" : "clip-path";
   const cap = camel ? "strokeLinecap" : "stroke-linecap";
@@ -200,7 +208,7 @@ code {
 }
 `;
 
-export const templates = {
+export const templates: Record<Framework, Record<string, string>> = {
   react: {
     "index.html": appHTML("udone + React"),
     "package.json": reactPkg,

@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
+	"github.com/foalk-inc/udone/internal/files"
 	"github.com/foalk-inc/udone/internal/importmap"
 )
 
@@ -30,6 +31,11 @@ import (
 // hash is of every file written, so the directory's URL changes whenever a
 // file does, and a host can keep them all for good, like the app's scripts.
 // A package's relative imports still find their files.
+//
+// The module of a CommonJS file that a specifier names and no other file
+// requires is what the specifier loads: it exports what the wrapper would,
+// and the map lists the specifier no longer in CommonJS, which is what needs
+// a wrapper. That saves the page a request for each.
 //
 // Minifying keeps what esbuild calls legal comments, such as React's
 // @license header. Files that are not JavaScript are copied as they are.
@@ -63,14 +69,21 @@ func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map) (dir s
 		}
 	}
 	hosted = withoutForwarders(made, bodies)
+	direct := directEntries(hosted)
 	for file, body := range bodies {
 		if _, ok := hosted.Requires[file]; !ok {
 			continue // a forwarder
 		}
-		if codes[file], err = commonJSModule(m, file, body, hosted); err != nil {
+		if codes[file], err = commonJSModule(m, file, body, hosted, direct[file]); err != nil {
 			return "", nil, err
 		}
 	}
+	hosted.CommonJS = slices.DeleteFunc(slices.Clone(hosted.CommonJS), func(specifier string) bool {
+		return direct[hosted.Imports[specifier]]
+	})
+	// Each file of Relative now exports what its wrapper would, so the ES
+	// module that imports it needs no entry in the import map.
+	hosted.Relative = nil
 	whole := sha256.New()
 	for _, file := range slices.Sorted(maps.Keys(codes)) {
 		whole.Write(fmt.Appendf(nil, "%s\x00%d\x00", file, len(codes[file])))
@@ -107,6 +120,9 @@ func withoutForwarders(made *importmap.Map, bodies map[string][]byte) *importmap
 		var specifier string
 		if json.Unmarshal(m[1], &specifier) != nil {
 			continue
+		}
+		if slices.Contains(made.Relative, file) {
+			continue // an ES module imports it by its URL
 		}
 		if target, ok := made.Requires[file][specifier]; ok && target != file {
 			if _, isCJS := made.Requires[target]; isCJS {
@@ -164,12 +180,35 @@ func withoutForwarders(made *importmap.Map, bodies map[string][]byte) *importmap
 		slices.Sort(names)
 		hosted.Exports[file] = slices.Compact(names)
 	}
+	for _, file := range made.Relative {
+		hosted.Exports[file] = made.Exports[file]
+	}
 	for _, file := range made.Fetch {
 		if _, ok := to[file]; !ok {
 			hosted.Fetch = append(hosted.Fetch, file)
 		}
 	}
 	return &hosted
+}
+
+// directEntries are the CommonJS files that specifiers name and no CommonJS
+// file requires. Only the specifiers' wrappers import their modules, so a
+// module that runs its file when the module itself runs, as each wrapper
+// does, runs it at the same moment.
+func directEntries(made *importmap.Map) map[string]bool {
+	required := map[string]bool{}
+	for _, requires := range made.Requires {
+		for _, target := range requires {
+			required[target] = true
+		}
+	}
+	direct := map[string]bool{}
+	for _, specifier := range made.CommonJS {
+		if file := made.Imports[specifier]; !required[file] {
+			direct[file] = true
+		}
+	}
+	return direct
 }
 
 // isScript reports whether a package file is JavaScript, which hostPackages
@@ -258,26 +297,11 @@ func esbuildVersion() string {
 	return ""
 }
 
-// keep writes code to name, for a later build, by a rename so that no build
-// reads it half written. Failing only makes that build slower, so it is not
-// reported.
+// keep writes code to name, for a later build. Failing only makes that build
+// slower, so it is not reported.
 func keep(name string, code []byte) {
-	if os.MkdirAll(filepath.Dir(name), 0o755) != nil {
-		return
-	}
-	f, err := os.CreateTemp(filepath.Dir(name), "*.tmp")
-	if err != nil {
-		return
-	}
-	_, err = f.Write(code)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), name)
-	}
-	if err != nil {
-		_ = os.Remove(f.Name()) // not actionable: a leftover only takes space
+	if os.MkdirAll(filepath.Dir(name), 0o755) == nil {
+		_, _ = files.Replace(name, code) // not actionable: see above
 	}
 }
 
@@ -287,7 +311,8 @@ func keep(name string, code []byte) {
 // module.exports, as the loader's require does. It imports the r of each
 // CommonJS file the code can require, and the namespace of each ES module,
 // and its require returns those, so the code runs when it is first required,
-// as in Node.
+// as in Node. A file of made.Relative also exports what its wrapper would,
+// for the ES module that imports it.
 //
 // The code runs in a function with module, exports, require and process, as
 // the loader runs it. A file that starts with "use strict" is that function's
@@ -295,8 +320,11 @@ func keep(name string, code []byte) {
 // module is always strict. All r needs is hoisted, so that it works even when
 // a cycle of imports calls it before the module itself has run.
 //
+// A direct module, one that specifiers load with no wrapper, runs the code
+// when it runs itself and exports what the wrapper would instead of r.
+//
 // body is the file's code, minified as CommonJS, and m minifies the module.
-func commonJSModule(m minifier, file string, body []byte, made *importmap.Map) ([]byte, error) {
+func commonJSModule(m minifier, file string, body []byte, made *importmap.Map, direct bool) ([]byte, error) {
 	requires := made.Requires[file]
 	var b strings.Builder
 	var cases strings.Builder
@@ -335,8 +363,19 @@ __udone_code.call(__udone_module.exports, __udone_module, __udone_module.exports
 }
 return __udone_module.exports;
 }
-export { __udone_run as r };
 `)
+	if direct {
+		b.WriteString("const m = __udone_run();\n")
+		made.ReExport(&b, file)
+	} else {
+		b.WriteString("export { __udone_run as r };\n")
+		if slices.Contains(made.Relative, file) {
+			// An ES module of the package imports the file by its URL, and
+			// so runs it then, as a bundler does.
+			b.WriteString("const m = __udone_run();\n")
+			made.ReExport(&b, file)
+		}
+	}
 	head := b.String()
 	if strict(body) {
 		return m.minify(file, []byte(head+"function __udone_code(module, exports, require, process) {\n"+string(body)+"\n}\n"), api.FormatESModule)

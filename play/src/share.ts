@@ -7,6 +7,20 @@ export type SharedState = {
 };
 
 const HASH_PREFIX = "#v1=";
+const MAX_DECOMPRESSED_BYTES = 2 * 1024 * 1024;
+
+function isSafePath(p: string): boolean {
+  if (!p || p.startsWith("/") || p.endsWith("/") || p.includes("\\") || p.includes("//")) {
+    return false;
+  }
+  if (/[\x00-\x1f\x7f]/.test(p)) return false;
+  for (const seg of p.split("/")) {
+    if (!seg || seg === "." || seg === ".." || seg === "__proto__" || seg === "constructor" || seg === "prototype") {
+      return false;
+    }
+  }
+  return true;
+}
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = "";
@@ -33,9 +47,37 @@ async function compress(bytes: Uint8Array): Promise<Uint8Array> {
 }
 
 async function decompress(bytes: Uint8Array): Promise<Uint8Array> {
-  if (typeof DecompressionStream === "undefined") return bytes;
+  if (typeof DecompressionStream === "undefined") {
+    if (bytes.byteLength > MAX_DECOMPRESSED_BYTES) {
+      throw new Error("Shared payload too large");
+    }
+    return bytes;
+  }
   const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_DECOMPRESSED_BYTES) {
+        await reader.cancel();
+        throw new Error("Shared payload exceeds 2 MiB limit");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
 }
 
 export async function encodeShareHash(state: SharedState): Promise<string> {
@@ -61,13 +103,7 @@ export async function decodeShareHash(hash: string): Promise<SharedState | null>
     }
     const files: Record<string, string> = {};
     for (const [k, v] of Object.entries(parsed.files)) {
-      if (
-        typeof k === "string" &&
-        typeof v === "string" &&
-        k !== "__proto__" &&
-        k !== "constructor" &&
-        k !== "prototype"
-      ) {
+      if (typeof k === "string" && typeof v === "string" && isSafePath(k)) {
         files[k] = v;
       }
     }

@@ -738,6 +738,16 @@ body,
   color: var(--ide-dim);
 }
 
+.editor-notice {
+  padding: 0.3rem 0.85rem;
+  border-bottom: 1px solid var(--ide-line);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--ide-faint);
+  font-size: 0.72rem;
+  line-height: 1.35;
+  flex-shrink: 0;
+}
+
 .cm-host {
   flex: 1;
   min-height: 0;
@@ -822,6 +832,17 @@ body,
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+.preview-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.preview-pane.is-hidden {
+  display: none;
 }
 
 .preview-stage {
