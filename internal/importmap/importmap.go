@@ -483,6 +483,10 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		inPackage := filepath.IsLocal(file) // app files are outside pkgDir
 		importer, ofApp := appName(file)
 		ofApp = ofApp && !inPackage
+		shown := file // how an error names the importer
+		if ofApp {
+			shown = importer
+		}
 		if ofApp && path.Ext(file) == ".css" {
 			continue // the browser, or Tailwind, loads what it refers to
 		}
@@ -582,11 +586,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 				continue
 			}
 			if ext := path.Ext(imp.Path); (ext == ".css" || ext == ".json") && len(imp.With) == 0 {
-				src := file
-				if ofApp {
-					src = importer
-				}
-				return nil, fmt.Errorf("%s imports %q, a %s file of a package, which a browser cannot load as a module", src, imp.Original, ext)
+				return nil, fmt.Errorf("%s imports %q, a %s file of a package, which a browser cannot load as a module", shown, imp.Original, ext)
 			}
 			if strings.HasPrefix(imp.Original, ".") {
 				// A browser loads the file as written, without trying
@@ -607,7 +607,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 				}
 				if isCommonJS(imp.Path) {
 					if !commonJS {
-						need(CommonJSPlugin, fmt.Sprintf("%s imports %q", file, imp.Original))
+						need(CommonJSPlugin, fmt.Sprintf("%s imports %q", shown, imp.Original))
 						continue
 					}
 					target, err := versioned(imp.Path)
@@ -640,7 +640,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 			}
 			if isCommonJS(imp.Path) {
 				if !commonJS {
-					need(CommonJSPlugin, fmt.Sprintf("%s imports %q", file, imp.Original))
+					need(CommonJSPlugin, fmt.Sprintf("%s imports %q", shown, imp.Original))
 					continue
 				}
 				if !slices.Contains(made.CommonJS, imp.Original) {
