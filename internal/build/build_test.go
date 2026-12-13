@@ -130,10 +130,11 @@ func TestBuild(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, `<link rel="stylesheet" href="./`+hashedStyle+`" />`+
 		`<script type="importmap">{"imports":{"@solidjs/web":"./`+solid+`","greet":"./`+greet+`"},`+
-		`"integrity":{"./`+solid+`":"`+integrity(solidCode)+`","./`+greet+`":"`+integrity(greetCode)+`"}}</script>`+
+		`"integrity":{"./`+solid+`":"`+integrity(solidCode)+`"}}</script>`+
 		`<link rel="modulepreload" href="./`+greet+`" integrity="`+integrity(greetCode)+`">`+
 		`<script type="module" src="./`+script+`"></script><a href="https://example.test/">x</a>`, string(page),
-		"the packages load from the output, each checked against the hash of the file as written")
+		"the packages load from the output, each checked against the hash of the file as written: "+
+			"a preloaded file by its link, any other by the import map")
 }
 
 func TestBuild_Languages(t *testing.T) {

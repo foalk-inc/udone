@@ -150,7 +150,8 @@ func processShim(nodeEnv string) string {
 
 // Head is what index.html gets in place of <!-- importmap -->: the import map
 // with every package file below prefix and the process shim if a package needs
-// it, with nodeEnv as its NODE_ENV. The CommonJS specifiers point at their
+// it, with nodeEnv as its NODE_ENV. The map holds the integrity of each package
+// file the browser loads as a module. The CommonJS specifiers point at their
 // Wrapper, and the barrels at theirs: udone gives the URL of each of udone's
 // own files from its path below them, such as WrapperPath.
 func (r *Map) Head(prefix string, udone func(path string) string, nodeEnv string) (string, error) {
@@ -181,9 +182,20 @@ func (r *Map) Head(prefix string, udone func(path string) string, nodeEnv string
 		imports[prefix+file] = udone(WrapperPath(file))
 	}
 	for file, hash := range r.Integrity {
-		integrity[prefix+file] = hash
+		// The browser checks an import map's integrity only when it fetches
+		// a module. An asset, such as a font a package's style sheet names,
+		// loads as no module: a package's import of one as a module is an
+		// error of Make. Its hash is for build, which checks the file
+		// against it before it writes it.
+		if !compat.IsAsset(file) {
+			integrity[prefix+file] = hash
+		}
 	}
-	mapJSON, err := json.Marshal(map[string]any{"imports": imports, "integrity": integrity})
+	page := map[string]any{"imports": imports}
+	if len(integrity) > 0 {
+		page["integrity"] = integrity
+	}
+	mapJSON, err := json.Marshal(page)
 	if err != nil {
 		return "", err
 	}

@@ -30,7 +30,7 @@ const checks: readonly Check[] = [
     what: "Each package file build writes",
     by: "udone, then the browser",
     against:
-      "js.importmap.json, before build minifies the file in the cache, and then a sha384 of the file build wrote, in the page's import map",
+      "js.importmap.json, before build minifies the file in the cache, and then a sha384 of the file build wrote, in the page's import map or on the link that preloads it",
     when: "Each build, and each load of the built page",
   },
   {
@@ -146,6 +146,13 @@ export default function SupplyChain() {
             and Safari 18. Browsers that support import maps but not their{" "}
             <code>integrity</code>, from Chrome 89, Firefox 108 and Safari 16.4, load the files
             without checking them; for a built app those files come from your own origin.
+          </li>
+          <li data-since="0.5.0">
+            Fonts and images that a package's style sheet names. A browser checks hashes only for
+            modules and style sheets, not for what a style sheet loads, so the page's import map
+            leaves them out. <code>build</code> checks each against its hash in{" "}
+            <code>js.importmap.json</code> before it writes it beside the sheet; <code>dev</code>{" "}
+            serves them without a check.
           </li>
           <li>
             Files already in the cache. udone checks a tarball again each time it reads it, and{" "}
