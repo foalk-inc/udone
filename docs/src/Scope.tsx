@@ -57,12 +57,18 @@ const handled: readonly Handled[] = [
   {
     name: "Packages in a build",
     body:
-      "Written into the output, minified with their license comments kept, so the page loads them from its own host, still one file per package file. Each CommonJS file becomes an ES module that runs its code when it is first required, so the page needs no loader, and a file that only passes on another file's exports is left out.",
+      "Written into the output, minified with their license comments kept, so the page loads them from its own host, still apart from the app's code. Each CommonJS file becomes an ES module that runs its code when it is first required, so the page needs no loader, and a file that only passes on another file's exports is left out.",
   },
   {
-    name: "CommonJS entries in a build that no file requires",
+    name: "CommonJS entries in a build",
     body:
-      "The import points straight at the file's module, which runs its code when the page imports it and exports what the wrapper would, so the page makes one request less for each. A file that another file requires keeps its wrapper, so that its code still runs when it is first required.",
+      "The import points straight at the file's module, which runs its code when the page imports it and exports what the wrapper would, so the page makes one request less for each. When another file requires it too, as react-dom requires react, its code runs when the first module that imports it runs, a moment before that require.",
+    since: "0.5.0",
+  },
+  {
+    name: "CommonJS files in a build that one entry alone reaches",
+    body:
+      "Written into that entry's module rather than as files of their own, so react-dom/client is one request, not four. A file that several entries reach, or a file of another package, keeps its own, and each file's code still runs when it is first required.",
     since: "0.5.0",
   },
   {

@@ -167,7 +167,7 @@ export default function Commands() {
           <code>build</code> names the files it bundles the app into by their content, as{" "}
           <code>src/main.1a2b3c4d.js</code>. With several entry scripts, that is{" "}
           <code>@udone/app.1a2b3c4d.js</code> and a small file per entry that imports it. udone's
-          own modules below <code>@udone</code>, such as the CommonJS wrappers, are named
+          own modules below <code>@udone</code>, such as the barrels' wrappers, are named
           the same way, and each style sheet under <code>src</code> is also written as{" "}
           <code>src/style.1a2b3c4d.css</code>. index.html points at these names. A host can keep
           these files for good: serve names matching <code>{".[0-9a-f]{8}.js"}</code> and{" "}
