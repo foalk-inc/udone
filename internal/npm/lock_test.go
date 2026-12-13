@@ -123,6 +123,24 @@ func TestLockAnswer_GivesUp(t *testing.T) {
 	require.NoError(t, err)
 	text := strings.ReplaceAll(string(lock), "\r\n", "\n")
 	reqs := declared.Reqs()
+	// Printed as the resolver prints it, but with two variants of b@1.0.0.
+	variants := `{
+  "version": "5",
+  "specifiers": {
+    "npm:a@1.0.0": "1.0.0"
+  },
+  "npm": {
+    "a@1.0.0": {
+      "dependencies": [
+        "b@1.0.0_c@1.0.0",
+        "x@npm:b@1.0.0_c@1.0.0_c@1.0.0"
+      ]
+    },
+    "b@1.0.0_c@1.0.0": {},
+    "b@1.0.0_c@1.0.0_c@1.0.0": {}
+  }
+}
+`
 
 	tests := map[string]struct {
 		reqs []string
@@ -132,6 +150,7 @@ func TestLockAnswer_GivesUp(t *testing.T) {
 		"a requirement changed":       {reqs: append([]string{"react@^19.0.0"}, reqs[1:]...), lock: text},
 		"a range the resolver writes": {reqs: append([]string{"react@>=19.3.1 <20"}, reqs[1:]...), lock: text},
 		"a package not reached":       {reqs: reqs, lock: strings.Replace(text, `  "npm": {`, `  "npm": {`+"\n    \"x@1.0.0\": {},", 1)},
+		"variants of one version":     {reqs: []string{"a@1.0.0"}, lock: variants},
 		"printed differently":         {reqs: reqs, lock: strings.ReplaceAll(text, "  ", "\t")},
 		"another version":             {reqs: reqs, lock: strings.Replace(text, `"version": "5"`, `"version": "4"`, 1)},
 		"not JSON":                    {reqs: reqs, lock: "{"},

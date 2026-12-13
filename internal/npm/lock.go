@@ -86,20 +86,18 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 		}
 		versionByName[name] = version
 	}
-	deps := map[string]map[string]string{} // by id: key → id
+	// What the resolver walks: dependencies and optional ones. An optional
+	// peer it writes is among the dependencies too.
+	deps := map[string][]string{} // by id
 	for _, id := range ids {
 		p := file.NPM[id]
-		all := map[string]string{}
-		for _, list := range [][]string{p.Dependencies, p.OptionalDependencies, p.OptionalPeers} {
-			for _, dep := range list {
-				key, target, ok := readDep(dep, versionByName)
-				if !ok {
-					return nil, nil, false
-				}
-				all[key] = target
+		for _, dep := range slices.Concat(p.Dependencies, p.OptionalDependencies) {
+			_, target, ok := readDep(dep, versionByName)
+			if !ok {
+				return nil, nil, false
 			}
+			deps[id] = append(deps[id], target)
 		}
-		deps[id] = all
 	}
 	reached := map[string]bool{}
 	queue := slices.Clone(roots)
@@ -123,6 +121,7 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 	if !ok || printed != text {
 		return nil, nil, false
 	}
+	seen := map[string]bool{} // name@version
 	for _, id := range slices.Sorted(maps.Keys(reached)) {
 		p := file.NPM[id]
 		name, version, _ := splitNameAt(id)
@@ -130,6 +129,13 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 		if !lockVersion.MatchString(version) {
 			return nil, nil, false
 		}
+		// The resolver merges variants of one version that differ only in how
+		// deep a peer cycle was written, which udone's locks never hold. Rather
+		// than tell those apart, any variants go to the resolver.
+		if seen[name+"@"+version] {
+			return nil, nil, false
+		}
+		seen[name+"@"+version] = true
 		var pkg Package
 		pkg.ID, pkg.Name, pkg.Version = id, name, version
 		pkg.Dist.Tarball = defaultTarball(name, version)
