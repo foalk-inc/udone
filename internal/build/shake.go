@@ -494,13 +494,21 @@ func identifierByte(c byte) bool {
 // with only what their importers take.
 type shaker struct {
 	effects sideEffects
-	// app is the app's scripts, which import packages by their specifiers.
-	app [][]byte
 
 	// made and published, each file's code before joinESModules joined any,
 	// are set by joinESModules.
 	made      *importmap.Map
 	published map[string][]byte
+
+	// Set by prepare: the modules to shake, those that stay written though
+	// nothing imports them, what each importer read so far takes, by
+	// importer, and how an importer's specifier names a module.
+	modules map[string]*shakeable
+	pinned  map[string]bool
+	taken   map[string]map[string]*uses
+	target  func(importer, specifier string) (string, bool)
+	// specifiers are those by which the import map points at each module.
+	specifiers map[string][]string
 
 	mu       sync.Mutex
 	readable map[string]string // by module, of its code as published
@@ -524,16 +532,20 @@ func (s *shaker) readableOf(file string, code []byte) (string, error) {
 	return text, nil
 }
 
-// shakeable is a module joinESModules writes and a shaker shakes: its file,
-// or the wrapper's name, and how to write it.
+// shakeable is a module joinESModules leaves for a shaker to write: its
+// file, or the wrapper's name, and how to write it.
 type shakeable struct {
 	code  []byte            // as published, or the wrapper's as recorded
 	files map[string]string // the specifiers by which a wrapper imports files
-	// annotated is whether the module is still written as published,
-	// minified but for its whitespace, for it joins no files.
-	annotated bool
+	// joined are the files written into the module.
+	joined []string
+	// unwritten is whether the module is not yet written as it is to be: one
+	// that joins no files is still as published, minified but for its
+	// whitespace, and one that does is not joined yet.
+	unwritten bool
 	write     func(code []byte)
 	join      func(shape *shape) ([]byte, error)
+	drop      func()
 }
 
 // shape is the entry of a shaken module: it imports the module, for any side
@@ -547,59 +559,166 @@ type shape struct {
 	free       func(file string) bool
 }
 
-// run shakes, in modules, those of packages that declare their side effects,
-// writing each with only what the modules that import it take, read from
-// codeOf: the app's scripts and every module of the output, as written by
-// then. A module is shaken after those of its importers that are shaken too,
-// so that what they leave out it can leave out. A module in a cycle of such
-// imports keeps what it has.
-func (s *shaker) run(modules map[string]*shakeable, codeOf func() map[string][]byte, target func(importer, specifier string) (string, bool)) error {
-	taken := map[string]map[string]*uses{} // by importer
-	read := func(importer string, code []byte) {
-		// An importer names a module by a relative URL, which outside its
-		// package udone writes as the module's own, or by a specifier the
-		// import map points at it.
-		specifiers := map[string][]string{} // by module
-		for specifier := range s.made.Imports {
-			if module, ok := importedFile(s.made, "", specifier); ok && modules[module] != nil {
-				specifiers[module] = append(specifiers[module], specifier)
-			}
+// prepare reads what the modules of the output take from modules, the
+// modules to shake, from codeOf, every module written so far. A module of
+// modules that joins files is joined now only if those files import another
+// of modules, to read what it takes of that one; else it takes nothing of
+// them, and run joins it once. imports holds the relative imports of each
+// file, and pinned the modules written even when nothing imports them.
+func (s *shaker) prepare(modules map[string]*shakeable, pinned map[string]bool, imports map[string][]esImport, codeOf func() map[string][]byte, target func(importer, specifier string) (string, bool)) error {
+	s.modules, s.pinned, s.target = modules, pinned, target
+	s.taken = map[string]map[string]*uses{}
+	// An importer names a module by a relative URL, which outside its
+	// package udone writes as the module's own, or by a specifier the
+	// import map points at it.
+	s.specifiers = map[string][]string{}
+	for specifier := range s.made.Imports {
+		if module, ok := importedFile(s.made, "", specifier); ok && modules[module] != nil {
+			s.specifiers[module] = append(s.specifiers[module], specifier)
 		}
-		names := func(module string) bool {
-			if module == importer {
-				return false
-			}
-			if packageDir(module) == packageDir(importer) || bytes.Contains(code, []byte(quoteJS(relativeURL(path.Dir(importer), module)))) {
-				return true
-			}
-			return slices.ContainsFunc(specifiers[module], func(specifier string) bool {
-				return bytes.Contains(code, []byte(quoteJS(specifier)))
-			})
-		}
-		if !slices.ContainsFunc(slices.Collect(maps.Keys(modules)), names) {
-			taken[importer] = nil
-			return
-		}
-		taken[importer] = importsOf(code, func(specifier string) (string, bool) {
-			module, ok := target(importer, specifier)
-			return module, ok && modules[module] != nil
-		})
 	}
-	for i, code := range s.app {
-		read(fmt.Sprintf("\x00app/%d", i), code)
+	type join struct {
+		module string
+		code   []byte
+		err    error
+	}
+	var joins []*join
+	for _, module := range slices.Sorted(maps.Keys(modules)) {
+		if m := modules[module]; len(m.joined) > 0 {
+			if s.importsShaken(module, m, imports) {
+				joins = append(joins, &join{module: module})
+			} else {
+				s.taken[module] = nil
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	for _, j := range joins {
+		wg.Go(func() { j.code, j.err = modules[j.module].join(nil) })
+	}
+	wg.Wait()
+	for _, j := range joins {
+		if j.err != nil {
+			return j.err
+		}
+		modules[j.module].write(j.code)
+		modules[j.module].unwritten = false
 	}
 	codes := codeOf()
-	for _, name := range slices.Sorted(maps.Keys(codes)) {
-		read(name, codes[name])
+	for name, m := range modules {
+		if m.unwritten && len(m.joined) > 0 {
+			delete(codes, name) // not joined yet, and takes nothing of modules
+		}
 	}
+	s.readAll(codes)
+	return nil
+}
+
+// importsShaken reports whether the module m, with the files it joins,
+// imports another of the modules to shake, as the module joined would.
+func (s *shaker) importsShaken(module string, m *shakeable, imports map[string][]esImport) bool {
+	member := map[string]bool{module: true}
+	for _, f := range m.joined {
+		member[f] = true
+	}
+	outside := func(file string) bool { return !member[file] && s.modules[file] != nil }
+	if slices.ContainsFunc(slices.Collect(maps.Values(m.files)), outside) {
+		return true
+	}
+	for f := range member {
+		for _, imp := range imports[f] {
+			if outside(imp.target) {
+				return true
+			}
+		}
+		code := s.published[f]
+		if f == module {
+			code = m.code
+		}
+		for other, specifiers := range s.specifiers {
+			if other != module && slices.ContainsFunc(specifiers, func(specifier string) bool {
+				return bytes.Contains(code, []byte(quoteJS(specifier)))
+			}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// readAll reads what each module of codes, by its name, takes, at once.
+func (s *shaker) readAll(codes map[string][]byte) {
+	var wg sync.WaitGroup
+	for name, code := range codes {
+		wg.Go(func() { s.read(name, code) })
+	}
+	wg.Wait()
+}
+
+// read reads what the importer, of code, takes from the modules to shake.
+func (s *shaker) read(importer string, code []byte) {
+	names := func(module string) bool {
+		if module == importer {
+			return false
+		}
+		if packageDir(module) == packageDir(importer) || bytes.Contains(code, []byte(quoteJS(relativeURL(path.Dir(importer), module)))) {
+			return true
+		}
+		return slices.ContainsFunc(s.specifiers[module], func(specifier string) bool {
+			return bytes.Contains(code, []byte(quoteJS(specifier)))
+		})
+	}
+	var taken map[string]*uses
+	if slices.ContainsFunc(slices.Collect(maps.Keys(s.modules)), names) {
+		taken = importsOf(code, func(specifier string) (string, bool) {
+			module, ok := s.target(importer, specifier)
+			return module, ok && s.modules[module] != nil
+		})
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.taken[importer] = taken
+}
+
+// imported reports whether an importer read so far, other than the module
+// itself, imports the module.
+func (s *shaker) imported(module string) bool {
+	for importer, imports := range s.taken {
+		if _, ok := imports[module]; ok && importer != module {
+			return true
+		}
+	}
+	return false
+}
+
+// run shakes the modules prepare found, writing each with only what the
+// modules that import it take, as prepare read them and as app, the app's
+// scripts, which import packages by their specifiers, do. A module is shaken
+// after those of its importers that are shaken too, so that what they leave
+// out it can leave out. A module in a cycle of such imports keeps what it
+// has. A module that its importers no longer import once shaken, and that
+// nothing else loads, is dropped: run returns those.
+func (s *shaker) run(app [][]byte) ([]string, error) {
+	modules := s.modules
+	if modules == nil {
+		return nil, nil // joinESModules found no ES module
+	}
+	scripts := map[string][]byte{}
+	for i, code := range app {
+		scripts[fmt.Sprintf("\x00app/%d", i)] = code
+	}
+	s.readAll(scripts)
 	after := map[string][]string{} // the shaken importers of each
+	imported := map[string]bool{}  // before any is shaken
 	for module := range modules {
+		imported[module] = s.imported(module)
 		for importer := range modules {
-			if _, ok := taken[importer][module]; ok && importer != module {
+			if _, ok := s.taken[importer][module]; ok && importer != module {
 				after[module] = append(after[module], importer)
 			}
 		}
 	}
+	var dropped []string
 	done := map[string]bool{}
 	pending := slices.Sorted(maps.Keys(modules))
 	for len(pending) > 0 {
@@ -614,7 +733,7 @@ func (s *shaker) run(modules map[string]*shakeable, codeOf func() map[string][]b
 			done[pending[0]] = true
 			code, err := s.keep(modules[pending[0]])
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if code != nil {
 				modules[pending[0]].write(code)
@@ -625,24 +744,30 @@ func (s *shaker) run(modules map[string]*shakeable, codeOf func() map[string][]b
 		// The modules ready now import none of each other, so esbuild
 		// writes them at once.
 		type written struct {
-			code   []byte
-			shaken bool
-			err    error
+			code    []byte
+			shaken  bool
+			dropped bool
+			err     error
 		}
 		results := make([]written, len(ready))
 		var wg sync.WaitGroup
 		for i, module := range ready {
 			done[module] = true
+			m := modules[module]
+			if imported[module] && !s.pinned[module] && !s.imported(module) {
+				results[i].dropped = true // nothing can load it any more
+				continue
+			}
 			all := &uses{}
-			for importer, imports := range taken {
+			for importer, imports := range s.taken {
 				if u, ok := imports[module]; ok && importer != module {
 					all.merge(u)
 				}
 			}
 			wg.Go(func() {
 				r := &results[i]
-				if r.code, r.err = s.shake(module, modules[module], all); r.err == nil && r.code == nil {
-					r.code, r.err = s.keep(modules[module])
+				if r.code, r.err = s.shake(module, m, all); r.err == nil && r.code == nil {
+					r.code, r.err = s.keep(m)
 				} else {
 					r.shaken = r.err == nil
 				}
@@ -651,24 +776,31 @@ func (s *shaker) run(modules map[string]*shakeable, codeOf func() map[string][]b
 		wg.Wait()
 		for i, module := range ready {
 			r := results[i]
-			if r.err != nil {
-				return r.err
+			switch {
+			case r.err != nil:
+				return nil, r.err
+			case r.dropped:
+				modules[module].drop()
+				dropped = append(dropped, module)
+				delete(s.taken, module) // what it imports is not loaded by it either
+				continue
 			}
 			if r.code != nil {
 				modules[module].write(r.code)
 			}
 			if r.shaken {
-				read(module, r.code)
+				s.read(module, r.code)
 			}
 		}
 		pending = slices.DeleteFunc(pending, func(m string) bool { return done[m] })
 	}
-	return nil
+	slices.Sort(dropped)
+	return dropped, nil
 }
 
 // keep is the module with all it has, minified, or nil if it is already.
 func (s *shaker) keep(m *shakeable) ([]byte, error) {
-	if !m.annotated {
+	if !m.unwritten {
 		return nil, nil
 	}
 	return m.join(nil)
@@ -840,8 +972,10 @@ func shakeables(modules map[string][]string, wrappers map[string]string, isES ma
 				continue
 			}
 			found[module] = &shakeable{
-				code:  []byte(b.Module),
-				files: files,
+				code:      []byte(b.Module),
+				files:     files,
+				joined:    joined,
+				unwritten: true,
 				write: func(code []byte) {
 					written := made.Barrels[specifier]
 					written.Module = string(code)
@@ -860,8 +994,10 @@ func shakeables(modules map[string][]string, wrappers map[string]string, isES ma
 		}
 		found[module] = &shakeable{
 			code:      published[module],
-			annotated: len(joined) == 0,
+			joined:    joined,
+			unwritten: true,
 			write:     func(code []byte) { codes[module] = code },
+			drop:      func() { delete(codes, module) },
 			join: func(sh *shape) ([]byte, error) {
 				return esModule(module, joined, published, made, sh)
 			},
