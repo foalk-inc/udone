@@ -126,7 +126,7 @@ func TestTidy_ViteTool(t *testing.T) {
 
 	_, err := Tidy(ctx, wasmtest.Helper(t), client, app, []byte(`{ "dependencies": { "vite-ssg": "^28" } }`), nil)
 
-	assert.ErrorContains(t, err, `the app imports "vite-ssg", a package of Vite's own`)
+	assert.ErrorContains(t, err, `the app imports "vite-ssg", a Vite package udone does not run`)
 }
 
 func TestWithDependencies(t *testing.T) {
