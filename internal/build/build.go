@@ -77,7 +77,7 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if envErr == nil {
 		scripts, bundleErr = bundle(ctx, c, env, appDir, outDir, entries)
 	}
-	if bundleErr != nil || !scripts.covers(&made.Production) {
+	if bundleErr != nil || !scripts.covers(appDir, &made.Production) {
 		if err := walkedRecord(ctx, c, appDir, entries, made); err != nil {
 			return nil, err
 		}

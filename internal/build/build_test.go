@@ -698,6 +698,7 @@ func TestBundled_Covers(t *testing.T) {
 		Barrels: map[string]importmap.Barrel{"greet": {Names: []string{"bye", "hello"}}},
 	}
 	greet := map[string]bool{"greet": true}
+	devImported := map[string]map[string]bool{"src/main.js": {"src/dev.js": true}}
 	tests := map[string]struct {
 		scripts *bundled
 		made    *importmap.Map
@@ -705,7 +706,6 @@ func TestBundled_Covers(t *testing.T) {
 	}{
 		"covered":      {scripts: &bundled{imports: greet}, made: record, want: true},
 		"not covering": {scripts: &bundled{imports: map[string]bool{"greet": true, "other": true}}, made: record},
-		"rewritten":    {scripts: &bundled{imports: greet, rewritten: true}, made: record},
 		"barrel names covered": {
 			scripts: &bundled{imports: greet, names: map[string][]string{"greet": {"hello"}}},
 			made:    barrels, want: true,
@@ -718,10 +718,76 @@ func TestBundled_Covers(t *testing.T) {
 			scripts: &bundled{imports: greet, names: map[string][]string{"greet": {"*"}}},
 			made:    barrels,
 		},
+		"rewritten, covered": {
+			scripts: &bundled{imports: greet, compiled: map[string]string{"src/main.js": `import { hello } from "greet"; console.log(hello);`}},
+			made:    barrels, want: true,
+		},
+		"rewritten, compiled imports a package more": {
+			scripts: &bundled{imports: greet, compiled: map[string]string{"src/main.js": `import "greet"; import "other";`}},
+			made:    record,
+		},
+		"rewritten, compiled imports a barrel name more": {
+			scripts: &bundled{imports: greet, compiled: map[string]string{"src/main.js": `import { wave } from "greet"; console.log(wave);`}},
+			made:    barrels,
+		},
+		"rewritten, compiled imports a file the bundle does not": {
+			scripts: &bundled{imports: greet, compiled: map[string]string{"src/main.js": `import "./dev.js";`}},
+			made:    record,
+		},
+		"rewritten, compiled imports a file the bundle does too": {
+			scripts: &bundled{imports: greet, compiled: map[string]string{"src/main.js": `import "./dev.js";`}, resolved: devImported},
+			made:    record, want: true,
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tt.want, tt.scripts.covers(tt.made))
+			app := apptest.App(t, map[string]string{"src/main.js": "", "src/dev.js": ""})
+
+			assert.Equal(t, tt.want, tt.scripts.covers(app, tt.made))
+		})
+	}
+}
+
+// For a module the bundle rewrote, covers reads what it imports as compiled,
+// as the walk would.
+func TestBundle_CoversRewritten(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	record := &importmap.Map{
+		Imports: map[string]string{"greet": "greet@1.0.0/index.js"},
+		Barrels: map[string]importmap.Barrel{"greet": {Names: []string{"hello"}}},
+	}
+	tests := map[string]struct {
+		main string
+		want bool
+	}{
+		"same imports": {
+			main: `import "./b.ts"; import "./style.css"; import logo from "./logo.svg"; import { hello } from "greet";
+console.log(import.meta.env.MODE, import.meta.url, logo, hello);`,
+			want: true,
+		},
+		"a package only where the env is not": {main: `if (import.meta.env.DEV) import("other");`},
+		"a name only where the env is not":    {main: `import { hello, wave } from "greet"; console.log(hello); if (import.meta.env.DEV) console.log(wave);`},
+		"a file only where the env is not":    {main: `if (import.meta.env.DEV) import("./b.ts");`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := apptest.App(t, map[string]string{
+				"index.html":    testPage,
+				"src/main.tsx":  tt.main,
+				"src/b.ts":      `import { hello } from "greet"; console.log(hello, import.meta.url);`,
+				"src/style.css": `a {}`,
+				"src/logo.svg":  `<svg/>`,
+			})
+			entries, err := importmap.Entries(app)
+			require.NoError(t, err)
+			env, err := viteenv.New([]string{viteenv.Plugin}, app, "production")
+			require.NoError(t, err)
+			scripts, err := bundle(ctx, wasmtest.Helper(t).Production(), env, app, filepath.Join(app, "dist"), entries)
+			require.NoError(t, err)
+			require.NotEmpty(t, scripts.compiled, "the env rewrote a module")
+
+			assert.Equal(t, tt.want, scripts.covers(app, record))
 		})
 	}
 }

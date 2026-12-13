@@ -78,10 +78,14 @@ type bundled struct {
 	// names are, sorted, the names the bundle imports from each of imports,
 	// as importmap.App has them.
 	names map[string][]string
-	// rewritten is whether the bundle changed a module's code before esbuild
-	// read it, giving it the env or its own URL, and with it, perhaps, what
-	// the module imports.
-	rewritten bool
+	// compiled holds the modules whose code the bundle changed before esbuild
+	// read it, giving them the env or their own URL, and with it, perhaps,
+	// what they import: each as compiled, as importmap.WalkApp reads it, by
+	// its name relative to the app.
+	compiled map[string]string
+	// resolved holds, by the name of each module relative to the app, the
+	// files of the app its imports resolved to.
+	resolved map[string]map[string]bool
 }
 
 // write writes the files of b into outDir.
@@ -96,19 +100,32 @@ func (b *bundled) write(outDir string) error {
 
 // covers reports whether made has every package the bundle imports, and
 // every name it imports from a barrel, which spares the build
-// importmap.WalkApp. It cannot stand in for the walk when the bundle rewrote
-// a module, which the walk reads as compiled; then it reports false, as it
-// does when made falls short, for the walk to name what is missing.
-func (b *bundled) covers(made *importmap.Map) bool {
-	if b.rewritten {
-		return false
-	}
+// importmap.WalkApp: the walk would find no more. A module the bundle
+// rewrote, the walk reads as compiled, so covers reads that too, and reports
+// false when it imports a file of the app the rewritten one does not, from
+// which the walk would go on. It reports false, too, when made falls short,
+// for the walk to name what is missing. appDir is the app's directory.
+func (b *bundled) covers(appDir string, made *importmap.Map) bool {
 	for specifier := range b.imports {
 		if _, ok := made.Imports[specifier]; !ok {
 			return false
 		}
 	}
-	return len(made.Stale(&importmap.App{Names: b.names})) == 0
+	if len(made.Stale(&importmap.App{Names: b.names})) > 0 {
+		return false
+	}
+	for file, code := range b.compiled {
+		module, err := importmap.ReadModule(appDir, file, code)
+		if err != nil || !made.Covers(module) {
+			return false
+		}
+		for _, imported := range module.Files {
+			if !b.resolved[file][imported] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // bundle bundles the app's own modules, which the entries reach through
@@ -138,7 +155,10 @@ func (b *bundled) covers(made *importmap.Map) bool {
 //
 // bundle writes nothing; bundled.write does.
 func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, entries []string) (*bundled, error) {
-	made := &bundled{entries: map[string]string{}, files: map[string]string{}, imports: map[string]bool{}}
+	made := &bundled{
+		entries: map[string]string{}, files: map[string]string{}, imports: map[string]bool{},
+		compiled: map[string]string{}, resolved: map[string]map[string]bool{},
+	}
 	relEntries := make([]string, len(entries))
 	for i, entry := range entries {
 		rel, err := filepath.Rel(appDir, entry)
@@ -202,8 +222,9 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 
 // appModules resolves and loads the app's modules for esbuild, as the
 // browser would find them: by the exact file an import names. It notes in
-// made the packages they import, as importmap.WalkApp finds them, and whether
-// it rewrote one.
+// made the packages they import, as importmap.WalkApp finds them, the files
+// of the app each module's imports resolve to, and the modules it rewrote, as
+// compiled.
 func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string, entries []string, made *bundled) api.Plugin {
 	var mu sync.Mutex
 	return api.Plugin{Name: "app", Setup: func(b api.PluginBuild) {
@@ -256,6 +277,12 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 				return api.OnResolveResult{}, err
 			}
 			rel, with := filepath.ToSlash(rel), len(args.With) > 0
+			mu.Lock()
+			if made.resolved[importer] == nil {
+				made.resolved[importer] = map[string]bool{}
+			}
+			made.resolved[importer][rel] = true
+			mu.Unlock()
 			if !strings.HasPrefix(rel, "src/") {
 				return api.OnResolveResult{}, fmt.Errorf("%s imports %q, which is outside src: only what is under src is served", importer, args.Path)
 			}
@@ -319,7 +346,7 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			}
 			if code != compiled {
 				mu.Lock()
-				made.rewritten = true
+				made.compiled[filepath.ToSlash(rel)] = compiled
 				mu.Unlock()
 			}
 			// It is a module, as the browser runs it, though it has no import
