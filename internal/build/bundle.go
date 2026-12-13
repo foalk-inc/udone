@@ -116,7 +116,7 @@ func (b *bundled) covers(made *importmap.Map) bool {
 // writes.
 //
 // One entry is written where its own module would be: src/main.tsx as
-// src/main.js. Several entries are joined in @udone/app.js, and each one's
+// src/main.js. Several entries are joined in udone/app.js, and each one's
 // own file only imports it: modules run once, in the order of the entries.
 // The join starts each entry with import(), so that, as with separate
 // scripts, one that awaits at the top or throws does not hold up the next.

@@ -105,11 +105,11 @@ func TestBuild(t *testing.T) {
 	}))
 	script, main := readHashed(t, out, "src/main.js")
 	hashedStyle, hashedStyleCode := readHashed(t, out, "src/style.css")
-	dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
+	dirs, err := filepath.Glob(filepath.Join(out, "udone", "npm", "????????"))
 	require.NoError(t, err)
 	require.Len(t, dirs, 1, "the packages are in one directory")
-	packages := "@udone/npm/" + filepath.Base(dirs[0]) + "/"
-	greet, solid := packages+"greet@1.0.0/index.js", packages+"@solidjs/web@2.0.5/dist/web.js"
+	packages := "udone/npm/" + filepath.Base(dirs[0]) + "/"
+	greet, solid := packages+"greet/1.0.0/index.js", packages+"solidjs/web/2.0.5/dist/web.js"
 	assert.ElementsMatch(t, []string{"index.html", "favicon.svg", script, "src/style.css", hashedStyle, "vendor/vendor.css", greet, solid}, built,
 		"the app's modules are bundled into the entry's file, and the packages are there too")
 	assert.Contains(t, main, `from"greet"`, "package imports stay bare for the import map, and the output is minified")
@@ -132,7 +132,7 @@ func TestBuild(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, `<link rel="stylesheet" href="./`+hashedStyle+`" />`+
 		`<script type="importmap">{"imports":{"@solidjs/web":"./`+solid+`","greet":"./`+greet+`"},`+
-		`"integrity":{"./`+solid+`":"`+integrity(solidCode)+`","./`+greet+`":"`+integrity(greetCode)+`"}}</script>`+
+		`"integrity":{"./`+greet+`":"`+integrity(greetCode)+`","./`+solid+`":"`+integrity(solidCode)+`"}}</script>`+
 		`<link rel="modulepreload" href="./`+greet+`" integrity="`+integrity(greetCode)+`">`+
 		`<script type="module" src="./`+script+`"></script><a href="https://example.test/">x</a>`, string(page),
 		"the packages load from the output, each checked against the hash of the file as written")
@@ -215,7 +215,7 @@ func TestBuild_Preload(t *testing.T) {
 
 	page, err := os.ReadFile(filepath.Join(out, "index.html"))
 	require.NoError(t, err)
-	assert.Regexp(t, `<link rel="modulepreload" href="\./@udone/npm/[0-9a-f]{8}/greet@1\.0\.0/index\.js" integrity="sha384-[^"]+">`, string(page))
+	assert.Regexp(t, `<link rel="modulepreload" href="\./udone/npm/[0-9a-f]{8}/greet/1\.0\.0/index\.js" integrity="sha384-[^"]+">`, string(page))
 	assert.NotContains(t, string(page), `modulepreload" href="./src/`, "the entry's file, which holds the app, is the page's own script")
 }
 
@@ -235,7 +235,7 @@ func TestBuild_Entries(t *testing.T) {
 
 	require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil))
 
-	app, joined := readHashed(t, out, "@udone/app.js")
+	app, joined := readHashed(t, out, "udone/app.js")
 	assert.Equal(t, 1, strings.Count(joined, "++"), "the shared module is there once")
 	assert.Less(t, strings.Index(joined, `"a"`), strings.Index(joined, `"b"`), "the entries run in the page's order")
 	assert.Equal(t, 2, strings.Count(joined, ".catch(reportError)"),
@@ -424,41 +424,41 @@ exports.hello = helper.greeting + require("./util.js").mark;`,
 	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
 
 	require.NoError(t, err)
-	loaders, err := filepath.Glob(filepath.Join(out, "@udone", "cjs.*.js"))
+	loaders, err := filepath.Glob(filepath.Join(out, "udone", "cjs.*.js"))
 	require.NoError(t, err)
 	assert.Empty(t, loaders, "the CommonJS files are modules, which need no loader")
-	dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
+	dirs, err := filepath.Glob(filepath.Join(out, "udone", "npm", "????????"))
 	require.NoError(t, err)
 	require.Len(t, dirs, 1)
-	packages := "@udone/npm/" + filepath.Base(dirs[0]) + "/"
-	assert.NoFileExists(t, filepath.Join(out, filepath.FromSlash(packages), "old@1.0.0", "index.js"), "a file that only forwards is left out")
-	lib, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(packages), "old@1.0.0", "lib.js"))
+	packages := "udone/npm/" + filepath.Base(dirs[0]) + "/"
+	assert.NoFileExists(t, filepath.Join(out, filepath.FromSlash(packages), "old", "1.0.0", "index.js"), "a file that only forwards is left out")
+	lib, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(packages), "old", "1.0.0", "lib.js"))
 	require.NoError(t, err)
 	assert.Contains(t, string(lib), "@license old", "license comments are kept")
 	assert.Regexp(t, `import\{r as \w+\}from"\./helper\.js"`, string(lib), "it imports what it requires")
 	assert.NotContains(t, string(lib), "new Function", "a strict file is a function of the module")
 	assert.Regexp(t, `export\{\w+ as default,\w+ as hello\}`, string(lib), "what no file requires exports what its wrapper would")
 	assert.Contains(t, string(lib), "util-mark", "a file only it reaches is in its module")
-	assert.NoFileExists(t, filepath.Join(out, filepath.FromSlash(packages), "old@1.0.0", "util.js"))
-	matches, err := filepath.Glob(filepath.Join(out, "@udone", "cjs", "old.*.js"))
+	assert.NoFileExists(t, filepath.Join(out, filepath.FromSlash(packages), "old", "1.0.0", "util.js"))
+	matches, err := filepath.Glob(filepath.Join(out, "udone", "cjs", "old.*.js"))
 	require.NoError(t, err)
 	assert.Empty(t, matches, "a specifier whose file no file requires needs no wrapper")
-	helper, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(packages), "old@1.0.0", "helper.js"))
+	helper, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(packages), "old", "1.0.0", "helper.js"))
 	require.NoError(t, err)
 	assert.Contains(t, string(helper), "new Function(", "a file that is not strict runs as the loader would run it, since a module is strict")
 	assert.Regexp(t, `export\{[^}]*\bas r\b`, string(helper), "a file another requires exports r")
 	assert.Regexp(t, `export\{[^}]*\bas greeting\b`, string(helper), "and, if a specifier names it, what its wrapper would")
-	wrappers, err := filepath.Glob(filepath.Join(out, "@udone", "cjs"))
+	wrappers, err := filepath.Glob(filepath.Join(out, "udone", "cjs"))
 	require.NoError(t, err)
 	assert.Empty(t, wrappers, "no specifier needs a wrapper")
 	page, err := os.ReadFile(filepath.Join(out, "index.html"))
 	require.NoError(t, err)
-	assert.Contains(t, string(page), `"old":"./`+packages+`old@1.0.0/lib.js"`, "the specifier loads the file its entry forwards to")
-	assert.Contains(t, string(page), `"old/helper":"./`+packages+`old@1.0.0/helper.js"`)
-	assert.Contains(t, string(page), `<link rel="modulepreload" href="./`+packages+`old@1.0.0/helper.js" integrity="`+integrity(helper)+`">`+
-		`<link rel="modulepreload" href="./`+packages+`old@1.0.0/lib.js" integrity="`+integrity(lib)+`">`,
+	assert.Contains(t, string(page), `"old":"./`+packages+`old/1.0.0/lib.js"`, "the specifier loads the file its entry forwards to")
+	assert.Contains(t, string(page), `"old/helper":"./`+packages+`old/1.0.0/helper.js"`)
+	assert.Contains(t, string(page), `<link rel="modulepreload" href="./`+packages+`old/1.0.0/helper.js" integrity="`+integrity(helper)+`">`+
+		`<link rel="modulepreload" href="./`+packages+`old/1.0.0/lib.js" integrity="`+integrity(lib)+`">`,
 		"the files load first thing, each checked against its hash")
-	assert.NotContains(t, string(page), "old@1.0.0/index.js")
+	assert.NotContains(t, string(page), "old/1.0.0/index.js")
 	assert.NotContains(t, string(page), "old@1.0.0/util.js")
 }
 
@@ -499,10 +499,10 @@ func TestBuild_CommonJSRelative(t *testing.T) {
 	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
 
 	require.NoError(t, err)
-	dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
+	dirs, err := filepath.Glob(filepath.Join(out, "udone", "npm", "????????"))
 	require.NoError(t, err)
 	require.Len(t, dirs, 1)
-	file, err := os.ReadFile(filepath.Join(dirs[0], "ee@1.0.0", "index.js"))
+	file, err := os.ReadFile(filepath.Join(dirs[0], "ee", "1.0.0", "index.js"))
 	require.NoError(t, err, "a file an ES module imports is kept, though it forwards")
 	assert.Regexp(t, `export\{[^}]*\bas default\b`, string(file))
 	assert.Regexp(t, `export\{[^}]*\bas EventEmitter\b`, string(file))
@@ -554,7 +554,7 @@ func TestBuild_ESModules(t *testing.T) {
 	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
 
 	require.NoError(t, err)
-	dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
+	dirs, err := filepath.Glob(filepath.Join(out, "udone", "npm", "????????"))
 	require.NoError(t, err)
 	require.Len(t, dirs, 1)
 	written := map[string]string{}
@@ -570,7 +570,7 @@ func TestBuild_ESModules(t *testing.T) {
 		written[filepath.ToSlash(rel)] = string(content)
 		return err
 	}))
-	assert.ElementsMatch(t, []string{"lib@1.0.0/index.js", "lib@1.0.0/b.js", "lib@1.0.0/state.js", "lib@1.0.0/lazy.js", "other@1.0.0/index.js"},
+	assert.ElementsMatch(t, []string{"lib/1.0.0/index.js", "lib/1.0.0/b.js", "lib/1.0.0/state.js", "lib/1.0.0/lazy.js", "other/1.0.0/index.js"},
 		slices.Collect(maps.Keys(written)), "what only one module reaches is in it")
 	for _, mark := range []string{"state-mark", "deep-mark", "only-a-mark", "lazy-mark", "other-mark"} {
 		count := 0
@@ -579,18 +579,18 @@ func TestBuild_ESModules(t *testing.T) {
 		}
 		assert.Equal(t, 1, count, "%s is in one module, so it runs once", mark)
 	}
-	assert.Contains(t, written["lib@1.0.0/index.js"], "only-a-mark")
-	assert.Contains(t, written["lib@1.0.0/state.js"], "deep-mark", "a file only a shared one imports joins it")
-	assert.Regexp(t, `from"\./state\.js"`, written["lib@1.0.0/index.js"], "both entries import the shared file by its URL")
-	assert.Regexp(t, `from"\./state\.js"`, written["lib@1.0.0/b.js"])
-	assert.Contains(t, written["lib@1.0.0/index.js"], `import("./lazy.js")`, "what an import() loads stays apart, loaded when asked")
-	assert.Regexp(t, `from"other"`, written["lib@1.0.0/index.js"], "another package is imported by its specifier")
+	assert.Contains(t, written["lib/1.0.0/index.js"], "only-a-mark")
+	assert.Contains(t, written["lib/1.0.0/state.js"], "deep-mark", "a file only a shared one imports joins it")
+	assert.Regexp(t, `from"\./state\.js"`, written["lib/1.0.0/index.js"], "both entries import the shared file by its URL")
+	assert.Regexp(t, `from"\./state\.js"`, written["lib/1.0.0/b.js"])
+	assert.Contains(t, written["lib/1.0.0/index.js"], `import("./lazy.js")`, "what an import() loads stays apart, loaded when asked")
+	assert.Regexp(t, `from"other"`, written["lib/1.0.0/index.js"], "another package is imported by its specifier")
 	page, err := os.ReadFile(filepath.Join(out, "index.html"))
 	require.NoError(t, err)
-	for _, gone := range []string{"only-a.js", "deep.js", "lib@1.0.0/deep\""} {
+	for _, gone := range []string{"only-a.js", "deep.js", "lib/1.0.0/deep\""} {
 		assert.NotContains(t, string(page), gone, "a joined file is neither mapped nor preloaded")
 	}
-	assert.Contains(t, string(page), `<link rel="modulepreload" href="./`+"@udone/npm/"+filepath.Base(dirs[0])+`/lib@1.0.0/state.js" integrity="`+integrity([]byte(written["lib@1.0.0/state.js"]))+`">`)
+	assert.Contains(t, string(page), `<link rel="modulepreload" href="./`+"udone/npm/"+filepath.Base(dirs[0])+`/lib/1.0.0/state.js" integrity="`+integrity([]byte(written["lib/1.0.0/state.js"]))+`">`)
 }
 
 func TestBuild_Packages(t *testing.T) {
@@ -838,14 +838,14 @@ func TestBuild_PackageStyleSheet(t *testing.T) {
 	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
 
 	require.NoError(t, err)
-	dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
+	dirs, err := filepath.Glob(filepath.Join(out, "udone", "npm", "????????"))
 	require.NoError(t, err)
 	require.Len(t, dirs, 1)
-	assert.FileExists(t, filepath.Join(dirs[0], "greet@1.0.0", "font.woff2"))
+	assert.FileExists(t, filepath.Join(dirs[0], "greet", "1.0.0", "font.woff2"))
 	page, err := os.ReadFile(filepath.Join(out, "index.html"))
 	require.NoError(t, err)
-	assert.Regexp(t, `<link rel="stylesheet" href="\./@udone/npm/[0-9a-f]{8}/greet@1\.0\.0/style\.css" integrity="sha384-[^"]+" crossorigin="anonymous"><link rel="stylesheet" href="\./src/index\.[0-9a-f]{8}\.css">`, string(page))
-	assert.Regexp(t, `"greet/style\.css":"\./@udone/css/greet/style\.css\.[0-9a-f]{8}\.js"`, string(page), "a module that is copied, not bundled, imports it so")
+	assert.Regexp(t, `<link rel="stylesheet" href="\./udone/npm/[0-9a-f]{8}/greet/1\.0\.0/style\.css" integrity="sha384-[^"]+" crossorigin="anonymous"><link rel="stylesheet" href="\./src/index\.[0-9a-f]{8}\.css">`, string(page))
+	assert.Regexp(t, `"greet/style\.css":"\./udone/css/greet/style\.css\.[0-9a-f]{8}\.js"`, string(page), "a module that is copied, not bundled, imports it so")
 	scripts, err := filepath.Glob(filepath.Join(out, "src", "main.*.js"))
 	require.NoError(t, err)
 	require.Len(t, scripts, 1)

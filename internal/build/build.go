@@ -26,7 +26,7 @@ import (
 )
 
 // udone is where the output holds udone's own files, relative to it.
-const udone = "@udone"
+const udone = "udone"
 
 type compiler interface {
 	Compile(ctx context.Context, name string, source []byte) (string, error)
@@ -186,11 +186,11 @@ func (o ownModules) url(path string) string {
 func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 	own := ownModules{}
 	write := func(path, code string) error {
-		own[path] = contentName(path, code)
+		own[path] = contentName(ownPath(path), code)
 		return writeFile(outDir, udone+"/"+own[path], code)
 	}
 	for _, specifier := range made.Styles {
-		module := udone + "/" + importmap.StylePath(specifier)
+		module := udone + "/" + ownPath(importmap.StylePath(specifier))
 		file, integrity, _ := made.Style(specifier) // one of Styles
 		if err := write(importmap.StylePath(specifier), compat.StyleModule(relativeURL(path.Dir(module), dir+file), integrity)); err != nil {
 			return nil, err
@@ -202,6 +202,13 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 		}
 	}
 	return own, nil
+}
+
+// ownPath is where udone's own module at path is written, below udone's
+// files: without the @ of a scoped specifier, which a host may redirect
+// (see hostedPath).
+func ownPath(path string) string {
+	return strings.ReplaceAll(path, "@", "")
 }
 
 // copyApp writes the app's files into outDir, but for the modules that bundle
