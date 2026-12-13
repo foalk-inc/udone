@@ -14,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/tailwind"
 )
@@ -157,6 +158,19 @@ func (s *server) change(ctx context.Context, name string) (m message, code strin
 	start := time.Now()
 	id := "/" + name
 	switch ext := path.Ext(name); {
+	case compat.IsCSSModule(name):
+		// The page swaps the sheet, unless the classes it gives changed,
+		// which only the module that imports it has.
+		served, ok := s.cssClasses.Load(name)
+		if _, classes, err := s.cssModule(name); err != nil {
+			s.log.Error("hmr: css module", "id", id, "err", err)
+			return message{Type: "error", ID: id, Message: id + "\n" + err.Error()}, "", false
+		} else if ok && served != classes {
+			s.log.Info("hmr: reload", "id", id)
+			return message{Type: "reload"}, "", false
+		}
+		s.log.Info("hmr: css", "id", id)
+		return message{Type: "css", ID: id}, "", false
 	case ext == ".css":
 		s.log.Info("hmr: css", "id", id)
 		return message{Type: "css", ID: id}, "", false

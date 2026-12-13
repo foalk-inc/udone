@@ -34,12 +34,13 @@ func testServe(tb testing.TB, ctx context.Context) (string, context.CancelFunc, 
 		"style.css":    `p { color: blue }`,
 	})
 	app := apptest.App(tb, map[string]string{
-		"index.html":    `<html><!-- importmap --><script type="module" src="/src/main.tsx"></script><script type="module" src="/src/styled.ts"></script></html>`,
-		"src/styled.ts": `import "greet/style.css";`,
-		"src/main.tsx":  importsGreet,
-		"src/a.css":     `p { color: red }`,
-		"src/util.ts":   `export const double = (n: number): number => n * 2;`,
-		"src/plain.js":  `export const plain = 1;`,
+		"index.html":          `<html><!-- importmap --><script type="module" src="/src/main.tsx"></script><script type="module" src="/src/styled.ts"></script></html>`,
+		"src/styled.ts":       `import "greet/style.css";`,
+		"src/main.tsx":        importsGreet,
+		"src/a.css":           `p { color: red }`,
+		"src/card.module.css": `.title { color: green }`,
+		"src/util.ts":         `export const double = (n: number): number => n * 2;`,
+		"src/plain.js":        `export const plain = 1;`,
 	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(tb, err)
@@ -137,8 +138,18 @@ func TestServe(t *testing.T) {
 		"style sheet as it is": {
 			path: "/src/a.css", wantStatus: http.StatusOK, wantType: "text/css", wantBody: `color: red`,
 		},
-		"missing module": {path: "/src/nope.tsx", wantStatus: http.StatusNotFound},
-		"client":         {path: "/@udone/client", wantStatus: http.StatusOK, wantType: "text/javascript"},
+		"module of a CSS module gives its classes": {
+			path: "/src/card.module.css.js", wantStatus: http.StatusOK, wantType: "text/javascript", wantBody: `title: "card_`,
+		},
+		"module of a CSS module links its sheet": {
+			path: "/src/card.module.css.js", wantStatus: http.StatusOK, wantType: "text/javascript", wantBody: `new URL("./card.module.css", import.meta.url)`,
+		},
+		"CSS module's sheet has its own class names": {
+			path: "/src/card.module.css", wantStatus: http.StatusOK, wantType: "text/css", wantBody: `.card_`,
+		},
+		"missing CSS module": {path: "/src/nope.module.css", wantStatus: http.StatusNotFound},
+		"missing module":     {path: "/src/nope.tsx", wantStatus: http.StatusNotFound},
+		"client":             {path: "/@udone/client", wantStatus: http.StatusOK, wantType: "text/javascript"},
 		"page sends a package's style sheet to its module": {
 			path: "/", wantStatus: http.StatusOK, wantType: "text/html", wantBody: `"greet/style.css":"/@udone/css/greet/style.css.js"`,
 		},

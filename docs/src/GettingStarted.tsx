@@ -119,8 +119,16 @@ export default function GettingStarted() {
         style sheet to the page, once however many modules import it. <code>build</code> links
         such sheets from <code>index.html</code>, so the page is styled when it first shows. A package's
         style sheet is imported the same way, as <code>import "react-day-picker/style.css"</code>, and
-        its fonts and images are served beside it. CSS modules are not supported, nor a package whose own
-        modules import its style sheet.
+        its fonts and images are served beside it. A package whose own modules import its style sheet is
+        not supported.
+      </p>
+      <p data-since="0.5.0">
+        A CSS module, a file named as <code>card.module.css</code>, gives its class names:{" "}
+        <code>import styles from "./card.module.css"</code>, then{" "}
+        <code>{"<p className={styles.title}>"}</code>. Each name becomes the file's own, as{" "}
+        <code>card_1a2b3c4d_title</code>, the same in <code>dev</code> and in a build, so two files never
+        clash. Import it by default, as above; <code>composes</code> from another file, and Tailwind in a
+        CSS module, are not supported.
       </p>
 
       <h2 data-since="0.5.0">Type errors</h2>

@@ -248,8 +248,6 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 				case IsAsset(specifier) && len(args.With) == 0:
 					changed.Store(true)
 					return api.OnResolveResult{Path: specifier, Namespace: assetNamespace}, nil
-				case strings.HasSuffix(specifier, ".module.css") && len(args.With) == 0:
-					return asWritten, fmt.Errorf("imports %q: CSS modules are not supported", args.Path)
 				case ext == ".css" && len(args.With) == 0:
 					specifier += ".js"
 				case !slices.Contains(moduleExts, ext) && len(args.With) == 0:

@@ -78,6 +78,9 @@ type server struct {
 	refresh bool          // the react-refresh plugin is on
 	checks  chan struct{} // asks for Check; one waiting request stands for any number
 	log     *slog.Logger
+	// cssClasses holds, by name, the classes each CSS module last gave
+	// the page.
+	cssClasses sync.Map
 
 	envMu     sync.Mutex
 	envCached viteenv.Env
@@ -363,9 +366,31 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 		// A file of that name is served as it is.
 		_, own := fs.Stat(s.app, name)
 		if info, err := fs.Stat(s.app, sheet); err == nil && !info.IsDir() && errors.Is(own, fs.ErrNotExist) {
-			module(w, compat.StyleModule("./"+path.Base(sheet), ""))
+			if !compat.IsCSSModule(sheet) {
+				module(w, compat.StyleModule("./"+path.Base(sheet), ""))
+				return
+			}
+			_, classes, err := s.cssModule(sheet)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			module(w, compat.CSSModuleScript(classes, path.Base(sheet)))
 			return
 		}
+	}
+	if compat.IsCSSModule(name) {
+		css, _, err := s.cssModule(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			http.NotFound(w, r)
+			return
+		} else if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		_, _ = io.WriteString(w, css) // not actionable: the page has gone
+		return
 	}
 	if path.Ext(name) == ".css" {
 		if uses, err := tailwind.UsesFile(s.app, name); err == nil && uses {
@@ -397,6 +422,25 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	_, _ = io.WriteString(w, withHotContext("/"+name, code)) // not actionable: the page has gone
+}
+
+// cssModule compiles the CSS module named name, as compat.CSSModule does, and
+// notes the classes it gives, by which the next change to it tells whether
+// the page must reload to have them.
+func (s *server) cssModule(name string) (css, classes string, err error) {
+	if _, err := fs.Stat(s.app, name); err != nil {
+		return "", "", err
+	}
+	if uses, err := tailwind.UsesFile(s.app, name); err != nil {
+		return "", "", err
+	} else if uses {
+		return "", "", fmt.Errorf("%s: a CSS module that uses Tailwind is not supported", name)
+	}
+	css, classes, err = compat.CSSModule(s.dir, name, false)
+	if err == nil {
+		s.cssClasses.Store(name, classes)
+	}
+	return css, classes, err
 }
 
 // module readies code, the compiled module of the app file named name, for

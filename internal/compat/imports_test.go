@@ -48,6 +48,7 @@ func TestImports_Rewrite(t *testing.T) {
 		"an alias":                            {code: `import "@/lib/utils";`, want: `import "./lib/utils.ts";`},
 		"an alias from below":                 {file: "src/components/ui/b.tsx", code: `import "@/lib/utils";`, want: `import "../../lib/utils.ts";`},
 		"a style sheet":                       {code: `import "./index.css";`, want: `import "./index.css.js";`},
+		"a CSS module":                        {code: `import s from "./card.module.css"; s;`, want: `from "./card.module.css.js"`},
 		"an asset":                            {code: `import logo from "./logo.svg"; logo;`, want: `new URL("./logo.svg", import.meta.url).href`},
 		"an asset through an alias":           {file: "src/components/ui/b.tsx", code: `import logo from "@/logo.svg"; logo;`, want: `new URL("../../logo.svg", import.meta.url).href`},
 		"import()":                            {code: `import("./App");`, want: `import("./App.tsx");`},
@@ -77,8 +78,7 @@ func TestImports_Rewrite_Refused(t *testing.T) {
 		code string
 		want string
 	}{
-		"CSS modules": {code: `import s from "./card.module.css"; s;`, want: "CSS modules are not supported"},
-		"JSON":        {code: `import d from "./data.json"; d;`, want: "not a module a browser can run"},
+		"JSON": {code: `import d from "./data.json"; d;`, want: "not a module a browser can run"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -534,8 +535,8 @@ func TestBuild_RecordWalked(t *testing.T) {
 	}{
 		// The bundle fails, but the record's error is the one to fix first.
 		"beside a bundle error": {files: map[string]string{
-			"src/main.tsx":     `import "greet"; import "other"; import "./a.module.css";`,
-			"src/a.module.css": `.a {}`,
+			"src/main.tsx": `import "greet"; import "other"; import "./a.txt";`,
+			"src/a.txt":    `a`,
 		}},
 		// The env drops the import from the bundle; the walk still finds it.
 		"only where the env is not": {
@@ -725,4 +726,43 @@ func TestBuild_PackageStyleSheet(t *testing.T) {
 	script, err := os.ReadFile(scripts[0])
 	require.NoError(t, err)
 	assert.NotContains(t, string(script), "style.css", "the page links it already")
+}
+
+// A CSS module's classes are bundled in, and its sheet, with the same class
+// names, linked from the page; a module that is copied imports both.
+func TestBuild_CSSModule(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":          testPage,
+		"src/main.tsx":        `import styles from "./card.module.css"; import "./plain.js"; console.log(styles.title);`,
+		"src/plain.js":        `import styles from "./card.module.css"; console.log(styles.title);`,
+		"src/card.module.css": `.title { color: green }`,
+	})
+	out := filepath.Join(app, "dist")
+
+	err := build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil)
+
+	require.NoError(t, err)
+	page, err := os.ReadFile(filepath.Join(out, "index.html"))
+	require.NoError(t, err)
+	links := regexp.MustCompile(`<link rel="stylesheet" href="\./(src/card\.module\.[0-9a-f]{8}\.css)">`).FindStringSubmatch(string(page))
+	require.Len(t, links, 2, string(page))
+	sheet, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(links[1])))
+	require.NoError(t, err)
+	name := regexp.MustCompile(`card_[0-9a-f]{8}_title`).FindString(string(sheet))
+	require.NotEmpty(t, name, string(sheet))
+	scripts, err := filepath.Glob(filepath.Join(out, "src", "main.*.js"))
+	require.NoError(t, err)
+	require.Len(t, scripts, 1)
+	script, err := os.ReadFile(scripts[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(script), name, "the bundle has the sheet's class names")
+	copied, err := os.ReadFile(filepath.Join(out, "src", "card.module.css.js"))
+	require.NoError(t, err)
+	assert.Contains(t, string(copied), name)
+	assert.Contains(t, string(copied), `new URL("./card.module.css", import.meta.url)`)
+	compiled, err := os.ReadFile(filepath.Join(out, "src", "card.module.css"))
+	require.NoError(t, err)
+	assert.Contains(t, string(compiled), name, "what the copied module links has the same names")
 }
