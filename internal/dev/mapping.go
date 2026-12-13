@@ -113,8 +113,8 @@ func (m *mapping) style(specifier string) (file, integrity string, ok bool) {
 	return m.made.Style(specifier)
 }
 
-// sheet points the @imports of packages' sheets in css, the plain style sheet
-// name of app, at url of their files, as importmap.Map.Sheet does.
+// sheet points the @imports of packages' sheets in css, the style sheet name
+// of app, plain or a compiled CSS module, at url of their files, as importmap.Map.Sheet does.
 func (m *mapping) sheet(app fs.FS, name string, css []byte, url func(file string) string) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -122,9 +122,10 @@ func (m *mapping) sheet(app fs.FS, name string, css []byte, url func(file string
 }
 
 // sheetEdited is refresh after an edit of the style sheet name of app, when
-// it is a plain sheet that @imports a package's sheet the record lacks.
+// it is a plain sheet or a CSS module that @imports a package's sheet the
+// record lacks.
 func (m *mapping) sheetEdited(ctx context.Context, app fs.FS, name string) (updated bool, err error) {
-	if !importmap.PlainSheet(app, name) {
+	if !importmap.PointedSheet(app, name) {
 		return false, nil
 	}
 	css, err := fs.ReadFile(app, name)

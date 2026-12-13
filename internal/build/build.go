@@ -236,8 +236,8 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 // it by that. index.html also links each style sheet the bundled modules
 // import, so that the page is styled when it first shows; sheetOf gives the
 // URL and integrity of a package's, by the specifier the app imports it by.
-// A plain style sheet's @imports of packages' sheets are pointed at their
-// files by sheetImports, as importmap.Map.Sheet does.
+// A plain style sheet's, or a CSS module's, @imports of packages' sheets are
+// pointed at their files by sheetImports, as importmap.Map.Sheet does.
 func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports func(name string, css []byte) ([]byte, error)) error {
 	written := map[string]string{} // output file -> the app file it came from
 	for entry := range scripts.entries {
@@ -298,7 +298,9 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 			if err != nil {
 				return err
 			}
-			content = []byte(css)
+			if content, err = sheetImports(slashRel, []byte(css)); err != nil {
+				return err
+			}
 		case usesTailwind:
 			if styles == nil {
 				return tailwind.NotEnabled(slashRel)

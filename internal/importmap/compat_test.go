@@ -162,6 +162,15 @@ func TestMake_SheetImportsPackageSheet(t *testing.T) {
 			"src/style.css":      `@import "./base/fonts.css";`,
 			"src/base/fonts.css": `@import url(greet/style.css);`,
 		}},
+		"in a CSS module": {files: map[string]string{
+			"src/main.ts":         `import card from "./card.module.css"; console.log(card);`,
+			"src/card.module.css": `@import "greet/style.css"; .card {}`,
+		}},
+		"in a plain sheet a CSS module imports": {files: map[string]string{
+			"src/main.ts":         `import card from "./card.module.css"; console.log(card);`,
+			"src/card.module.css": `@import "./fonts.css"; .card {}`,
+			"src/fonts.css":       `@import "greet/style.css";`,
+		}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -182,8 +191,7 @@ func TestMake_SheetImportsPackageSheet(t *testing.T) {
 }
 
 // What the browser or Tailwind loads itself is left out: a sheet beside the
-// app's of the name it @imports, and all a sheet Tailwind compiles or a CSS
-// module @imports.
+// app's of the name it @imports, and all a sheet Tailwind compiles @imports.
 func TestMake_SheetImportsPackageSheet_LeftAlone(t *testing.T) {
 	tests := map[string]struct {
 		files map[string]string // of the app
@@ -196,10 +204,6 @@ func TestMake_SheetImportsPackageSheet_LeftAlone(t *testing.T) {
 		"in a sheet Tailwind compiles": {files: map[string]string{
 			"src/main.ts":   `import "./style.css";`,
 			"src/style.css": `@import "tailwindcss"; @import "greet/style.css";`,
-		}},
-		"in a CSS module": {files: map[string]string{
-			"src/main.ts":         `import card from "./card.module.css"; console.log(card);`,
-			"src/card.module.css": `@import "greet/style.css"; .card {}`,
 		}},
 		"in a comment": {files: map[string]string{
 			"src/main.ts":   `import "./style.css";`,
