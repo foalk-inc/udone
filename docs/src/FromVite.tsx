@@ -30,8 +30,10 @@ export default function FromVite() {
         names them, for you to take out of <code>package.json</code> when the app is done with Vite.
       </p>
       <p>
-        udone has no aliases. <code>tidy</code> names each import through one, such as{" "}
-        <code>@/lib/utils</code>: write it from the app's root, as <code>/src/lib/utils</code>.
+        <code>@/</code> is <code>src/</code>, as shadcn/ui writes it, with nothing to declare:{" "}
+        <code>@/lib/utils</code> works as it is. udone reads no other alias; <code>tidy</code>{" "}
+        names each import through one, such as <code>~/lib/utils</code>, to write as{" "}
+        <code>@/lib/utils</code>.
       </p>
 
       <h2>2. Mark where the import map goes</h2>

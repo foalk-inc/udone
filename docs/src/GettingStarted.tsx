@@ -107,10 +107,12 @@ export default function GettingStarted() {
       <p>
         Your app's imports may be written as TypeScript resolves them with{" "}
         <code>moduleResolution: "bundler"</code>: without the extension (<code>./App</code>), naming
-        a folder for its index file (<code>./components</code>), or from the app's root:{" "}
-        <code>/src/lib/utils</code> is the same file from every module, as the browser takes a URL
-        from the page. udone has no aliases and reads no <code>tsconfig.json</code>; an import
-        such as <code>@/lib/utils</code> is an error that says to write it from the root. A
+        a folder for its index file (<code>./components</code>), or from <code>src</code>:{" "}
+        <code>@/lib/utils</code> is <code>src/lib/utils.ts</code> from every module, with nothing
+        to declare, as shadcn/ui and Next.js write it. An import may also start at the app's root,
+        as <code>/src/lib/utils</code>, as the browser takes a URL from the page. udone reads no
+        other alias and no <code>tsconfig.json</code>; an import such as{" "}
+        <code>~/lib/utils</code> is an error that says to write it with <code>@/</code>. A
         browser loads exactly the file an import names, so <code>dev</code> and{" "}
         <code>build</code> rewrite each one to the file it means.
         Packages are served as published.
@@ -196,9 +198,9 @@ export default function GettingStarted() {
         <code>tsconfig.json</code> itself, pointing each import at its types in the cache;{" "}
         <code>tidy</code> wrote it, and <code>dev</code> kept it up to date. From 0.5.0, delete
         that file and the field; take{" "}
-        <code>/tsconfig.json</code> out of <code>.gitignore</code>. Imports through the aliases
-        of <code>udone.compilerOptions.paths</code> are written from the app's root instead, as{" "}
-        <code>/src/lib/utils</code>.
+        <code>/tsconfig.json</code> out of <code>.gitignore</code>. An alias of{" "}
+        <code>udone.compilerOptions.paths</code> other than <code>@/</code> for <code>src/</code>{" "}
+        is written with <code>@/</code> instead, as <code>@/lib/utils</code>.
       </p>
     </>
   );

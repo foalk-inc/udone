@@ -36,7 +36,8 @@ type Result struct {
 	Removed  []string // names
 }
 
-// Rejects what only looks like a package, such as the aliases "@/x" and "~/x".
+// Rejects what only looks like a package, such as "@/x", which is src/x, and
+// the alias "~/x".
 var npmName = regexp.MustCompile(`^(@[a-z0-9-][a-z0-9._-]*/)?[a-z0-9-][A-Za-z0-9._-]*$`)
 
 // Tidy makes "dependencies" in package.json match what src imports. A package
@@ -62,13 +63,13 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 	}
 	var aliased []string
 	for specifier := range walked.Imports {
-		if strings.HasPrefix(specifier, "@/") || strings.HasPrefix(specifier, "~/") {
+		if strings.HasPrefix(specifier, "~/") {
 			aliased = append(aliased, specifier)
 		}
 	}
 	if len(aliased) > 0 {
 		slices.Sort(aliased)
-		return Result{}, fmt.Errorf(`the app imports "%s", an alias: udone has none; import from the app's root, as "/src/..."`, strings.Join(aliased, `", "`))
+		return Result{}, fmt.Errorf(`the app imports "%s", an alias: udone has none; import from src as "@/...", or from the app's root as "/src/..."`, strings.Join(aliased, `", "`))
 	}
 	used := map[string]bool{}
 	for specifier := range walked.Imports {
