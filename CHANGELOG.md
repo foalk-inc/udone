@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A React app built by `build` runs when Cloudflare serves it. Cloudflare answers a path with `@`, as in `@udone/npm/…/react@19.3.1/`, by redirecting to it with `%40`, and the browser then ran React twice and stopped with `Cannot read properties of null (reading 'useState')`. The page now asks for every file of udone's with `@` written `%40`, so no file is redirected; the files keep their names.
 - `tidy`'s list of the plugins an app needs names the app's file that imports a CommonJS package, such as `src/Counter.tsx`, instead of a path relative to the directory udone ran in.
 - A global of window alone, such as `requestIdleCallback`, counts as a web feature: `udone check -baseline` and the editor's hover missed it, which browser-compat-data names by `Window`.
 - With the `commonjs` plugin, an ES module of a package may import a CommonJS file of its own by a relative path, as eventemitter3's `index.mjs` imports `"./index.js"`, so recharts, and shadcn/ui's charts with it, now work. `dev` sends the file's URL to a wrapper, as for a CommonJS package, and `build` makes the file export what that wrapper would. `tidy` used to stop on such an import.

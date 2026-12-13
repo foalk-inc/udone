@@ -217,7 +217,7 @@ func appModules(ctx context.Context, c compiler, loads bool, env viteenv.Env, ap
 		b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: joinNamespace}, func(api.OnLoadArgs) (api.OnLoadResult, error) {
 			var code strings.Builder
 			for _, entry := range entries {
-				quoted, _ := json.Marshal("./" + entry)
+				quoted, _ := json.Marshal(href(entry))
 				code.WriteString(`import(` + string(quoted) + `).catch(reportError);` + "\n")
 			}
 			joined := code.String()
@@ -450,7 +450,7 @@ func relativeURL(dir, target string) string {
 	if err != nil {
 		return target // both are relative to the output, so Rel does not fail
 	}
-	rel = filepath.ToSlash(rel)
+	rel = escapeAt(filepath.ToSlash(rel))
 	if !strings.HasPrefix(rel, "../") {
 		rel = "./" + rel
 	}
