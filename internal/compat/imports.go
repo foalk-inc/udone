@@ -294,11 +294,11 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 	return string(result.OutputFiles[0].Contents), nil
 }
 
-// bare reports whether specifier names a package, as it does unless an alias
-// or a package's own name maps it: not a path, a URL, or one of the "imports"
-// of package.json (#name).
+// bare reports whether specifier names a package, as it does unless a
+// package's own name maps it: not a path, an import from src (@/), a URL, or
+// one of the "imports" of package.json (#name).
 func bare(specifier string) bool {
-	return specifier != "" && !strings.ContainsAny(specifier[:1], "./#") && !strings.Contains(specifier, ":")
+	return specifier != "" && !strings.HasPrefix(specifier, "@/") && !strings.ContainsAny(specifier[:1], "./#") && !strings.Contains(specifier, ":")
 }
 
 // selfReferencing reports whether the package.json nearest dir, up to the app

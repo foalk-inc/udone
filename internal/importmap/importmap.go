@@ -157,15 +157,15 @@ func processShim(nodeEnv string) string {
 	return `<script>globalThis.process = { env: { NODE_ENV: "` + nodeEnv + `" } };</script>`
 }
 
-// Head is what index.html gets in place of <!-- importmap -->: the import map
-// with every package file below prefix and the process shim if a package needs
-// it, with nodeEnv as its NODE_ENV. The CommonJS specifiers point at their
-// Wrapper, and the barrels at theirs: udone gives the URL of each of udone's
-// own files from its path below them, such as WrapperPath.
-func (r *Map) Head(prefix string, udone func(path string) string, nodeEnv string) (string, error) {
+// Head is what index.html gets in place of <!-- importmap -->: the import map,
+// with the URL url gives each package file, and the process shim if a package
+// needs it, with nodeEnv as its NODE_ENV. The CommonJS specifiers point at
+// their Wrapper, and the barrels at theirs: udone gives the URL of each of
+// udone's own files from its path below them, such as WrapperPath.
+func (r *Map) Head(url func(file string) string, udone func(path string) string, nodeEnv string) (string, error) {
 	imports, integrity := map[string]string{}, map[string]string{}
 	for specifier, file := range r.Imports {
-		imports[specifier] = prefix + file
+		imports[specifier] = url(file)
 	}
 	for _, specifier := range r.CommonJS {
 		imports[specifier] = udone(WrapperPath(specifier))
@@ -177,20 +177,20 @@ func (r *Map) Head(prefix string, udone func(path string) string, nodeEnv string
 		imports[specifier] = udone(StylePath(specifier))
 	}
 	for written, file := range r.Redirects {
-		imports[prefix+written] = prefix + file
+		imports[url(written)] = url(file)
 	}
 	// After the redirects: an import map does not map the URL it maps to
 	// again, so one that names a relative CommonJS file goes to its wrapper.
 	for _, file := range r.Relative {
 		for written, to := range r.Redirects {
 			if to == file {
-				imports[prefix+written] = udone(WrapperPath(file))
+				imports[url(written)] = udone(WrapperPath(file))
 			}
 		}
-		imports[prefix+file] = udone(WrapperPath(file))
+		imports[url(file)] = udone(WrapperPath(file))
 	}
 	for file, hash := range r.Integrity {
-		integrity[prefix+file] = hash
+		integrity[url(file)] = hash
 	}
 	mapJSON, err := json.Marshal(map[string]any{"imports": imports, "integrity": integrity})
 	if err != nil {
