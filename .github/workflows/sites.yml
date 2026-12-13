@@ -11,8 +11,9 @@ name: Sites
 #   variable CLOUDFLARE_ACCOUNT_ID  the account that holds the udone.dev zone
 
 # Publishing is its own step, not a merge: push a site-* tag on a commit of
-# main (git tag site-v1 && git push origin site-v1), or run the workflow by
-# hand. A release of udone itself has a v* tag and publishes no site.
+# main, named by the date (git tag site-2026-12-10 && git push origin
+# site-2026-12-10), or run the workflow by hand on main. A release of udone
+# itself has a v* tag and publishes no site.
 on:
   push:
     tags: ["site-*"]
@@ -39,8 +40,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: The tag is on main
-        if: github.event_name == 'push'
+      # A run by hand is checked too, so it cannot publish another branch.
+      - name: The commit is on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$GITHUB_REF_NAME is not on main"; exit 1; }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:

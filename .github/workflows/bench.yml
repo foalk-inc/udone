@@ -100,19 +100,22 @@ jobs:
           BUILDS: ${{ inputs.runs && '5' || '1' }}
           LOADS: ${{ inputs.runs && '20' || '2' }}
         run: |
-          go run ./bench/build -udone "$RUNNER_TEMP/udone" -wasm "$WASM" -modules 1000 -builds "$BUILDS" -n "$LOADS"             -commit "$(git rev-parse --short HEAD)" -json "$RUNNER_TEMP/build-large.json"
+          go run ./bench/build -udone "$RUNNER_TEMP/udone" -wasm "$WASM" -modules 1000 -builds "$BUILDS" -n "$LOADS" \
+            -commit "$(git rev-parse --short HEAD)" -json "$RUNNER_TEMP/build-large.json"
       - name: Dev server on large apps, against Vite
         if: inputs.only == '' || inputs.only == 'large'
         env:
           STARTS: ${{ inputs.runs && '10' || '1' }}
         run: |
-          go run ./bench/large -udone "$RUNNER_TEMP/udone" -wasm "$WASM" -modules 100,1000 -n "$STARTS"             -commit "$(git rev-parse --short HEAD)" -json "$RUNNER_TEMP/large.json"
+          go run ./bench/large -udone "$RUNNER_TEMP/udone" -wasm "$WASM" -modules 100,1000 -n "$STARTS" \
+            -commit "$(git rev-parse --short HEAD)" -json "$RUNNER_TEMP/large.json"
       - name: Edits in the dev server, against Vite
         if: inputs.only == '' || inputs.only == 'hmr'
         env:
           EDITS: ${{ inputs.runs && '30' || '2' }}
         run: |
-          go run ./bench/hmr -udone "$RUNNER_TEMP/udone" -wasm "$WASM" -n "$EDITS"             -commit "$(git rev-parse --short HEAD)" -json "$RUNNER_TEMP/hmr.json"
+          go run ./bench/hmr -udone "$RUNNER_TEMP/udone" -wasm "$WASM" -n "$EDITS" \
+            -commit "$(git rev-parse --short HEAD)" -json "$RUNNER_TEMP/hmr.json"
       - name: Edits in the dev server on a large app, against Vite
         if: inputs.only == '' || inputs.only == 'hmr-large'
         env:
@@ -123,7 +126,8 @@ jobs:
       - name: Footprint of each tool
         if: inputs.only == '' || inputs.only == 'footprint'
         run: |
-          go run ./bench/footprint -udone "$RUNNER_TEMP/udone" -wasm "$WASM"             -commit "$(git rev-parse --short HEAD)" -json "$RUNNER_TEMP/footprint.json"
+          go run ./bench/footprint -udone "$RUNNER_TEMP/udone" -wasm "$WASM" \
+            -commit "$(git rev-parse --short HEAD)" -json "$RUNNER_TEMP/footprint.json"
       - name: Page load of a build
         if: inputs.only == '' || inputs.only == 'pageload'
         env:
