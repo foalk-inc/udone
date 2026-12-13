@@ -89,6 +89,12 @@ func (c *Client) Resolve(ctx context.Context, reqs []string, lock []byte, frozen
 		input["publishedBefore"] = time.Now().Add(-c.minAge).UTC().Format(time.RFC3339)
 		accept = "application/json" // only the full document has publish times
 	}
+	if frozen && lock != nil {
+		if packages, written, ok := lockAnswer(reqs, lock); ok {
+			c.log.Info("resolved", "packages", len(packages), "rounds", 0, "documents", 0)
+			return packages, written, nil
+		}
+	}
 	kept := c.keptPath(reqs, lock, frozen)
 	if kept != "" {
 		if response, err := os.ReadFile(kept); err == nil {
