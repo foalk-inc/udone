@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/foalk-inc/udone/internal/files"
+	"github.com/foalk-inc/udone/internal/offline"
 )
 
 // Registry is the public npm registry.
@@ -172,6 +174,9 @@ func (c *Client) get(ctx context.Context, url, accept string) ([]byte, error) {
 		body, status, err := c.getOnce(ctx, url, accept)
 		if err == nil && status == http.StatusOK {
 			return body, nil
+		}
+		if errors.Is(err, offline.Err) {
+			return nil, err // asking again gives the same answer
 		}
 		if err != nil {
 			last = fmt.Errorf("GET %s: %w", url, err)

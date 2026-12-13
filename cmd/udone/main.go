@@ -45,6 +45,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -64,6 +65,7 @@ import (
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/jsx"
 	"github.com/foalk-inc/udone/internal/npm"
+	"github.com/foalk-inc/udone/internal/offline"
 	"github.com/foalk-inc/udone/internal/scaffold"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/tidy"
@@ -107,10 +109,10 @@ Run "udone <command> -h" for a command's flags. Docs: https://docs.udone.dev
 var commands = []string{"new", "dev", "build", "check", "env", "tidy"}
 
 type config struct {
-	command, wasm, app, cache, cdn, addr, out, template string
-	baseline                                            string
-	minAge                                              time.Duration
-	update, verbose, check, browsers, webFeatures       bool
+	command, wasm, app, cache, cdn, addr, out, template    string
+	baseline                                               string
+	minAge                                                 time.Duration
+	update, verbose, check, browsers, webFeatures, offline bool
 }
 
 func main() {
@@ -126,6 +128,11 @@ func cli(args []string) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
+	}
+	if cfg.offline {
+		// In net/http's default, which every client of udone's goes through:
+		// so no request escapes, from code that exists now or is added later.
+		http.DefaultTransport = offline.Transport{}
 	}
 	switch cfg.command {
 	case "help":
@@ -256,6 +263,7 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	set.StringVar(&cfg.cache, "cache", cacheDefault, "cache directory, outside the app")
 	set.DurationVar(&cfg.minAge, "min-age", 24*time.Hour, "ignore versions published more recently than this (0 disables)")
 	set.BoolVar(&cfg.verbose, "v", false, "also log every request and fetched package")
+	set.BoolVar(&cfg.offline, "offline", false, "make no request: use only what the cache holds, and fail naming what it lacks")
 	switch cfg.command {
 	case "tidy":
 		set.BoolVar(&cfg.update, "u", false, "resolve every package again, taking the newest versions package.json allows")
@@ -527,6 +535,12 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		return nil
 	case "dev":
 		pkgDir := treeDir(cacheDir, lockID)
+		if cfg.offline {
+			// Not from -cdn, where the browser would go: from the cache.
+			if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
+				return err
+			}
+		}
 		ln, err := net.Listen("tcp", cfg.addr)
 		if err != nil {
 			return err

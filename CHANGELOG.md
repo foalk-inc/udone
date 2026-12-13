@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `-offline`: make no request, using only what the cache holds, and fail naming the first thing it lacks. dev then serves every package from the cache, never from the CDN.
 - `hono` plugin: JSX compiles for Hono's `hono/jsx/dom`.
 - Your app's modules may import a package's style sheet, as `import "react-day-picker/style.css"`, the way they import their own: the import adds the sheet to the page, and `build` links it from `index.html` and hosts the fonts and images it refers to beside it. Before, `tidy` stopped with an error.
 - CSS modules: `import styles from "./card.module.css"` gives the file's class names, each made its own, as `card_1a2b3c4d_title`, and adds its sheet to the page; `build` links the sheet from `index.html`. An edit to it in `dev` swaps the sheet, and reloads the page only when its classes change. Before, `dev` and `build` stopped with an error.
