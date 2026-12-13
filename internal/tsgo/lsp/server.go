@@ -61,6 +61,9 @@ type ServerOptions struct {
 	// Completion, when set, may add to the items of TypeScript's completion
 	// list, in place. (udone)
 	Completion func(ctx context.Context, languageService *ls.LanguageService, params *lsproto.CompletionParams, items []*lsproto.CompletionItem)
+	// Document, when set, may answer a request or take a notification in
+	// place of TypeScript, such as one about a style sheet. (udone)
+	Document func(ctx context.Context, req *lsproto.RequestMessage) (result any, handled bool)
 }
 
 func NewServer(opts *ServerOptions) *Server {
@@ -85,6 +88,7 @@ func NewServer(opts *ServerOptions) *Server {
 		spawn:                 opts.Spawn,
 		hover:                 opts.Hover,
 		completion:            opts.Completion,
+		document:              opts.Document,
 		startWatchdog:         opts.SetParentProcessID,
 		initComplete:          make(chan struct{}),
 		progressDelay:         opts.ProgressDelay,
@@ -261,6 +265,7 @@ type Server struct {
 	flakeLogging lsproto.DiagnosticFlakeLogLevel
 
 	completion func(context.Context, *ls.LanguageService, *lsproto.CompletionParams, []*lsproto.CompletionItem) // udone
+	document   func(context.Context, *lsproto.RequestMessage) (any, bool)                                       // udone
 }
 
 func (s *Server) Session() *project.Session { return s.session }
@@ -1150,6 +1155,9 @@ func (s *Server) send(msg *lsproto.Message) error {
 // and returns any asynchronous work as a function to be executed by the caller.
 func (s *Server) handleRequestOrNotification(ctx context.Context, req *lsproto.RequestMessage) (func() error, error) {
 	ctx = lsproto.WithClientCapabilities(ctx, &s.clientCapabilities)
+	if handled, err := s.withDocument(ctx, req); handled { // udone
+		return nil, err
+	}
 
 	if handler := handlers()[req.Method]; handler != nil {
 		start := time.Now()

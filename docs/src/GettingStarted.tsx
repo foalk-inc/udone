@@ -24,7 +24,7 @@ const neovim = `vim.lsp.config("udonels", {
   cmd = function(dispatchers, config)
     return vim.lsp.rpc.start({ "udonels", config.root_dir }, dispatchers)
   end,
-  filetypes = { "typescript", "typescriptreact", "javascript", "javascriptreact" },
+  filetypes = { "typescript", "typescriptreact", "javascript", "javascriptreact", "css", "html" },
   root_markers = { "js.lock" },
 })
 vim.lsp.enable("udonels")`;
@@ -160,7 +160,10 @@ export default function GettingStarted() {
         <code>document.startViewTransition</code>, also shows its Baseline, as caniuse.com does:
         how widely it is available and the first version of each browser that supports it. So
         does hovering over the CSS of a JSX <code>style</code>, such as{" "}
-        <code>containerType</code> in <code>style={"{{"}containerType: "inline-size"{"}}"}</code>. A
+        <code>containerType</code> in <code>style={"{{"}containerType: "inline-size"{"}}"}</code>,
+        and over the CSS of a style sheet, or of <code>index.html</code>'s <code>{"<style>"}</code>{" "}
+        and <code>style</code> attributes, when the editor starts <code>udonels</code> for those
+        files too. A
         completion notes it too, beside the name, when the feature is not yet widely available:{" "}
         <code>startViewTransition</code> comes with <code>Baseline 2025</code>, a feature not in
         every browser with <code>Limited availability</code>. udone downloads <code>udonels</code> beside itself the first
