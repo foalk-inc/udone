@@ -12,9 +12,11 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/files"
@@ -56,35 +58,62 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 	if err != nil {
 		return nil, err
 	}
+	// Each file is read and minified apart, at once; the first error, in
+	// the files' order, is the one returned.
+	type minified struct {
+		code     []byte
+		commonJS bool
+		err      error
+	}
+	results := make([]minified, len(files))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i, file := range files {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			r := &results[i]
+			treePath, err := importmap.TreePath(file)
+			if err != nil {
+				r.err = fmt.Errorf("package file %s: %w", file, err)
+				return
+			}
+			source, err := os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(treePath)))
+			if err != nil {
+				r.err = fmt.Errorf("package file %s: %w", file, err)
+				return
+			}
+			if integrity(source) != made.Integrity[file] {
+				r.err = fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and build again", file, pkgDir)
+				return
+			}
+			_, commonJS := made.Requires[file]
+			if !commonJS || !isScript(file) {
+				minify := m.minify
+				if effects.declared(file) {
+					minify = func(file string, source []byte, _ api.Format) ([]byte, error) { return m.annotated(file, source) }
+				}
+				r.code, r.err = minify(file, source, api.FormatESModule)
+				return
+			}
+			// Minified first on its own, where process.env.NODE_ENV is
+			// replaced: in the function commonJSModule puts it in, process is
+			// a parameter.
+			r.commonJS = true
+			r.code, r.err = m.minify(file, source, api.FormatCommonJS)
+		})
+	}
+	wg.Wait()
 	codes := make(map[string][]byte, len(files))
 	bodies := map[string][]byte{} // each CommonJS file's code, minified
-	for _, file := range files {
-		treePath, err := importmap.TreePath(file)
-		if err != nil {
-			return nil, fmt.Errorf("package file %s: %w", file, err)
-		}
-		source, err := os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(treePath)))
-		if err != nil {
-			return nil, fmt.Errorf("package file %s: %w", file, err)
-		}
-		if integrity(source) != made.Integrity[file] {
-			return nil, fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and build again", file, pkgDir)
-		}
-		_, commonJS := made.Requires[file]
-		if !commonJS || !isScript(file) {
-			minify := m.minify
-			if effects.declared(file) {
-				minify = func(file string, source []byte, _ api.Format) ([]byte, error) { return m.annotated(file, source) }
-			}
-			if codes[file], err = minify(file, source, api.FormatESModule); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		// Minified first on its own, where process.env.NODE_ENV is replaced:
-		// in the function commonJSModule puts it in, process is a parameter.
-		if bodies[file], err = m.minify(file, source, api.FormatCommonJS); err != nil {
-			return nil, err
+	for i, file := range files {
+		switch r := results[i]; {
+		case r.err != nil:
+			return nil, r.err
+		case r.commonJS:
+			bodies[file] = r.code
+		default:
+			codes[file] = r.code
 		}
 	}
 	hosted := withoutForwarders(made, bodies)

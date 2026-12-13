@@ -244,6 +244,26 @@ func TestJoinESModules_Barrel(t *testing.T) {
 	}
 }
 
+// hostPackages minifies the files at once, and fails as it would one at a
+// time: with the error of the first file, in the files' order, that has one.
+func TestHostPackages_FirstError(t *testing.T) {
+	tree := t.TempDir()
+	made := &importmap.Map{Imports: map[string]string{}, Integrity: map[string]string{}}
+	for _, name := range []string{"a", "b", "c", "d"} {
+		code := []byte("export const " + name + " = 1;")
+		require.NoError(t, os.MkdirAll(filepath.Join(tree, name), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(tree, name, "index.js"), code, 0o644))
+		made.Imports[name] = name + "@1.0.0/index.js"
+		made.Integrity[name+"@1.0.0/index.js"] = integrity(code)
+	}
+	made.Integrity["b@1.0.0/index.js"] = "sha384-other"
+	made.Integrity["d@1.0.0/index.js"] = "sha384-other"
+
+	_, err := hostPackages(tree, minifier{}, made)
+
+	assert.EqualError(t, err, "b@1.0.0/index.js in the cache does not match js.importmap.json; delete "+tree+" and build again")
+}
+
 func TestPackageDir(t *testing.T) {
 	tests := map[string]struct {
 		file string
