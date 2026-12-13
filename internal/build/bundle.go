@@ -81,6 +81,12 @@ type bundled struct {
 	// mapped maps the specifiers the files import each other by to the
 	// files, relative to the output, for the import map.
 	mapped map[string]string
+	// unnamed are the chunks split made, which name names and puts in files,
+	// mapped, script, entries and preload.
+	unnamed []unnamedChunk
+	// loads are, by the lazy module an import() loads, relative to the app,
+	// what the import() starts loading at once.
+	loads map[string]lazyLoad
 	// imports are the package specifiers the modules import, which the
 	// bundle leaves to the import map.
 	imports map[string]bool
@@ -143,7 +149,7 @@ func (b *bundled) covers(made *importmap.Map) bool {
 //
 // bundle writes nothing; bundled.write does.
 func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, entries []string) (*bundled, error) {
-	made := &bundled{entries: map[string]string{}, files: map[string]string{}, mapped: map[string]string{}, awaits: map[string]bool{}, imports: map[string]bool{}}
+	made := &bundled{entries: map[string]string{}, files: map[string]string{}, mapped: map[string]string{}, loads: map[string]lazyLoad{}, awaits: map[string]bool{}, imports: map[string]bool{}}
 	relEntries := make([]string, len(entries))
 	for i, entry := range entries {
 		rel, err := filepath.Rel(appDir, entry)

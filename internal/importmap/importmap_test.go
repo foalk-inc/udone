@@ -666,6 +666,41 @@ func TestMake_Preload(t *testing.T) {
 	assert.Contains(t, made.Production.Integrity, "lazy@1.0.0/deep.js", "the page may still load it, so it has its hash")
 }
 
+func TestMake_Lazy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	eager, _ := npmtest.Package(t, "eager", "1.0.0", map[string]string{
+		"package.json": `{"name":"eager","version":"1.0.0","type":"module","main":"index.js"}`,
+		"index.js":     `export const a = 1;`,
+	})
+	lazy, _ := npmtest.Package(t, "lazy", "1.0.0", map[string]string{
+		"package.json": `{"name":"lazy","version":"1.0.0","type":"module","main":"index.js"}`,
+		"index.js":     `import "./deep.js"; import "eager"; export const l = 1;`,
+		"deep.js":      `import "./deeper.js"; export const d = 1;`,
+		"deeper.js":    `export const e = 1;`,
+	})
+	packages := []npm.Package{eager, lazy}
+	cache := t.TempDir()
+	tree := filepath.Join(cache, "tree")
+	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, packages))
+	app := apptest.App(t, map[string]string{
+		"index.html":        mainPage,
+		"src/main.tsx":      `import "eager"; import("./pages/A.ts"); import("./pages/B.ts"); import("./shown.ts");`,
+		"src/shown.ts":      `export const shown = 1;`,
+		"src/pages/A.ts":    `import "./part.ts"; import("./B.ts");`,
+		"src/pages/part.ts": `import { l } from "lazy"; export const part = l;`,
+		"src/pages/B.ts":    `import { a } from "eager"; export const B = a;`,
+	})
+
+	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]string{
+		"src/pages/A.ts": {"lazy@1.0.0/deep.js", "lazy@1.0.0/deeper.js", "lazy@1.0.0/index.js"},
+	}, made.Production.Lazy, "each import()ed module's package files, all the way down, but those the page has; none for a module that needs nothing more")
+	assert.Empty(t, made.Lazy, "only build declares preloads, so the development map has none")
+}
+
 func TestWalkApp_Static(t *testing.T) {
 	app := apptest.App(t, map[string]string{
 		"index.html":      mainPage,
