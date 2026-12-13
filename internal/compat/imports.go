@@ -165,11 +165,17 @@ func inApp(appDir, realApp string, realPath func(string) (string, error), file s
 }
 
 // HiddenAppPath reports whether a slash-separated path relative to the app
-// directory stays out of built output and the dev server's static files.
+// directory stays out of built output and the dev server's static files: what
+// udone and the tools before it, such as Vite and the package managers, read
+// to build the app.
 func HiddenAppPath(slashRel string) bool {
 	switch slashRel {
-	case "package.json", "js.lock", "js.importmap.json", "tsconfig.json", "dist", "node_modules":
+	case "package.json", "js.lock", "js.importmap.json", "tsconfig.json", "dist", "node_modules",
+		"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "deno.lock":
 		return true
+	}
+	if strings.HasPrefix(slashRel, "vite.config.") && !strings.Contains(slashRel, "/") {
+		return true // vite.config.ts and the like
 	}
 	for _, part := range strings.Split(slashRel, "/") {
 		if strings.HasPrefix(part, ".") && part != "." {

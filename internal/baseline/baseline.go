@@ -254,16 +254,47 @@ func cssName(key string) string {
 		}
 		return name
 	case "at-rules":
-		return "@" + strings.Replace(name, ".", " ", 1)
+		if feature, value, ok := strings.Cut(strings.TrimPrefix(name, "media."), "."); ok && strings.HasPrefix(name, "media.") && !strings.Contains(value, ".") {
+			return "@media (" + feature + ": " + value + ")" // a value of a media feature
+		}
+		// "@media range syntax" for css.at-rules.media.range_syntax
+		return "@" + strings.ReplaceAll(strings.Replace(name, ".", " ", 1), "_", " ")
 	case "selectors":
 		if name == "nesting" {
 			return "&"
 		}
 		return ":" + name
 	case "types":
+		if u, ok := unitName(name); ok {
+			return u
+		}
 		return name[strings.LastIndex(name, ".")+1:] + "()"
 	}
 	return key
+}
+
+// unitGroups are the names of the units browser-compat-data keys together.
+var unitGroups = map[string]string{
+	"viewport_percentage_units_dynamic": "dv* units",
+	"viewport_percentage_units_large":   "lv* units",
+	"viewport_percentage_units_small":   "sv* units",
+	"container_query_length_units":      "cq* units",
+}
+
+// unitName is how a key of a unit among CSS's types is written, such as
+// "rem unit" for length.rem, if it is one.
+func unitName(name string) (string, bool) {
+	if name == "flex" {
+		return "fr unit", true
+	}
+	typ, unit, ok := strings.Cut(name, ".")
+	if !ok || strings.Contains(unit, ".") || typ != "length" && typ != "angle" && typ != "resolution" {
+		return "", false
+	}
+	if group, ok := unitGroups[unit]; ok {
+		return group, true
+	}
+	return unit + " unit", true
 }
 
 // describe says how available s is, such as "Baseline 2025 (newly

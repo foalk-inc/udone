@@ -107,6 +107,80 @@ func TestJoinedFiles(t *testing.T) {
 	}
 }
 
+func TestJoinESModules(t *testing.T) {
+	tests := map[string]struct {
+		codes   map[string]string
+		imports map[string]string
+		want    []string // the files joined to another's module
+		entry   string   // what the module of a's entry holds
+	}{
+		"what only the entry imports joins it": {
+			codes: map[string]string{
+				"a@1.0.0/index.js": `import{x}from"./x.js";export const a=x;`,
+				"a@1.0.0/x.js":     `export const x=1;`,
+			},
+			imports: map[string]string{"a": "a@1.0.0/index.js"},
+			want:    []string{"a@1.0.0/x.js"},
+			entry:   "export",
+		},
+		"an import of a file outside the module is relative to the module": {
+			codes: map[string]string{
+				"a@1.0.0/index.js":  `import{x}from"./lib/x.js";export const a=x;`,
+				"a@1.0.0/lib/x.js":  `import d from"../data.json"with{type:"json"};export const x=d;`,
+				"a@1.0.0/data.json": `{}`,
+			},
+			imports: map[string]string{"a": "a@1.0.0/index.js"},
+			want:    []string{"a@1.0.0/lib/x.js"},
+			entry:   `from"./data.json"with{type:"json"}`,
+		},
+		"a module in a cycle with another keeps its files apart": {
+			codes: map[string]string{
+				"a@1.0.0/index.js": `import{x}from"./x.js";export const a=x;`,
+				"a@1.0.0/x.js":     `import{b}from"./b.js";export const x=b;`,
+				"a@1.0.0/b.js":     `import{a}from"./index.js";export const b=1;export const c=()=>a;`,
+			},
+			imports: map[string]string{"a": "a@1.0.0/index.js", "a/b": "a@1.0.0/b.js"},
+		},
+		"a file that reads import.meta keeps its own": {
+			codes: map[string]string{
+				"a@1.0.0/index.js":  `import{w}from"./wasm.js";export const a=w;`,
+				"a@1.0.0/wasm.js":   `export const w=new URL("./a.wasm",import.meta.url);`,
+				"a@1.0.0/other.js":  `export const o=1;`,
+				"a@1.0.0/entry2.js": `import{o}from"./other.js";export const e=o;`,
+			},
+			imports: map[string]string{"a": "a@1.0.0/index.js", "a/2": "a@1.0.0/entry2.js"},
+			want:    []string{"a@1.0.0/other.js"},
+		},
+		"a file with an import of no known file keeps its own": {
+			codes: map[string]string{
+				"a@1.0.0/index.js":     `import{x}from"./lib/x.js";export const a=x;`,
+				"a@1.0.0/lib/x.js":     `import"./missing.js";export const x=1;`,
+				"a@1.0.0/lib/other.js": `export const y=1;`,
+			},
+			imports: map[string]string{"a": "a@1.0.0/index.js"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			codes := map[string][]byte{}
+			made := &importmap.Map{Imports: tt.imports, Integrity: map[string]string{}}
+			for file, code := range tt.codes {
+				codes[file] = []byte(code)
+				made.Integrity[file] = ""
+			}
+
+			removed, err := joinESModules(codes, made)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, removed)
+			for _, f := range removed {
+				assert.NotContains(t, codes, f)
+			}
+			assert.Contains(t, string(codes["a@1.0.0/index.js"]), tt.entry)
+		})
+	}
+}
+
 func TestPackageDir(t *testing.T) {
 	tests := map[string]struct {
 		file string

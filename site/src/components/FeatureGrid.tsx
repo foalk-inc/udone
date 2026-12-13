@@ -4,10 +4,10 @@ import type { IconName } from "./Icon.tsx";
 
 export type Feature = { icon: IconName; title: string; body: string };
 
-// FeatureGrid lays out feature cards, columns many to a row on wide screens.
-export default function FeatureGrid(props: { items: readonly Feature[]; columns: 3 | 4 }) {
+// FeatureGrid lays out feature cards, three to a row on wide screens.
+export default function FeatureGrid(props: { items: readonly Feature[] }) {
   return (
-    <ul class={`features features-${props.columns}`}>
+    <ul class="features">
       <For each={props.items}>
         {(feature) => (
           <li class="feature">

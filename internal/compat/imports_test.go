@@ -256,3 +256,30 @@ func TestImports_Rewrite_Asset(t *testing.T) {
 		})
 	}
 }
+
+func TestHiddenAppPath(t *testing.T) {
+	tests := map[string]bool{
+		"package.json":          true,
+		"js.lock":               true,
+		"tsconfig.json":         true,
+		"dist":                  true,
+		".env":                  true,
+		"src/.hidden.js":        true,
+		"package-lock.json":     true,
+		"pnpm-lock.yaml":        true,
+		"bun.lock":              true,
+		"vite.config.ts":        true,
+		"vite.config.js":        true,
+		"index.html":            false,
+		"src/main.tsx":          false,
+		"src/vite.config.ts":    false,
+		"public/robots.txt":     false,
+		"vite.svg":              false,
+		"src/package-lock.json": false,
+	}
+	for rel, want := range tests {
+		t.Run(rel, func(t *testing.T) {
+			assert.Equal(t, want, HiddenAppPath(rel))
+		})
+	}
+}

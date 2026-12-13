@@ -12,6 +12,7 @@ import (
 
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/npm/npmtest"
+	"github.com/foalk-inc/udone/internal/offline"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -30,6 +31,32 @@ func TestClient_Fetch(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "export {};", string(content))
 	assert.EqualValues(t, 1, downloads.Load(), "the second tree must come from the cached archive")
+}
+
+// As udone -offline: a package in the cache unpacks, and one that is not
+// fails at once, naming what it lacks, with no request and no retry.
+func TestClient_Fetch_Offline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	cached, downloads := npmtest.Package(t, "cached", "1.0.0", map[string]string{"index.js": "export {};"})
+	missing, missingDownloads := npmtest.Package(t, "missing", "1.0.0", map[string]string{"index.js": "export const missing = 1;"})
+	client := npmtest.Client(t, "")
+	cache := t.TempDir()
+	require.NoError(t, client.Fetch(ctx, cache, filepath.Join(cache, "online"), []npm.Package{cached}))
+	online := http.DefaultTransport
+	http.DefaultTransport = offline.Transport{}
+	t.Cleanup(func() { http.DefaultTransport = online })
+
+	require.NoError(t, client.Fetch(ctx, cache, filepath.Join(cache, "a"), []npm.Package{cached}))
+	start := time.Now()
+	err := client.Fetch(ctx, cache, filepath.Join(cache, "b"), []npm.Package{missing})
+
+	assert.FileExists(t, filepath.Join(cache, "a", "cached", "index.js"))
+	assert.Equal(t, int32(1), downloads.Load())
+	assert.ErrorIs(t, err, offline.Err)
+	assert.ErrorContains(t, err, missing.Dist.Tarball)
+	assert.Zero(t, missingDownloads.Load())
+	assert.Less(t, time.Since(start), time.Second, "no retry")
 }
 
 func TestClient_Fetch_Types(t *testing.T) {
@@ -197,6 +224,11 @@ func TestManifest_Reqs(t *testing.T) {
 	}{
 		"both kinds, sorted": {content: testManifest, want: []string{"a@~2", "b@^1"}},
 		"no dependencies":    {content: `{}`, want: nil},
+		"without Vite's own": {
+			content: `{"dependencies": {"react": "^19"}, "devDependencies": {"vite": "^8", "@vitejs/plugin-react": "^6"}}`,
+			want:    []string{"react@^19"},
+		},
+		"only Vite's own": {content: `{"devDependencies": {"vite": "^8"}}`, want: nil},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -206,6 +238,20 @@ func TestManifest_Reqs(t *testing.T) {
 			assert.Equal(t, tt.want, m.Reqs())
 		})
 	}
+}
+
+func TestManifest_ViteTools(t *testing.T) {
+	m, err := npm.ParseManifest([]byte(`{
+		"dependencies": {"react": "^19", "vite": "^8", "invite": "^1", "vitest-like": "^1"},
+		"devDependencies": {
+			"vite": "^8", "@vitejs/plugin-react": "^6", "vite-plugin-solid": "^2",
+			"vite-tsconfig-paths": "^5", "@tailwindcss/vite": "^4", "@preact/preset-vite": "^2",
+			"tailwindcss": "^4", "@types/react": "^19", "vitest": "^3", "@acme/vitejs": "^1"
+		}
+	}`))
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"@preact/preset-vite", "@tailwindcss/vite", "@vitejs/plugin-react", "vite", "vite-plugin-solid", "vite-tsconfig-paths"}, m.ViteTools())
 }
 
 func TestManifest_Declares(t *testing.T) {

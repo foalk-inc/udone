@@ -8,7 +8,7 @@ function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(2)} s`;
 }
 
-function disk(bytes: number): string {
+export function disk(bytes: number): string {
   return bytes < 1e6
     ? `${Math.round(bytes / 1000)} kB`
     : `${(bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0)} MB`;
@@ -178,9 +178,9 @@ export default function Benchmarks() {
         />
       </div>
       <p class="bench-note">
-        Medians on a GitHub Actions runner ({bench.machine}), {bench.date}.{" "}
-        <a href={page}>All benchmark graphs, including browser playgrounds</a> ·{" "}
-        <a href={workflow}>Raw numbers and workflow on GitHub</a>
+        Medians from <code>git worktree add</code> to the first page, on a GitHub Actions runner
+        ({bench.machine}), {bench.date}. <a href={page}>All benchmarks</a> ·{" "}
+        <a href={workflow}>Raw numbers</a>
       </p>
     </>
   );
