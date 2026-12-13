@@ -52,12 +52,15 @@ var (
 // imports, in the order of its source.
 type metaInputs struct {
 	Inputs map[string]struct {
-		Imports []struct {
-			Path     string `json:"path"`
-			Kind     string `json:"kind"`
-			External bool   `json:"external"`
-		} `json:"imports"`
+		Imports []metaImport `json:"imports"`
 	} `json:"inputs"`
+}
+
+// metaImport is an import of an input of an esbuild metafile.
+type metaImport struct {
+	Path     string `json:"path"`
+	Kind     string `json:"kind"`
+	External bool   `json:"external"`
 }
 
 // appModule reports whether key, an input of the metafile, is one of the
@@ -151,20 +154,21 @@ type splitPlan struct {
 // import each other in a circle, which chunks that keep the order cannot
 // hold, or a module of the page other than entry awaits at the top, which a
 // chunk that imports the page's modules would wait for. awaits holds the
-// modules that await at the top.
+// modules that await at the top; quiet, the lazy ones that are quiet, as
+// quietModules finds them.
 //
 // The page's chunk has every module the entry reaches through static
 // imports: they all run before any import() can, so they stay one file, and
 // it runs them as it did before; if the entry awaits at the top, all but the
 // entry are a second file, which the entry imports first. Each module only an import() reaches, a lazy
 // one, belongs to the import()s whose modules reach it, its users. Lazy
-// modules with the same users that run next to each other, in the same order,
-// whichever of their users runs, make one chunk: so a chunk's modules all run
-// together, in a row, never with another chunk's in between. The chunk of a
-// module an import() starts imports, first, the chunks that run before its
-// own; one with other users too is started by a chunk of its own that imports
-// them all.
-func plan(meta *metaInputs, entry string, awaits map[string]bool) (*splitPlan, bool) {
+// modules with the same users make chunks as lazyChunks divides them: each
+// import() runs its chunks whole, one after another, which runs the modules
+// that are not quiet in the order they would run unbundled, and every module
+// after those it imports. The chunk of a module an import() starts imports,
+// first, the chunks that run before its own; one with other users too is
+// started by a chunk of its own that imports them all.
+func plan(meta *metaInputs, entry string, awaits, quiet map[string]bool) (*splitPlan, bool) {
 	page := meta.order(entry, nil)
 	inPage := map[string]bool{}
 	for _, key := range page {
@@ -238,53 +242,31 @@ func plan(meta *metaInputs, entry string, awaits map[string]bool) (*splitPlan, b
 		made.page[1] = true
 	}
 	pageChunks := len(made.chunks)
-	// Runs of modules with the same users, in the order of their first
-	// user's, cut where any user runs another module between two of them.
-	groups := map[string][]string{}
-	for key, us := range users {
-		groups[strings.Join(us, "\x00")] = append(groups[strings.Join(us, "\x00")], key)
+	deps := map[string][]string{}
+	for key := range users {
+		deps[key] = slices.DeleteFunc(meta.imports(key, "import-statement"), func(dep string) bool { return inPage[dep] })
 	}
-	for _, sig := range slices.Sorted(maps.Keys(groups)) {
-		keys := groups[sig]
-		us := users[keys[0]]
-		slices.SortFunc(keys, func(a, b string) int { return at[us[0]][a] - at[us[0]][b] })
-		run := []string{keys[0]}
-		flush := func() {
-			made.chunks = append(made.chunks, chunk{stem: builtName(run[len(run)-1]), modules: run, reexport: -1})
-			for _, key := range run {
-				made.chunkOf[key] = len(made.chunks) - 1
-			}
+	chunks, runs := lazyChunks(orders, users, deps, quiet)
+	for _, modules := range chunks {
+		made.chunks = append(made.chunks, chunk{stem: builtName(modules[len(modules)-1]), modules: modules, reexport: -1})
+		for _, key := range modules {
+			made.chunkOf[key] = len(made.chunks) - 1
 		}
-		for i := 1; i < len(keys); i++ {
-			next := true
-			for _, u := range us {
-				next = next && at[u][keys[i]] == at[u][keys[i-1]]+1
-			}
-			if !next {
-				flush()
-				run = nil
-			}
-			run = append(run, keys[i])
-		}
-		flush()
 	}
-	sortChunks(made, pageChunks)
 	for _, start := range lazy {
-		var runs []int
-		for _, key := range orders[start] {
-			if c := made.chunkOf[key]; !slices.Contains(runs, c) {
-				runs = append(runs, c)
-			}
+		var loads []int
+		for _, c := range runs[start] {
+			loads = append(loads, pageChunks+c)
 		}
-		made.loads[start] = runs
-		own := runs[len(runs)-1] // holds start, which runs last
+		made.loads[start] = loads
+		own := loads[len(loads)-1] // holds start, which runs last
 		made.chunks[own].namespaces = append(made.chunks[own].namespaces, start)
 		if us := users[start]; len(us) == 1 && us[0] == start {
-			made.chunks[own].before = runs[:len(runs)-1]
+			made.chunks[own].before = loads[:len(loads)-1]
 			made.started[start] = own
 			continue
 		}
-		made.chunks = append(made.chunks, chunk{stem: udone + "/" + builtName(start), before: runs, reexport: own})
+		made.chunks = append(made.chunks, chunk{stem: udone + "/" + builtName(start), before: loads, reexport: own})
 		made.started[start] = len(made.chunks) - 1
 	}
 	// What other chunks need of each chunk.
@@ -312,18 +294,6 @@ func plan(meta *metaInputs, entry string, awaits map[string]bool) (*splitPlan, b
 		made.ids[key] = strconv.FormatInt(int64(i), 36)
 	}
 	return made, true
-}
-
-// sortChunks orders the chunks after the first n, the page's, by their
-// first module, so that the plan does not depend on the order of Go's maps.
-func sortChunks(made *splitPlan, n int) {
-	rest := made.chunks[n:]
-	slices.SortFunc(rest, func(a, b chunk) int { return strings.Compare(a.modules[0], b.modules[0]) })
-	for i, c := range rest {
-		for _, key := range c.modules {
-			made.chunkOf[key] = n + i
-		}
-	}
 }
 
 // bundles reports whether an import() in chunk k of a module of chunk owner
@@ -632,7 +602,11 @@ func splitStyles(meta *metaInputs, made *splitPlan, entry string) (page []string
 // its content, as the other files bundle writes, and the chunks import each
 // other through the import map, by made.mapped.
 func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, entry string, meta *metaInputs, made *bundled) (bool, error) {
-	p, ok := plan(meta, entry, made.awaits)
+	quiet, err := quietModules(ctx, c, env, appDir, outDir, meta, entry, made.awaits[entry])
+	if err != nil {
+		return false, err
+	}
+	p, ok := plan(meta, entry, made.awaits, quiet)
 	if !ok {
 		return false, nil
 	}
