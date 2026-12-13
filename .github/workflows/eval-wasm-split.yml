@@ -1,0 +1,34 @@
+# An experiment, not to merge: the size of a resolver-only module, and how
+# long wazero takes to ready it, against udone-solid.wasm.
+name: eval-wasm-split
+on:
+  push:
+    branches: [eval-wasm-split]
+permissions:
+  contents: read
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-1.95-${{ hashFiles('Cargo.lock') }}
+      - run: rustup toolchain install 1.95 --profile minimal --target wasm32-wasip1
+      - run: cargo +1.95 build --locked --release --target wasm32-wasip1
+      - name: Sizes
+        run: ls -l target/wasm32-wasip1/release/*.wasm
+      - name: Ready and resolve, each module
+        run: |
+          for m in udone-solid udone-resolve; do
+            echo "== $m"
+            UDONE_WASM="$PWD/target/wasm32-wasip1/release/$m.wasm" go test ./internal/wasm -run 'TestHelper_Resolve$' -count=1
+            UDONE_WASM="$PWD/target/wasm32-wasip1/release/$m.wasm" go test ./internal/wasm -run '^$' -bench 'Resolve_Start' -benchtime=10x -count=5
+          done
