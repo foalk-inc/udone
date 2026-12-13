@@ -108,6 +108,35 @@ func TestImportsOf(t *testing.T) {
 	}
 }
 
+func TestImportClauses(t *testing.T) {
+	tests := map[string]struct {
+		code string
+		want []string
+	}{
+		"one a line": {
+			code: "import { a } from \"x\";\nimport * as b from \"y\";\nconsole.log(a, b);\n",
+			want: []string{"{ a }|\"x\"", "* as b|\"y\""},
+		},
+		"a clause across lines": {
+			code: "import {\n  a,\n  b\n} from \"x\";\nlet c = 1;\n",
+			want: []string{"{\n  a,\n  b\n}|\"x\""},
+		},
+		"no import statement": {
+			code: "let a = 1; import(\"x\");\nimport(\"y\").then(f);\nconst s = \"import a from 'z'\";\n",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			for _, m := range importClauses(tt.code) {
+				got = append(got, tt.code[m[2]:m[3]]+"|"+tt.code[m[4]:m[5]])
+			}
+
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestReadSideEffects(t *testing.T) {
 	tree := t.TempDir()
 	apptest.Write(t, filepath.Join(tree, "none", "package.json"), `{"name":"none"}`)

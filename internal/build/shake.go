@@ -201,10 +201,38 @@ var (
 	// esbuild writes, without minifying, each import on a line of its own,
 	// its clause across several for a long list of names, an export * from
 	// as written, and the module's other exports in one list at the end.
-	importClause = regexp.MustCompile(`(?m)^import\s*([^"';]*?)\s*from\s*("(?:[^"\\\n]|\\.)*");?$`)
+	importClause = regexp.MustCompile(`(?m)\Aimport\s*([^"';]*?)\s*from\s*("(?:[^"\\\n]|\\.)*");?$`)
 	exportStar   = regexp.MustCompile(`(?m)^export\s*\*\s*from\s*("(?:[^"\\\n]|\\.)*");?$`)
 	exportList   = regexp.MustCompile(`(?m)^export\s*\{([^}]*)\};?\s*$`)
 )
+
+// importClauses finds each import with a clause in code, as esbuild writes
+// it without minifying, by its submatches' indexes as
+// FindAllStringSubmatchIndex gives them. It tries importClause only where a
+// line starts with import: a pattern that starts at any line start would be
+// tried at every byte of the code.
+func importClauses(code string) [][]int {
+	var found [][]int
+	for at := 0; at < len(code); {
+		if strings.HasPrefix(code[at:], "import") {
+			if m := importClause.FindStringSubmatchIndex(code[at:]); m != nil {
+				for k := range m {
+					if m[k] >= 0 {
+						m[k] += at
+					}
+				}
+				found = append(found, m)
+				at = m[1]
+			}
+		}
+		next := strings.IndexByte(code[at:], '\n')
+		if next < 0 {
+			break
+		}
+		at += next + 1
+	}
+	return found
+}
 
 // readable is code as esbuild writes it without minifying, with every import
 // left as it is: one statement per line, as the patterns above read it, and
@@ -386,18 +414,21 @@ func importsOf(code []byte, target func(specifier string) (string, bool)) map[st
 		return taken
 	}
 	// What the imports of the stand-ins hold is no use of their names.
-	written := importClause.ReplaceAllStringFunc(string(result.OutputFiles[0].Contents), func(s string) string {
-		return strings.Repeat(" ", len(s))
-	})
+	blanked := result.OutputFiles[0].Contents
+	for _, m := range importClauses(string(blanked)) {
+		copy(blanked[m[0]:m[1]], bytes.Repeat([]byte(" "), m[1]-m[0]))
+	}
+	written := string(blanked)
+	read := reads(written, probePrefix)
 	for i, module := range order {
 		u := taken[module]
 		for j, name := range names[i] {
-			if members, value := reads(written, probeName(i, j)); value || len(members) > 0 || linked[module][name] {
-				u.add(name, members, value)
+			if r := read[probeName(i, j)]; r.value || len(r.members) > 0 || linked[module][name] {
+				u.add(name, r.members, r.value)
 			}
 		}
-		members, value := reads(written, probeName(i, len(names[i])))
-		u.whole = u.whole || value || len(members) > 0
+		r := read[probeName(i, len(names[i]))]
+		u.whole = u.whole || r.value || len(r.members) > 0
 	}
 	return taken
 }
@@ -406,9 +437,12 @@ func importsOf(code []byte, target func(specifier string) (string, bool)) map[st
 // the names the code imports: only the module's object names it.
 const probeWhole = "__udone_whole"
 
-// probeName is importsOf's name for the jth name of the ith module.
+// probePrefix starts each name of importsOf's, and probeName is its name for
+// the jth name of the ith module.
+const probePrefix = "__udone_probe_"
+
 func probeName(i, j int) string {
-	return fmt.Sprintf("__udone_probe_%d_%d", i, j)
+	return fmt.Sprintf("%s%d_%d", probePrefix, i, j)
 }
 
 // exportName is name as an import or export clause writes it.
@@ -453,22 +487,38 @@ func importBindings(clause string) map[string]string {
 	return bindings
 }
 
+// nameReads is what is done with a name: the members read of it, as string
+// of z.string, or value if anything else is done with it.
+type nameReads struct {
+	members []string
+	value   bool
+}
+
 // reads finds, in code that esbuild wrote without minifying, what is done
-// with the name, which nothing else in the code is called: the members read
-// of it, as string of z.string, or value if anything else is done with it.
-func reads(code, name string) (members []string, value bool) {
+// with each name that starts with prefix, which nothing else in the code is
+// called, in one pass over the code.
+func reads(code, prefix string) map[string]nameReads {
+	found := map[string]nameReads{}
 	for i := 0; ; {
-		j := strings.Index(code[i:], name)
+		j := strings.Index(code[i:], prefix)
 		if j < 0 {
-			return members, false
+			return found
 		}
-		at, end := i+j, i+j+len(name)
+		at, end := i+j, i+j+len(prefix)
+		for end < len(code) && identifierByte(code[end]) {
+			end++
+		}
 		i = end
-		if at > 0 && identifierByte(code[at-1]) || end < len(code) && identifierByte(code[end]) {
+		if at > 0 && identifierByte(code[at-1]) {
 			continue // part of a longer name
 		}
 		if at > 0 && (code[at-1] == '#' || code[at-1] == '.' && !strings.HasSuffix(code[:at], "...")) {
 			continue // a property of something else
+		}
+		name := code[at:end]
+		r := found[name]
+		if r.value {
+			continue
 		}
 		rest := strings.TrimPrefix(code[end:], "?")
 		if member, ok := strings.CutPrefix(rest, "."); ok {
@@ -477,11 +527,12 @@ func reads(code, name string) (members []string, value bool) {
 				n++
 			}
 			if n > 0 {
-				members = append(members, member[:n])
+				r.members = append(r.members, member[:n])
+				found[name] = r
 				continue
 			}
 		}
-		return nil, true
+		found[name] = nameReads{value: true}
 	}
 }
 
@@ -774,6 +825,7 @@ func (s *shaker) run(app [][]byte) ([]string, error) {
 			})
 		}
 		wg.Wait()
+		shaken := map[string][]byte{}
 		for i, module := range ready {
 			r := results[i]
 			switch {
@@ -789,9 +841,10 @@ func (s *shaker) run(app [][]byte) ([]string, error) {
 				modules[module].write(r.code)
 			}
 			if r.shaken {
-				s.read(module, r.code)
+				shaken[module] = r.code
 			}
 		}
+		s.readAll(shaken)
 		pending = slices.DeleteFunc(pending, func(m string) bool { return done[m] })
 	}
 	slices.Sort(dropped)
@@ -881,7 +934,8 @@ func (s *shaker) namespaceOf(module string, m *shakeable, name string) (string, 
 			return "", false, err
 		}
 		if local, ok := exportedNames(text)[name]; ok {
-			for _, im := range importClause.FindAllStringSubmatch(text, -1) {
+			for _, at := range importClauses(text) {
+				im := []string{text[at[0]:at[1]], text[at[2]:at[3]], text[at[4]:at[5]]}
 				taken, ok := importBindings(im[1])[local]
 				if !ok {
 					continue
