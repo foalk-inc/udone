@@ -191,7 +191,8 @@ export default function Commands() {
           same way, as <code>src/pages/Settings.1a2b3c4d.js</code>. They import each other by
           names the import map points at these files, as{" "}
           <code>@udone/chunk/src/pages/Settings.js</code>, so a change to one chunk renames only
-          that chunk, and index.html.
+          that chunk, and index.html. A chunk loads a style sheet only it imports by the sheet's
+          name with its hash too, so a returning visitor does not ask the host for that either.
         </p>
         <p>
           The output holds everything the page loads, packages included, so a host that serves from
@@ -209,6 +210,14 @@ export default function Commands() {
           first page loads none of it, nor the packages and style sheets only it imports. The{" "}
           <code>import()</code> loads it, and starts fetching its chunks, their packages and their
           style sheets at once; the chunk's modules run once its sheets have loaded.
+        </p>
+        <p>
+          What it fetches at once includes every package file the module reaches that the first
+          page has not loaded, not only the packages its chunks import: the files those import,
+          and theirs, which the browser would otherwise find one import at a time.{" "}
+          <code>tidy</code> lists them in js.importmap.json, under <code>lazy</code>, by the module
+          an <code>import()</code> loads, and the <code>import()</code> declares them with{" "}
+          <code>modulepreload</code> and their hashes, as index.html declares the first page's.
         </p>
         <p>
           The modules run in the order the browser would run them unbundled, and each runs once.
