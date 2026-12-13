@@ -34,7 +34,7 @@ type cdpReply struct {
 // dialCDP connects to the browser's endpoint, ws://…/devtools/browser/….
 // The connection lasts until ctx is done or close is called.
 func dialCDP(ctx context.Context, url string) (*cdp, error) {
-	conn, _, err := websocket.Dial(ctx, url, nil) //nolint:bodyclose // the library closes it
+	conn, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPClient: direct}) //nolint:bodyclose // the library closes it
 	if err != nil {
 		return nil, fmt.Errorf("connect to the browser: %w", err)
 	}

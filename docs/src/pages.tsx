@@ -3,6 +3,7 @@ import GettingStarted from "./GettingStarted.tsx";
 import Commands from "./Commands.tsx";
 import PackageManagement from "./PackageManagement.tsx";
 import DevServer from "./DevServer.tsx";
+import Testing from "./Testing.tsx";
 import Benchmarks from "./Benchmarks.tsx";
 import Plugins from "./Plugins.tsx";
 import Scope from "./Scope.tsx";
@@ -23,6 +24,7 @@ export const docsPages: readonly DocsPage[] = [
   { slug: "commands", title: "Commands", view: Commands },
   { slug: "packages", title: "Package management", view: PackageManagement },
   { slug: "dev-server", title: "Dev server and HMR", view: DevServer },
+  { slug: "testing", title: "Testing", view: Testing, since: "0.5.0" },
   { slug: "benchmarks", title: "Benchmarks", view: Benchmarks },
   { slug: "plugins", title: "Plugins", view: Plugins },
   { slug: "scope", title: "What udone does", view: Scope },

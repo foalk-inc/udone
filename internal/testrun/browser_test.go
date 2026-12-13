@@ -1,73 +1,11 @@
 package testrun
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestCandidates(t *testing.T) {
-	env := map[string]string{`ProgramFiles(x86)`: `C:\Program Files (x86)`, "LocalAppData": `C:\Users\u\AppData\Local`}
-
-	got := candidates("windows", func(name string) string { return env[name] })
-
-	assert.Equal(t, []string{
-		`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
-		`C:\Users\u\AppData\Local\Google\Chrome\Application\chrome.exe`,
-		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
-	}, got, "the paths below ProgramFiles, which is not set, are left out")
-	assert.Empty(t, candidates("linux", func(string) string { return "" }))
-}
-
-func TestFindBrowser(t *testing.T) {
-	edge := `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`
-	tests := map[string]struct {
-		name    string
-		goos    string
-		files   []string
-		path    map[string]string // on the PATH, by name
-		want    string
-		wantErr string
-	}{
-		"installed":                 {goos: "windows", files: []string{edge}, want: edge},
-		"on the PATH":               {goos: "linux", path: map[string]string{"chromium": "/usr/bin/chromium"}, want: "/usr/bin/chromium"},
-		"installed before the PATH": {goos: "windows", files: []string{edge}, path: map[string]string{"chrome": `C:\bin\chrome.exe`}, want: edge},
-		"named by path":             {name: "/opt/c/chrome", goos: "linux", files: []string{"/opt/c/chrome"}, want: "/opt/c/chrome"},
-		"named, on the PATH":        {name: "msedge", goos: "linux", path: map[string]string{"msedge": "/usr/bin/msedge"}, want: "/usr/bin/msedge"},
-		"named, nowhere":            {name: "nope", goos: "linux", wantErr: "-browser nope: no such file"},
-		"none":                      {goos: "linux", wantErr: "no Chrome, Edge or Chromium found"},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			env := map[string]string{`ProgramFiles(x86)`: `C:\Program Files (x86)`}
-			stat := func(p string) error {
-				for _, f := range tt.files {
-					if f == p {
-						return nil
-					}
-				}
-				return errors.New("no such file")
-			}
-			lookPath := func(n string) (string, error) {
-				if p, ok := tt.path[n]; ok {
-					return p, nil
-				}
-				return "", errors.New("not found")
-			}
-
-			got, err := findBrowser(tt.name, tt.goos, func(n string) string { return env[n] }, stat, lookPath)
-
-			if tt.wantErr != "" {
-				assert.ErrorContains(t, err, tt.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
 
 func TestActivePort(t *testing.T) {
 	tests := map[string]struct {
@@ -90,4 +28,27 @@ func TestActivePort(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestBrowserArgs(t *testing.T) {
+	got := browserArgs("/tmp/p", []string{"--no-sandbox"})
+
+	assert.Contains(t, got, "--user-data-dir=/tmp/p")
+	assert.Contains(t, got, "--autoplay-policy=no-user-gesture-required")
+	assert.Contains(t, got, "--disable-background-timer-throttling")
+	assert.Contains(t, got, "--lang=en-US")
+	assert.Equal(t, []string{"--no-sandbox", "about:blank"}, got[len(got)-2:], "extra come last, before the page")
+}
+
+func TestPrefix(t *testing.T) {
+	p := &prefix{max: 5}
+
+	n, err := p.Write([]byte("abc"))
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+	n, err = p.Write([]byte("defgh"))
+	require.NoError(t, err)
+	assert.Equal(t, 5, n, "all of it is taken")
+
+	assert.Equal(t, "abcde", p.String())
 }

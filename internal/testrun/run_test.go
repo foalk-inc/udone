@@ -43,14 +43,50 @@ func TestFind_NoSrc(t *testing.T) {
 	assert.Empty(t, got)
 }
 
-// TestRun runs tests in the browser installed, and is skipped where there is
-// none.
-func TestRun(t *testing.T) {
-	if _, err := FindBrowser("", runtime.GOOS); err != nil {
+// testShell is chrome-headless-shell in udone's cache, where udone test
+// keeps it, fetched first if it is not there. The test is skipped if it
+// cannot be.
+func testShell(t *testing.T) string {
+	t.Helper()
+	cache := os.Getenv("UDONE_CACHE")
+	if cache == "" {
+		dir, err := os.UserCacheDir()
+		if err != nil {
+			t.Skip(err)
+		}
+		cache = filepath.Join(dir, "udone")
+	}
+	platform, err := shellPlatform(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
 		t.Skip(err)
 	}
+	s := shell{base: shellBase, version: shellVersion, platform: platform, sha256: shellSHA256[platform]}
+	exe, err := s.fetch(t.Context(), cache, func() { t.Logf("downloading chrome-headless-shell %s into %s", s.version, cache) })
+	if err != nil {
+		t.Skip(err)
+	}
+	return exe
+}
+
+// startTestShell starts chrome-headless-shell as udone test does, and
+// returns it with its DevTools endpoint.
+func startTestShell(ctx context.Context, t *testing.T) (*browser, string) {
+	t.Helper()
+	extra, _ := sandboxArgs(runtime.GOOS)
+	b, err := startBrowser(ctx, testShell(t), extra)
+	require.NoError(t, err)
+	endpoint, err := b.endpoint(ctx)
+	require.NoError(t, err)
+	return b, endpoint
+}
+
+// TestRun runs tests in chrome-headless-shell, which it connects to as to
+// the browser UDONE_BROWSER names.
+func TestRun(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
+	shell, endpoint := startTestShell(ctx, t)
+	defer func() { assert.NoError(t, shell.stop()) }()
 	app := apptest.App(t, map[string]string{
 		"index.html":  `<html><!-- importmap --><script type="module" src="/src/main.ts"></script></html>`,
 		"src/main.ts": `export const add = (a: number, b: number): number => a + b;`,
@@ -78,7 +114,7 @@ test("a real DOM and AudioContext", async () => {
 			Compiler: jsx.Compiler{}, Fetcher: npmtest.Client(t, ""), AppDir: app, CacheDir: cache, PkgDir: filepath.Join(cache, "tree"),
 			LockID: "lock-1", Packages: []npm.Package{}, Log: slog.New(slog.DiscardHandler),
 		},
-		Files: []string{"src/a_test.ts", "src/dom_test.ts"}, Timeout: time.Minute, Out: &out,
+		Files: []string{"src/a_test.ts", "src/dom_test.ts"}, Browser: endpoint, Timeout: time.Minute, Out: &out,
 	})
 
 	assert.ErrorIs(t, err, ErrFailed)
@@ -89,21 +125,17 @@ test("a real DOM and AudioContext", async () => {
 	assert.NotContains(t, got, "ran")
 	assert.Contains(t, got, "FAIL\tsrc/a_test.ts\t")
 	assert.Contains(t, got, "ok  \tsrc/dom_test.ts\t")
+	assert.NoError(t, shell.cdp.call(ctx, "Browser.getVersion", nil, nil), "the browser udone connected to is still running")
 }
 
 func TestBrowser_Stop(t *testing.T) {
-	exe, err := FindBrowser("", runtime.GOOS)
-	if err != nil {
-		t.Skip(err)
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	b, err := startBrowser(ctx, exe)
-	require.NoError(t, err)
+	b, _ := startTestShell(ctx, t)
 
 	require.NoError(t, b.stop())
 
-	_, err = os.Stat(b.profile)
+	_, err := os.Stat(b.profile)
 	assert.ErrorIs(t, err, os.ErrNotExist, "the profile is removed")
 	assert.True(t, b.cmd.ProcessState.Exited())
 }

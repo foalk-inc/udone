@@ -114,7 +114,7 @@ var commands = []string{"new", "dev", "build", "check", "test", "env", "tidy"}
 
 type config struct {
 	command, wasm, app, cache, cdn, addr, out, template    string
-	baseline, run, browser                                 string
+	baseline, run                                          string
 	minAge, timeout                                        time.Duration
 	parallel                                               int
 	update, verbose, check, browsers, webFeatures, offline bool
@@ -285,7 +285,6 @@ func parse(args []string, stderr io.Writer) (config, error) {
 		set.StringVar(&cfg.baseline, "baseline", "", "report each use of a web feature beyond this Baseline, and fail: widely, newly or a year, such as 2024")
 	case "test":
 		set.StringVar(&cfg.run, "run", "", "run only the tests whose names match this regular expression, in the syntax Go and JavaScript share")
-		set.StringVar(&cfg.browser, "browser", "", "the Chrome, Edge or Chromium to run the tests in, a path or a name on the PATH (default: the one installed)")
 		set.DurationVar(&cfg.timeout, "timeout", time.Minute, "fail a test file that has not finished in this time")
 		set.IntVar(&cfg.parallel, "parallel", 0, "how many test files run at once, each in a page of its own (default: up to 4)")
 	case "env":
@@ -564,7 +563,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 				Compiler: development, Production: production, Styles: watched, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir,
 				PkgDir: treeDir(cacheDir, lockID), LockID: lockID, Packages: packages, Declared: declared, Log: quiet,
 			},
-			Files: files, Run: cfg.run, Browser: cfg.browser, Timeout: cfg.timeout, Parallel: cfg.parallel, Verbose: cfg.verbose,
+			Files: files, Run: cfg.run, Browser: os.Getenv("UDONE_BROWSER"), Timeout: cfg.timeout, Parallel: cfg.parallel, Verbose: cfg.verbose,
 			Out: os.Stdout, Log: os.Stderr,
 		})
 	case "dev":

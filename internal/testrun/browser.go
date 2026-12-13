@@ -9,91 +9,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-// Where Chrome, Edge and Chromium install, by GOOS. Each path starts with
-// the environment variable it is below, if any, as $NAME.
-var installed = map[string][]string{
-	"windows": {
-		`$ProgramFiles\Google\Chrome\Application\chrome.exe`,
-		`$ProgramFiles(x86)\Google\Chrome\Application\chrome.exe`,
-		`$LocalAppData\Google\Chrome\Application\chrome.exe`,
-		`$ProgramFiles(x86)\Microsoft\Edge\Application\msedge.exe`,
-		`$ProgramFiles\Microsoft\Edge\Application\msedge.exe`,
-	},
-	"darwin": {
-		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-		"/Applications/Chromium.app/Contents/MacOS/Chromium",
-	},
-}
-
-// onPath are the names Chrome, Chromium and Edge go by on the PATH.
-var onPath = []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "microsoft-edge-stable", "chrome", "msedge"}
-
-// candidates are the paths a browser may be installed at on goos, in the
-// order they are tried, with the variables of getenv expanded. A path below
-// a variable that is not set is left out.
-func candidates(goos string, getenv func(string) string) []string {
-	var paths []string
-	for _, p := range installed[goos] {
-		if rest, ok := strings.CutPrefix(p, "$"); ok {
-			name, below, _ := strings.Cut(rest, `\`)
-			dir := getenv(name)
-			if dir == "" {
-				continue
-			}
-			p = dir + `\` + below
-		}
-		paths = append(paths, p)
-	}
-	return paths
-}
-
-// findBrowser is the executable of the browser named, a path or a name on
-// the PATH, or, when name is empty, of the first Chrome, Edge or Chromium
-// installed.
-func findBrowser(name, goos string, getenv func(string) string, stat func(string) error, lookPath func(string) (string, error)) (string, error) {
-	if name != "" {
-		if stat(name) == nil {
-			return name, nil
-		}
-		found, err := lookPath(name)
-		if err != nil {
-			return "", fmt.Errorf("-browser %s: no such file, and none of that name on the PATH", name)
-		}
-		return found, nil
-	}
-	for _, p := range candidates(goos, getenv) {
-		if stat(p) == nil {
-			return p, nil
-		}
-	}
-	for _, n := range onPath {
-		if found, err := lookPath(n); err == nil {
-			return found, nil
-		}
-	}
-	return "", errors.New("no Chrome, Edge or Chromium found: install one, or pass -browser with the path of its executable")
-}
-
-// FindBrowser is findBrowser on this machine.
-func FindBrowser(name, goos string) (string, error) {
-	return findBrowser(name, goos, os.Getenv, func(p string) error {
-		info, err := os.Stat(p)
-		if err == nil && info.IsDir() {
-			return errors.New("a directory")
-		}
-		return err
-	}, exec.LookPath)
-}
-
-// browser is a headless Chromium with a profile of its own, driven over
-// the DevTools protocol.
+// browser is a headless Chromium driven over the DevTools protocol: one
+// udone started, with a profile of its own, or one it connected to.
 type browser struct {
-	cmd     *exec.Cmd
+	cmd     *exec.Cmd     // nil for a browser udone connected to
 	exited  chan struct{} // closed once the process has ended
+	stderr  *prefix       // what the browser printed first
 	profile string
 	cdp     *cdp
 	untie   func() // ends what is left of the browser's processes
@@ -105,8 +30,9 @@ type browser struct {
 // the background are not slowed, since tests run in several at once. The
 // language is English whatever the machine's, so that what a test gets of
 // Intl and navigator.language does not change from one machine to another.
-func browserArgs(dir string) []string {
-	return []string{
+// extra come last, such as the sandbox's.
+func browserArgs(dir string, extra []string) []string {
+	args := []string{
 		"--headless",
 		"--user-data-dir=" + dir,
 		"--remote-debugging-port=0",
@@ -121,22 +47,24 @@ func browserArgs(dir string) []string {
 		"--disable-renderer-backgrounding",
 		"--autoplay-policy=no-user-gesture-required",
 		"--lang=en-US",
-		"about:blank",
 	}
+	return append(append(args, extra...), "about:blank")
 }
 
-// startBrowser starts the browser at exe, headless with a new profile, and
-// connects to it. stop ends it and removes the profile, also when it fails
-// to start.
-func startBrowser(ctx context.Context, exe string) (*browser, error) {
+// startBrowser starts the browser at exe, headless with a new profile and
+// the arguments extra, and connects to it. stop ends it and removes the
+// profile, also when it fails to start.
+func startBrowser(ctx context.Context, exe string, extra []string) (*browser, error) {
 	profile, err := os.MkdirTemp("", "udone-browser-*")
 	if err != nil {
 		return nil, err
 	}
-	b := &browser{profile: profile, exited: make(chan struct{})}
+	b := &browser{profile: profile, exited: make(chan struct{}), stderr: &prefix{max: 4 << 10}}
 	// Not CommandContext: stop asks the browser to close first, so that it
 	// lets go of the profile.
-	b.cmd = exec.Command(exe, browserArgs(profile)...)
+	b.cmd = exec.Command(exe, browserArgs(profile, extra)...)
+	b.cmd.Stderr = b.stderr       // a library the system lacks, say
+	b.cmd.WaitDelay = time.Second // for its helpers, which share stderr
 	if err := b.cmd.Start(); err != nil {
 		return nil, errors.Join(fmt.Errorf("start %s: %w", exe, err), b.stop())
 	}
@@ -177,7 +105,11 @@ func (b *browser) endpoint(ctx context.Context) (string, error) {
 		}
 		select {
 		case <-b.exited:
-			return "", fmt.Errorf("the browser exited (%s) before it listened", b.cmd.ProcessState)
+			said := strings.TrimSpace(b.stderr.String())
+			if said != "" {
+				said = ":\n" + said
+			}
+			return "", fmt.Errorf("the browser exited (%s) before it listened%s", b.cmd.ProcessState, said)
 		case <-ctx.Done():
 			return "", fmt.Errorf("the browser did not listen for the DevTools protocol: %w", ctx.Err())
 		case <-tick.C:
@@ -226,8 +158,15 @@ func (b *browser) open(ctx context.Context, url string) (func(), error) {
 const browserStopTimeout = 5 * time.Second
 
 // stop closes the browser, kills it if it does not close, and removes its
-// profile, failing if it cannot.
+// profile, failing if it cannot. A browser udone connected to is left
+// running: stop only disconnects.
 func (b *browser) stop() error {
+	if b.cmd == nil {
+		if b.cdp != nil {
+			b.cdp.close()
+		}
+		return nil
+	}
 	if b.cmd != nil && b.cmd.Process != nil {
 		if b.cdp != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -259,4 +198,26 @@ func removeAll(dir string) error {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return fmt.Errorf("remove the browser's profile: %w", err)
+}
+
+// prefix keeps the first max bytes written to it.
+type prefix struct {
+	mu  sync.Mutex
+	max int
+	buf []byte
+}
+
+func (p *prefix) Write(data []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if room := p.max - len(p.buf); room > 0 {
+		p.buf = append(p.buf, data[:min(room, len(data))]...)
+	}
+	return len(data), nil
+}
+
+func (p *prefix) String() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return string(p.buf)
 }

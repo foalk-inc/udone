@@ -41,7 +41,7 @@ const commands: readonly Command[] = [
   {
     name: "test",
     body:
-      'Runs the app\'s tests in a real browser, headless: the files below src named as a_test.ts, a.test.tsx or a.spec.ts. A test imports its API, import { test } from "udone:test", whose test takes what Deno.test takes: test(name, fn), test({ name, fn, ignore, only }), and t.step(name, fn) inside, all of them async if need be; so a Deno test moves by replacing Deno.test( with test( and adding the import. Assertions are the app\'s own, such as @std/assert. The tests and what they import are compiled and served as dev serves the app, so they run on the DOM, AudioContext, fetch and the rest of the browser as the page has them. Each file runs in a page of its own, with storage of its own, up to four at once. It prints how the tests went as go test does, ok or FAIL for each file and the tests that failed with their stacks and what they logged, and exits with 1 when one failed. The browser is the Chrome, Edge or Chromium installed, or -browser; udone starts it with a profile of its own, in English, and stops it and removes the profile when it ends, also on Ctrl-C. A file that imports what js.lock does not have fails alone, saying so. Needs js.lock, as dev does. For now it reads no files: a test that needs the file system stays with deno test.',
+      'Runs the app\'s tests in a real browser, headless: the files below src named as a_test.ts, a.test.tsx or a.spec.ts. A test imports its API, import { test } from "udone:test", whose test takes what Deno.test takes: test(name, fn), test({ name, fn, ignore, only }), and t.step(name, fn) inside, all of them async if need be; so a Deno test moves by replacing Deno.test( with test( and adding the import. Assertions are the app\'s own, such as @std/assert. The tests and what they import are compiled and served as dev serves the app, so they run on the DOM, AudioContext, fetch and the rest of the browser as the page has them. Each file runs in a page of its own, with storage of its own, up to four at once. It prints how the tests went as go test does, ok or FAIL for each file and the tests that failed with their stacks and what they logged, and exits with 1 when one failed. The browser is chrome-headless-shell from Chrome for Testing, at a version udone pins with the SHA-256 of each platform\'s build: the first run downloads it, about 130 MB, checks it and keeps it in the cache, and -offline uses that one. udone starts it with a profile of its own, in English, and stops it and removes the profile when it ends, also on Ctrl-C. The one setting UDONE_BROWSER, the DevTools endpoint of a running Chromium (http://host:port or ws://…), runs the tests there instead, with the flags it was started with. See Testing. A file that imports what js.lock does not have fails alone, saying so. Needs js.lock, as dev does. For now it reads no files: a test that needs the file system stays with deno test.',
     since: "0.5.0",
   },
   {
@@ -112,12 +112,6 @@ const flags = [
     name: "-run",
     value: "regexp",
     body: "test only: run only the tests whose names match this regular expression, in the syntax Go and JavaScript share.",
-    since: "0.5.0",
-  },
-  {
-    name: "-browser",
-    value: "path",
-    body: "test only: the Chrome, Edge or Chromium to run the tests in, a path or a name on the PATH. Default: the one installed.",
     since: "0.5.0",
   },
   {

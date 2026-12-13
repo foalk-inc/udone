@@ -26,10 +26,13 @@ import (
 // Options say what to test and how.
 type Options struct {
 	// Dev is the app, as udone dev serves it; its Tests are set by Run.
-	Dev     dev.Options
-	Files   []string // the test files, relative to the app, slash-separated
-	Run     string   // a regular expression the names of the tests to run match
-	Browser string   // the executable; empty: found
+	Dev   dev.Options
+	Files []string // the test files, relative to the app, slash-separated
+	Run   string   // a regular expression the names of the tests to run match
+	// Browser is UDONE_BROWSER, the DevTools endpoint of a running browser
+	// to run the tests in. Empty: udone starts chrome-headless-shell, which
+	// it keeps in Dev.CacheDir.
+	Browser string
 	// Timeout ends a test file's page that has not finished by then.
 	Timeout  time.Duration
 	Parallel int // pages at once; 0: up to 4, fewer on fewer CPUs
@@ -100,9 +103,11 @@ func Run(ctx context.Context, o Options) (err error) {
 	if _, err := regexp.Compile(o.Run); err != nil {
 		return fmt.Errorf("-run: %w", err)
 	}
-	exe, err := FindBrowser(o.Browser, runtime.GOOS)
-	if err != nil {
-		return err
+	var endpoint *url.URL
+	if o.Browser != "" {
+		if endpoint, err = parseEndpoint(o.Browser); err != nil {
+			return err
+		}
 	}
 	parallel := o.Parallel
 	if parallel <= 0 {
@@ -132,16 +137,24 @@ func Run(ctx context.Context, o Options) (err error) {
 	go func() { served <- dev.Serve(ctx, ln, serveOptions) }()
 	defer func() {
 		cancel()
-		err = errors.Join(err, <-served)
+		if e := <-served; !errors.Is(e, context.Canceled) { // canceled just above
+			err = errors.Join(err, e)
+		}
 	}()
 
 	// The browser starts while the server makes its import map.
-	b, err := startBrowser(ctx, exe)
+	b, err := o.browser(ctx, endpoint)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, b.stop()) }()
-	o.logf("browser %s started in %s", filepath.Base(exe), time.Since(start).Round(time.Millisecond))
+	if o.Verbose {
+		var version struct {
+			Product string `json:"product"`
+		}
+		_ = b.cdp.call(ctx, "Browser.getVersion", nil, &version) // not actionable: only for the log
+		o.logf("browser %s ready in %s", version.Product, time.Since(start).Round(time.Millisecond))
+	}
 	select {
 	case <-ready:
 		o.logf("server ready in %s", time.Since(start).Round(time.Millisecond))
@@ -192,6 +205,36 @@ func Run(ctx context.Context, o Options) (err error) {
 	return nil
 }
 
+// browser connects to the browser at endpoint, or, if it is nil, starts
+// chrome-headless-shell, fetching it first if the cache lacks it.
+func (o Options) browser(ctx context.Context, endpoint *url.URL) (*browser, error) {
+	if endpoint != nil {
+		return connectBrowser(ctx, endpoint)
+	}
+	platform, err := shellPlatform(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return nil, err
+	}
+	s := shell{base: shellBase, version: shellVersion, platform: platform, sha256: shellSHA256[platform]}
+	start := time.Now()
+	fetched := false
+	exe, err := s.fetch(ctx, o.Dev.CacheDir, func() {
+		fetched = true
+		o.notef("downloading chrome-headless-shell %s for %s (about 130 MB, once)", s.version, s.platform)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if fetched {
+		o.logf("chrome-headless-shell downloaded, checked and unpacked in %s", time.Since(start).Round(time.Millisecond))
+	}
+	extra, why := sandboxArgs(runtime.GOOS)
+	if why != "" {
+		o.notef("the browser runs without its sandbox: %s", why)
+	}
+	return startBrowser(ctx, exe, extra)
+}
+
 // runFile runs the test file named file in a page of b, and waits until it
 // ends, times out or ctx is done.
 func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p *page) fileResult {
@@ -225,6 +268,13 @@ func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p
 	r.elapsed = time.Since(start)
 	r.events = p.said()
 	return r
+}
+
+// notef says what the user should know however the tests go.
+func (o Options) notef(format string, args ...any) {
+	if o.Log != nil {
+		_, _ = fmt.Fprintf(o.Log, "udone test: "+format+"\n", args...) // not actionable: only a note
+	}
 }
 
 func (o Options) logf(format string, args ...any) {
