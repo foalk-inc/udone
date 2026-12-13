@@ -73,6 +73,19 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Headings break into lines of even length, and no paragraph ends on a word
+   alone. */
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+p,
+li {
+  text-wrap: pretty;
+}
+
 a {
   color: var(--accent);
   text-decoration: none;
@@ -357,8 +370,10 @@ code {
 .install-command {
   margin: 0;
   padding: 1rem 1.25rem;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  /* One line, as it is typed: on a narrow screen it scrolls rather than
+     breaking a command in the middle. */
+  white-space: pre;
+  overflow-x: auto;
   color: var(--code-text);
   font-family: var(--font-mono);
   font-size: 0.9rem;
