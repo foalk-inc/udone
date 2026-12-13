@@ -118,13 +118,17 @@ func TestMake_PackageStyleSheet_Unsupported(t *testing.T) {
 			main: `import "greet/style.module.css";`, index: `export const greet = 1;`,
 			want: `src/main.ts imports "greet/style.module.css": CSS modules are not supported`,
 		},
+		"importing another package's sheet": {
+			main: `import "greet/themed.css";`, index: `export const greet = 1;`,
+			want: `greet/themed.css imports "base/theme.css", a style sheet of another package, which udone does not serve`,
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			app, pkgDir := bundlerApp(t)
 			for file, content := range map[string]string{
 				"package.json": `{"name": "greet", "version": "1.0.0"}`, "index.js": tt.index,
-				"style.css": `p {}`, "style.module.css": `.a {}`,
+				"style.css": `p {}`, "style.module.css": `.a {}`, "themed.css": `@import "base/theme.css";`,
 			} {
 				require.NoError(t, os.WriteFile(filepath.Join(pkgDir, "greet", file), []byte(content), 0o644))
 			}

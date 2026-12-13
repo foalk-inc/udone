@@ -513,6 +513,9 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		if inPackage && path.Ext(file) == ".css" {
 			// What the sheet refers to, such as its fonts, is served beside it.
 			for _, imp := range input.Imports {
+				if imp.Kind == "import-rule" && imp.External && !strings.Contains(imp.Path, ":") {
+					return nil, fmt.Errorf("%s imports %q, a style sheet of another package, which udone does not serve", file, imp.Path)
+				}
 				if imp.Kind != "url-token" {
 					continue // a sheet it imports is an input of its own
 				}
