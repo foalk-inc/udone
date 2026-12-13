@@ -71,7 +71,7 @@ export default function Footprint() {
         <Tree title="Vite with npm" entries={viteTree} />
         <Tree title="udone" entries={udoneTree} />
       </div>
-      <div class="footprint-copy">
+      <div>
         <h3 class="footprint-times">{times.toLocaleString("en")}× less on disk</h3>
         <p class="footprint-note">
           One new worktree of the same React app, shared caches not counted. Vite with pnpm, Bun

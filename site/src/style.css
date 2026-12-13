@@ -314,11 +314,6 @@ code {
   background: linear-gradient(transparent 84%, var(--dashi) 84%, var(--dashi) 91%, transparent 91%);
 }
 
-/* The product's name, so that it stands out in dimmed text. */
-.name {
-  color: var(--text);
-}
-
 .hero-lead {
   max-width: 34rem;
   margin: 1.5rem 0 2rem;
