@@ -483,6 +483,62 @@ func (d *Data) Requirements(uses []Use) ([]Requirement, error) {
 	return reqs, nil
 }
 
+// Summary is reqs in words: runs is the browsers that run the app, from
+// the version each needs, such as "Chrome 111, Edge 111, Safari 16.4", and
+// not is the browsers that no version of runs it, such as "Firefox". A
+// mobile browser that needs what its desktop one does, such as Safari on
+// iOS, goes without saying, and so does a browser that any version runs.
+func Summary(reqs []Requirement) (runs, not string) {
+	desktop := map[string]string{} // the version each desktop browser needs, by name
+	for _, r := range reqs {
+		desktop[r.Name] = r.Version
+	}
+	var yes, no []string
+	for _, r := range reqs {
+		if r.By == nil {
+			continue
+		}
+		if base, ok := desktopName(r.Name); ok {
+			if v, ok := desktop[base]; ok && v == r.Version {
+				continue
+			}
+		}
+		if r.Version == "" {
+			no = append(no, r.Name)
+			continue
+		}
+		yes = append(yes, r.Name+" "+r.Version)
+	}
+	return strings.Join(yes, ", "), strings.Join(no, ", ")
+}
+
+// RunsIn is a sentence of the browsers that run the app, from reqs, such as
+// "Runs in Chrome 111, Edge 111, Firefox 128, Safari 16.4", or "Runs in
+// Chrome 111; not in Firefox" when no version of Firefox runs it.
+func RunsIn(reqs []Requirement) string {
+	runs, not := Summary(reqs)
+	switch {
+	case runs == "" && not == "":
+		return "Runs in any browser"
+	case runs == "":
+		return "Runs in none of " + not
+	case not == "":
+		return "Runs in " + runs
+	}
+	return "Runs in " + runs + "; not in " + not
+}
+
+// desktopName is the name of the desktop browser that a mobile one, such
+// as "Chrome Android" or "Safari on iOS", is the mobile version of.
+func desktopName(name string) (string, bool) {
+	for _, suffix := range []string{" for Android", " Android", " on iOS"} {
+		if base, ok := strings.CutSuffix(name, suffix); ok {
+			return base, true
+		}
+	}
+	return "", false
+}
+
 // parseVersion reads a version of web-features, such as "15.4" or "≤79", as
 // its numbers.
 func parseVersion(v string) ([]int, error) {

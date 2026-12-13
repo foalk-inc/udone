@@ -309,3 +309,66 @@ func TestStatus_Brief(t *testing.T) {
 		})
 	}
 }
+
+func TestSummary(t *testing.T) {
+	by := &baseline.Use{File: "src/a.css", Line: 1, Col: 1}
+	req := func(name, version string, use *baseline.Use) baseline.Requirement {
+		return baseline.Requirement{Browser: baseline.Browser{Name: name}, Version: version, By: use}
+	}
+	tests := map[string]struct {
+		reqs      []baseline.Requirement
+		runs, not string
+	}{
+		"mobile browsers that need what their desktop ones do go unsaid": {
+			reqs: []baseline.Requirement{
+				req("Chrome", "111", by), req("Chrome Android", "111", by), req("Edge", "111", by),
+				req("Firefox", "128", by), req("Firefox for Android", "128", by),
+				req("Safari", "16.4", by), req("Safari on iOS", "16.4", by),
+			},
+			runs: "Chrome 111, Edge 111, Firefox 128, Safari 16.4",
+		},
+		"a mobile browser that needs another version is said": {
+			reqs: []baseline.Requirement{req("Safari", "16.4", by), req("Safari on iOS", "17", by)},
+			runs: "Safari 16.4, Safari on iOS 17",
+		},
+		"a browser no version will do": {
+			reqs: []baseline.Requirement{req("Chrome", "111", by), req("Firefox", "", by), req("Firefox for Android", "", by)},
+			runs: "Chrome 111",
+			not:  "Firefox",
+		},
+		"a browser any version will do goes unsaid": {
+			reqs: []baseline.Requirement{req("Chrome", "", nil), req("Safari", "16.4", by)},
+			runs: "Safari 16.4",
+		},
+		"none": {},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			runs, not := baseline.Summary(tt.reqs)
+
+			assert.Equal(t, tt.runs, runs)
+			assert.Equal(t, tt.not, not)
+		})
+	}
+}
+
+func TestRunsIn(t *testing.T) {
+	by := &baseline.Use{File: "src/a.css", Line: 1, Col: 1}
+	req := func(name, version string, use *baseline.Use) baseline.Requirement {
+		return baseline.Requirement{Browser: baseline.Browser{Name: name}, Version: version, By: use}
+	}
+	tests := map[string]struct {
+		reqs []baseline.Requirement
+		want string
+	}{
+		"versions":                     {reqs: []baseline.Requirement{req("Chrome", "111", by), req("Safari", "16.4", by)}, want: "Runs in Chrome 111, Safari 16.4"},
+		"a browser no version will do": {reqs: []baseline.Requirement{req("Chrome", "111", by), req("Firefox", "", by)}, want: "Runs in Chrome 111; not in Firefox"},
+		"no browser will do":           {reqs: []baseline.Requirement{req("Firefox", "", by)}, want: "Runs in none of Firefox"},
+		"any browser will do":          {reqs: []baseline.Requirement{req("Chrome", "", nil)}, want: "Runs in any browser"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, baseline.RunsIn(tt.reqs))
+		})
+	}
+}

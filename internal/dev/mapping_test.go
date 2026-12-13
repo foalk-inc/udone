@@ -134,10 +134,6 @@ func TestMapping_Edited(t *testing.T) {
 			},
 			main: main + `console.log("edited");`, walks: true, updated: true,
 		},
-		"the paths of tsconfig.json change, which may change what other modules import": {
-			files: map[string]string{"tsconfig.json": `{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}`},
-			main:  main + `console.log("edited");`, walks: true,
-		},
 		"a slow import, which only a walk tells is mended": {
 			slow: true, main: main + `console.log("edited");`, walks: true, updated: true,
 		},

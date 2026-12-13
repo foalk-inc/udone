@@ -24,7 +24,7 @@ const neovim = `vim.lsp.config("udonels", {
   cmd = function(dispatchers, config)
     return vim.lsp.rpc.start({ "udonels", config.root_dir }, dispatchers)
   end,
-  filetypes = { "typescript", "typescriptreact", "javascript", "javascriptreact" },
+  filetypes = { "typescript", "typescriptreact", "javascript", "javascriptreact", "css", "html" },
   root_markers = { "js.lock" },
 })
 vim.lsp.enable("udonels")`;
@@ -107,11 +107,12 @@ export default function GettingStarted() {
       <p>
         Your app's imports may be written as TypeScript resolves them with{" "}
         <code>moduleResolution: "bundler"</code>: without the extension (<code>./App</code>), naming
-        a folder for its index file (<code>./components</code>), or through an alias such as{" "}
-        <code>@/lib/utils</code>. Declare aliases where TypeScript reads them, in{" "}
-        <code>compilerOptions.paths</code> of your <code>tsconfig.json</code>, as Vite apps and
-        shadcn/ui do; udone reads nothing else of it. A browser loads exactly the file an import
-        names, so <code>dev</code> and <code>build</code> rewrite each one to the file it means.
+        a folder for its index file (<code>./components</code>), or from the app's root:{" "}
+        <code>/src/lib/utils</code> is the same file from every module, as the browser takes a URL
+        from the page. udone has no aliases and reads no <code>tsconfig.json</code>; an import
+        such as <code>@/lib/utils</code> is an error that says to write it from the root. A
+        browser loads exactly the file an import names, so <code>dev</code> and{" "}
+        <code>build</code> rewrite each one to the file it means.
         Packages are served as published.
       </p>
       <p data-since="0.5.0">
@@ -127,8 +128,9 @@ export default function GettingStarted() {
         <code>import styles from "./card.module.css"</code>, then{" "}
         <code>{"<p className={styles.title}>"}</code>. Each name becomes the file's own, as{" "}
         <code>card_1a2b3c4d_title</code>, the same in <code>dev</code> and in a build, so two files never
-        clash. Import it by default, as above; <code>composes</code> from another file, and Tailwind in a
-        CSS module, are not supported.
+        clash. Import it by default, as above: an import of one name, as{" "}
+        <code>{'import { title } from "./card.module.css"'}</code>, is an error that says so.{" "}
+        <code>composes</code> from another file, and Tailwind in a CSS module, are not supported.
       </p>
 
       <h2 data-since="0.5.0">Type errors</h2>
@@ -145,21 +147,27 @@ export default function GettingStarted() {
         <code>udone dev</code>{" "}
         checks too, in the background, and prints the errors whenever they change, as{" "}
         <code>type errors now: 2</code>{" "}
-        followed by the errors: the block printed last is where the app stands. The page never
-        waits for it. <code>-check=false</code> turns it off.
+        followed by the errors: the block printed last is where the app stands. It prints the
+        browsers that run the app too, whenever they change, as{" "}
+        <code>Runs in Chrome 123, Edge 123, Firefox 120, Safari 17.5</code>, as{" "}
+        <code>udone check -browsers</code> counts them. The page never waits for it.{" "}
+        <code>-check=false</code> turns it off.
       </p>
 
       <h2>Types in your editor</h2>
       <p data-since="0.5.0">
         Your editor gets the app's types from <code>udonels</code>, TypeScript 7's own language
         server with what <code>udone check</code> knows: the packages' types in udone's cache, how
-        your JSX compiles, your aliases and <code>preact-compat</code>. The app needs no{" "}
+        your JSX compiles and <code>preact-compat</code>. The app needs no{" "}
         <code>node_modules</code> and no file of udone's for it, and the errors it shows are those{" "}
         <code>check</code> prints. Hovering over a web feature, such as{" "}
         <code>document.startViewTransition</code>, also shows its Baseline, as caniuse.com does:
         how widely it is available and the first version of each browser that supports it. So
         does hovering over the CSS of a JSX <code>style</code>, such as{" "}
-        <code>containerType</code> in <code>style={"{{"}containerType: "inline-size"{"}}"}</code>. A
+        <code>containerType</code> in <code>style={"{{"}containerType: "inline-size"{"}}"}</code>,
+        and over the CSS of a style sheet, or of <code>index.html</code>'s <code>{"<style>"}</code>{" "}
+        and <code>style</code> attributes, when the editor starts <code>udonels</code> for those
+        files too. A
         completion notes it too, beside the name, when the feature is not yet widely available:{" "}
         <code>startViewTransition</code> comes with <code>Baseline 2025</code>, a feature not in
         every browser with <code>Limited availability</code>. udone downloads <code>udonels</code> beside itself the first
@@ -172,18 +180,24 @@ export default function GettingStarted() {
         <CodeBlock code={neovim} label="init.lua" />
       </div>
       <p data-since="0.5.0">
-        A <code>tsconfig.json</code> is yours to keep or not: udone reads its{" "}
-        <code>paths</code>, your aliases, and nothing else.
+        At the top of <code>index.html</code>, a code lens says which browsers run the whole app,
+        as <code>udone check -browsers</code> counts them: <code>Runs in Chrome 111, Edge 111,
+        Firefox 128, Safari 16.4</code>. An editor that shows code lenses shows it as text, and
+        asks for it again when you open or edit the page; in Neovim, call{" "}
+        <code>vim.lsp.codelens.refresh()</code>.
+      </p>
+      <p data-since="0.5.0">
+        udone reads no <code>tsconfig.json</code>: keep one for other tools if you like.
       </p>
       <p>
         Before 0.5.0, with <code>"udone": {"{"}"tsconfig": true{"}"}</code> in{" "}
         <code>package.json</code>, as the templates have it, udone wrote the app's{" "}
         <code>tsconfig.json</code> itself, pointing each import at its types in the cache;{" "}
         <code>tidy</code> wrote it, and <code>dev</code> kept it up to date. From 0.5.0, delete
-        that file, which udone says when it finds it, and the field; take{" "}
-        <code>/tsconfig.json</code> out of <code>.gitignore</code>. Aliases in{" "}
-        <code>udone.compilerOptions.paths</code> go into a <code>tsconfig.json</code> of your
-        own, under <code>compilerOptions.paths</code>.
+        that file and the field; take{" "}
+        <code>/tsconfig.json</code> out of <code>.gitignore</code>. Imports through the aliases
+        of <code>udone.compilerOptions.paths</code> are written from the app's root instead, as{" "}
+        <code>/src/lib/utils</code>.
       </p>
     </>
   );

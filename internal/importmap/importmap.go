@@ -284,7 +284,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 				if compat.Probing(args) {
 					return api.OnResolveResult{}, nil
 				}
-				// An alias of tsconfig.json names a file of the app, not a package.
+				// A package.json that names itself makes a bare specifier a file of the app.
 				if relPkg, err := filepath.Rel(pkgDir, args.Importer); err != nil || !filepath.IsLocal(relPkg) {
 					if rel, err := filepath.Rel(appDir, args.Importer); err == nil && filepath.IsLocal(rel) && args.Namespace == "file" {
 						if target, ok := resolveApp(args); ok {
@@ -798,7 +798,7 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 				if strings.Contains(args.Path, "://") || compat.Probing(args) {
 					return api.OnResolveResult{}, nil
 				}
-				// An alias of tsconfig.json names a file of the app, not a package.
+				// A package.json that names itself makes a bare specifier a file of the app.
 				if target, ok := resolveApp(args); ok {
 					return api.OnResolveResult{Path: target}, nil
 				}
