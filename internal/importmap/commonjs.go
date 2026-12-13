@@ -61,21 +61,6 @@ func (r *Map) Wrapper(specifier string) (string, bool) {
 	return b.String(), true
 }
 
-// ModuleWrapper is the wrapper of a CommonJS specifier whose file was
-// converted to an ES module that exports r, which runs the file once and
-// returns its module.exports; url is that module's, relative to the wrapper.
-// It exports what Wrapper does, and needs no loader.
-func (r *Map) ModuleWrapper(specifier, url string) (string, bool) {
-	if !slices.Contains(r.CommonJS, specifier) {
-		return "", false
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "import { r } from %q;\n", url)
-	b.WriteString("const m = r();\n")
-	r.ReExport(&b, r.Imports[specifier])
-	return b.String(), true
-}
-
 // ReExport writes the end of an ES module whose m is the module.exports of
 // the CommonJS file: the exports of a wrapper of that file.
 func (r *Map) ReExport(b *strings.Builder, file string) {

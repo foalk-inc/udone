@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/evanw/esbuild/pkg/api"
+	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -27,6 +28,96 @@ func TestStrict(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tt.want, strict([]byte(tt.source)))
+		})
+	}
+}
+
+func TestJoinedFiles(t *testing.T) {
+	tests := map[string]struct {
+		made importmap.Map
+		want map[string][]string
+	}{
+		"what only the entry reaches joins it": {
+			made: importmap.Map{
+				Imports:  map[string]string{"a": "a@1.0.0/index.js"},
+				CommonJS: []string{"a"},
+				Requires: map[string]map[string]string{
+					"a@1.0.0/index.js": {"./x.js": "a@1.0.0/x.js", "./y.js": "a@1.0.0/y.js"},
+					"a@1.0.0/x.js":     {"./y.js": "a@1.0.0/y.js"},
+					"a@1.0.0/y.js":     {"./data.json": "a@1.0.0/data.json"},
+				},
+			},
+			want: map[string][]string{"a@1.0.0/index.js": {"a@1.0.0/x.js", "a@1.0.0/y.js"}},
+		},
+		"what two entries reach keeps its own": {
+			made: importmap.Map{
+				Imports:  map[string]string{"a": "a@1.0.0/index.js", "a/b": "a@1.0.0/b.js"},
+				CommonJS: []string{"a", "a/b"},
+				Requires: map[string]map[string]string{
+					"a@1.0.0/index.js":  {"./shared.js": "a@1.0.0/shared.js"},
+					"a@1.0.0/b.js":      {"./shared.js": "a@1.0.0/shared.js"},
+					"a@1.0.0/shared.js": {"./deep.js": "a@1.0.0/deep.js"},
+					"a@1.0.0/deep.js":   {},
+				},
+			},
+			want: map[string][]string{
+				"a@1.0.0/index.js":  nil,
+				"a@1.0.0/b.js":      nil,
+				"a@1.0.0/shared.js": {"a@1.0.0/deep.js"},
+			},
+		},
+		"a file another package requires keeps its own": {
+			made: importmap.Map{
+				Imports:  map[string]string{"@s/a": "@s/a@1.0.0/index.js"},
+				CommonJS: []string{"@s/a"},
+				Requires: map[string]map[string]string{
+					"@s/a@1.0.0/index.js": {"b": "b@2.0.0/index.js", "./x.js": "@s/a@1.0.0/x.js"},
+					"@s/a@1.0.0/x.js":     {},
+					"b@2.0.0/index.js":    {"./y.js": "b@2.0.0/y.js"},
+					"b@2.0.0/y.js":        {},
+				},
+			},
+			want: map[string][]string{
+				"@s/a@1.0.0/index.js": {"@s/a@1.0.0/x.js"},
+				"b@2.0.0/index.js":    {"b@2.0.0/y.js"},
+			},
+		},
+		"a file an ES module imports keeps its own": {
+			made: importmap.Map{
+				Imports:  map[string]string{"ee": "ee@1.0.0/index.mjs"},
+				Relative: []string{"ee@1.0.0/index.js"},
+				Requires: map[string]map[string]string{
+					"ee@1.0.0/index.js": {"./impl.js": "ee@1.0.0/impl.js"},
+					"ee@1.0.0/impl.js":  {},
+				},
+			},
+			want: map[string][]string{"ee@1.0.0/index.js": {"ee@1.0.0/impl.js"}},
+		},
+		"a file nothing reaches keeps its own": {
+			made: importmap.Map{
+				Requires: map[string]map[string]string{"a@1.0.0/lone.js": {}},
+			},
+			want: map[string][]string{"a@1.0.0/lone.js": nil},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, joinedFiles(&tt.made))
+		})
+	}
+}
+
+func TestPackageDir(t *testing.T) {
+	tests := map[string]struct {
+		file string
+		want string
+	}{
+		"plain":  {file: "react@19.0.0/cjs/react.js", want: "react@19.0.0"},
+		"scoped": {file: "@s/a@1.0.0/index.js", want: "@s/a@1.0.0"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, packageDir(tt.file))
 		})
 	}
 }

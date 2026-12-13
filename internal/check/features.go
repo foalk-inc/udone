@@ -10,6 +10,7 @@ import (
 	"github.com/foalk-inc/udone/internal/tsgo/astnav"
 	"github.com/foalk-inc/udone/internal/tsgo/checker"
 	"github.com/foalk-inc/udone/internal/tsgo/compiler"
+	"github.com/foalk-inc/udone/internal/tsgo/core"
 	"github.com/foalk-inc/udone/internal/tsgo/scanner"
 )
 
@@ -52,10 +53,14 @@ func features(ctx context.Context, program *compiler.Program, app string, d *bas
 }
 
 // FeatureAt returns the status of the feature of the web platform that the
-// identifier at pos in file uses, if any, for an editor to show on hover.
+// identifier at pos in file uses, or the CSS of a JSX style attribute at pos
+// names, if any, for an editor to show on hover.
 // program is the app's, as Check or a language server builds it; pos is a
 // byte offset into file's text.
 func FeatureAt(ctx context.Context, program *compiler.Program, file *ast.SourceFile, pos int, d *baseline.Data) (baseline.Status, bool) {
+	if s, ok := styleAt(file, pos, d); ok {
+		return s, true
+	}
 	id := astnav.GetTouchingPropertyName(file, pos)
 	if id == nil || !ast.IsIdentifier(id) {
 		return baseline.Status{}, false
@@ -63,6 +68,44 @@ func FeatureAt(ctx context.Context, program *compiler.Program, file *ast.SourceF
 	c, done := program.GetTypeCheckerForFile(ctx, file)
 	defer done()
 	return finder{program: program, checker: c, data: d}.status(id)
+}
+
+// styleAt returns the status of the feature of CSS at pos in a JSX style
+// attribute of file, such as containerType or "inline-size" in
+// style={{containerType: "inline-size"}}: the use of jsxStyleUses whose
+// name pos touches, its start or just after its end, as for an identifier.
+func styleAt(file *ast.SourceFile, pos int, d *baseline.Data) (baseline.Status, bool) {
+	attr := astnav.GetTokenAtPosition(file, pos)
+	for attr != nil && !ast.IsJsxAttribute(attr) {
+		if ast.IsJsxOpeningLikeElement(attr) || ast.IsSourceFile(attr) {
+			return baseline.Status{}, false
+		}
+		attr = attr.Parent
+	}
+	if attr == nil {
+		return baseline.Status{}, false
+	}
+	text := file.Text()
+	for _, u := range jsxStyleUses(d, "", file, []byte(text), attr) {
+		start := scanner.GetECMAPositionOfLineAndUTF16Character(file, u.Line-1, core.UTF16Offset(u.Col-1))
+		if start < len(text) && (text[start] == '"' || text[start] == '\'' || text[start] == '`') {
+			start++ // a property named by a string: "container-type"
+		}
+		end := start
+		for end < len(text) && isNameByte(text[end]) {
+			end++
+		}
+		if start <= pos && pos <= end {
+			return u.Status, true
+		}
+	}
+	return baseline.Status{}, false
+}
+
+// isNameByte reports whether c may be part of a name of CSS, such as
+// "inline-size", or of a property of a style object, such as containerType.
+func isNameByte(c byte) bool {
+	return c == '-' || c == '_' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 }
 
 type finder struct {
@@ -125,8 +168,19 @@ func (f finder) status(id *ast.Node) (baseline.Status, bool) {
 // type the object's type extends, then by where it is declared. A member of
 // the global object, such as window.fetch, is also looked up as a global.
 func (f finder) keys(id *ast.Node, symbol *ast.Symbol) []string {
-	name := id.Text()
 	parent := id.Parent
+	switch {
+	case ast.IsPropertyAccessExpression(parent) && parent.Name() == id:
+		return f.memberKeys(parent.Expression(), id.Text(), symbol)
+	case symbol.Parent == nil: // a global, such as fetch or ResizeObserver
+		return globalKeys(id.Text(), ast.IsNewExpression(parent) && parent.Expression() == id)
+	}
+	return nil
+}
+
+// memberKeys are those that may name name, a member of object whose symbol
+// is symbol, most specific first, as keys says.
+func (f finder) memberKeys(object *ast.Node, name string, symbol *ast.Symbol) []string {
 	var keys []string
 	add := func(owner string) {
 		owner = strings.TrimSuffix(owner, "Constructor") // ArrayConstructor holds Array's statics
@@ -135,39 +189,42 @@ func (f finder) keys(id *ast.Node, symbol *ast.Symbol) []string {
 			keys = append(keys, "javascript.builtins.TypedArray."+name)
 		}
 	}
-	switch {
-	case ast.IsPropertyAccessExpression(parent) && parent.Name() == id:
-		object := parent.Expression()
-		if ast.IsIdentifier(object) {
-			if s := f.checker.GetSymbolAtLocation(object); s != nil && s.Parent == nil && f.inLib(s) {
-				add(object.Text()) // a global, such as console or CSS
-			}
-		} else if ast.IsPropertyAccessExpression(object) && ast.IsIdentifier(object.Expression()) {
-			if s := f.checker.GetSymbolAtLocation(object.Expression()); s != nil && s.Parent == nil && f.inLib(s) {
-				add(object.Expression().Text() + "." + object.Name().Text())
-			}
+	if ast.IsIdentifier(object) {
+		if s := f.checker.GetSymbolAtLocation(object); s != nil && s.Parent == nil && f.inLib(s) {
+			add(object.Text()) // a global, such as console or CSS
 		}
-		for _, owner := range f.typeNames(f.checker.GetTypeAtLocation(object)) {
-			add(owner)
+	} else if ast.IsPropertyAccessExpression(object) && ast.IsIdentifier(object.Expression()) {
+		if s := f.checker.GetSymbolAtLocation(object.Expression()); s != nil && s.Parent == nil && f.inLib(s) {
+			add(object.Expression().Text() + "." + object.Name().Text())
 		}
-		if symbol.Parent != nil {
-			if symbol.Parent.Parent != nil && symbol.Parent.Parent.Name != "" {
-				add(symbol.Parent.Parent.Name + "." + symbol.Parent.Name)
-			}
-			add(symbol.Parent.Name)
+	}
+	for _, owner := range f.typeNames(f.checker.GetTypeAtLocation(object)) {
+		add(owner)
+	}
+	if symbol.Parent != nil {
+		if symbol.Parent.Parent != nil && symbol.Parent.Parent.Name != "" {
+			add(symbol.Parent.Parent.Name + "." + symbol.Parent.Name)
 		}
-		// Declared by the global object itself, or by a mixin of it, such as
-		// WindowOrWorkerGlobalScope.
-		if symbol.Parent == nil || strings.HasSuffix(symbol.Parent.Name, "GlobalScope") {
-			keys = append(keys, "api."+name, "javascript.builtins."+name)
-		}
-	case symbol.Parent == nil: // a global, such as fetch or ResizeObserver
-		if ast.IsNewExpression(parent) && parent.Expression() == id {
-			add(name) // its constructor
-		}
+		add(symbol.Parent.Name)
+	}
+	// Declared by the global object itself, or by a mixin of it, such as
+	// WindowOrWorkerGlobalScope.
+	if symbol.Parent == nil || strings.HasSuffix(symbol.Parent.Name, "GlobalScope") {
 		keys = append(keys, "api."+name, "javascript.builtins."+name)
 	}
 	return keys
+}
+
+// globalKeys are those that may name the global name, its constructor first
+// when constructed. browser-compat-data names a global of window alone, such
+// as requestIdleCallback, by Window, and one of workers too, such as fetch,
+// by itself.
+func globalKeys(name string, constructed bool) []string {
+	var keys []string
+	if constructed {
+		keys = append(keys, "api."+name+"."+name, "javascript.builtins."+name+"."+name)
+	}
+	return append(keys, "api."+name, "javascript.builtins."+name, "api.Window."+name)
 }
 
 // typeNames are the names of t's interfaces from TypeScript's own

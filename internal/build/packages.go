@@ -69,21 +69,29 @@ func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map) (dir s
 		}
 	}
 	hosted = withoutForwarders(made, bodies)
-	direct := directEntries(hosted)
-	for file, body := range bodies {
-		if _, ok := hosted.Requires[file]; !ok {
-			continue // a forwarder
-		}
-		if codes[file], err = commonJSModule(m, file, body, hosted, direct[file]); err != nil {
+	required := requiredFiles(hosted)
+	modules := joinedFiles(hosted)
+	for file, joined := range modules {
+		if codes[file], err = commonJSModule(m, append([]string{file}, joined...), bodies, hosted, required[file]); err != nil {
 			return "", nil, err
 		}
 	}
-	hosted.CommonJS = slices.DeleteFunc(slices.Clone(hosted.CommonJS), func(specifier string) bool {
-		return direct[hosted.Imports[specifier]]
+	// A file joined to another's module is no file of the output.
+	for _, joined := range modules {
+		for _, f := range joined {
+			delete(hosted.Integrity, f)
+			delete(hosted.Requires, f)
+		}
+	}
+	hosted.Fetch = slices.DeleteFunc(hosted.Fetch, func(file string) bool {
+		_, ok := hosted.Integrity[file]
+		return !ok
 	})
-	// Each file of Relative now exports what its wrapper would, so the ES
-	// module that imports it needs no entry in the import map.
-	hosted.Relative = nil
+	// The file of each CommonJS specifier, and each file of Relative, now
+	// exports what its wrapper would, so the specifier loads it with no
+	// wrapper, and the ES module that imports it needs no entry in the
+	// import map.
+	hosted.CommonJS, hosted.Relative = nil, nil
 	whole := sha256.New()
 	for _, file := range slices.Sorted(maps.Keys(codes)) {
 		whole.Write(fmt.Appendf(nil, "%s\x00%d\x00", file, len(codes[file])))
@@ -191,24 +199,103 @@ func withoutForwarders(made *importmap.Map, bodies map[string][]byte) *importmap
 	return &hosted
 }
 
-// directEntries are the CommonJS files that specifiers name and no CommonJS
-// file requires. Only the specifiers' wrappers import their modules, so a
-// module that runs its file when the module itself runs, as each wrapper
-// does, runs it at the same moment.
-func directEntries(made *importmap.Map) map[string]bool {
+// requiredFiles are the files that a CommonJS file requires.
+func requiredFiles(made *importmap.Map) map[string]bool {
 	required := map[string]bool{}
 	for _, requires := range made.Requires {
 		for _, target := range requires {
 			required[target] = true
 		}
 	}
-	direct := map[string]bool{}
-	for _, specifier := range made.CommonJS {
-		if file := made.Imports[specifier]; !required[file] {
-			direct[file] = true
+	return required
+}
+
+// joinedFiles gives the module each CommonJS file is written in: it maps the
+// file each module is written as to the other files it holds, sorted. A file
+// keeps a module of its own if the page or an ES module imports it by its
+// URL, which a specifier or made.Relative tells, if a file of another package
+// requires it, or if more than one such module reaches it; any other file is
+// joined to the one module that reaches it, so that the page need not
+// request it alone. Files only join files of their own package, so the
+// output has no more of a package than the package itself holds, and a
+// file's code still runs only when it is first required.
+func joinedFiles(made *importmap.Map) map[string][]string {
+	own := map[string]bool{} // the files a module is written as
+	for file, requires := range made.Requires {
+		if exported(made, file) {
+			own[file] = true
+		}
+		for _, target := range requires {
+			if _, commonJS := made.Requires[target]; commonJS && packageDir(target) != packageDir(file) {
+				own[target] = true
+			}
 		}
 	}
-	return direct
+	for {
+		reached := map[string]string{} // a file -> the one module that reaches it, or "" for several
+		for _, file := range slices.Sorted(maps.Keys(own)) {
+			seen := map[string]bool{}
+			var walk func(string)
+			walk = func(f string) {
+				for _, target := range made.Requires[f] {
+					if _, commonJS := made.Requires[target]; !commonJS || own[target] || seen[target] {
+						continue
+					}
+					seen[target] = true
+					if by, ok := reached[target]; ok && by != file {
+						reached[target] = ""
+					} else {
+						reached[target] = file
+					}
+					walk(target)
+				}
+			}
+			walk(file)
+		}
+		// A file that several modules reach gets its own, but not one that
+		// only such files require, which may join that file's module then.
+		shared := map[string]bool{}
+		for f, requires := range made.Requires {
+			for _, target := range requires {
+				by, ok := reached[f]
+				if several, reachedTarget := reached[target]; reachedTarget && several == "" && (own[f] || ok && by != "") {
+					shared[target] = true
+				}
+			}
+		}
+		for f := range shared {
+			own[f] = true
+		}
+		if len(shared) > 0 {
+			continue
+		}
+		modules := map[string][]string{}
+		for file := range made.Requires {
+			switch by, ok := reached[file]; {
+			case own[file]:
+				if _, ok := modules[file]; !ok {
+					modules[file] = nil
+				}
+			case ok:
+				modules[by] = append(modules[by], file)
+			default:
+				modules[file] = nil // no module reaches it
+			}
+		}
+		for _, joined := range modules {
+			slices.Sort(joined)
+		}
+		return modules
+	}
+}
+
+// packageDir is the name@version directory that holds the package file.
+func packageDir(file string) string {
+	at := strings.Index(file[1:], "@") + 1 // a scope starts with @ too
+	if slash := strings.Index(file[at:], "/"); at > 0 && slash >= 0 {
+		return file[:at+slash]
+	}
+	return file
 }
 
 // isScript reports whether a package file is JavaScript, which hostPackages
@@ -305,89 +392,127 @@ func keep(name string, code []byte) {
 	}
 }
 
-// commonJSModule converts the CommonJS file to an ES module that the browser
-// loads like any other, so that it needs no loader: the module exports r,
-// which runs the file's code once, on the first call, and returns its
-// module.exports, as the loader's require does. It imports the r of each
-// CommonJS file the code can require, and the namespace of each ES module,
-// and its require returns those, so the code runs when it is first required,
-// as in Node. A file of made.Relative also exports what its wrapper would,
-// for the ES module that imports it.
+// commonJSModule converts CommonJS files to one ES module that the browser
+// loads like any other, so that it needs no loader. Each file's code runs
+// once, on the first call of its run function, which returns its
+// module.exports, as the loader's require does. The module imports the r of
+// each CommonJS file outside it that the code can require, and the namespace
+// of each ES module, and each file's require returns those, or calls the run
+// function of a file in the module, so the code runs when it is first
+// required, as in Node. The module is written as the first file, and exports
+// its run function as r if another file requires it. The other files are
+// those only the first one reaches, which joinedFiles gives.
 //
-// The code runs in a function with module, exports, require and process, as
-// the loader runs it. A file that starts with "use strict" is that function's
-// body; any other is the source of a new Function, as in the loader, since a
-// module is always strict. All r needs is hoisted, so that it works even when
-// a cycle of imports calls it before the module itself has run.
+// Each file's code runs in a function with module, exports, require and
+// process, as the loader runs it. A file that starts with "use strict" is
+// that function's body; any other is the source of a new Function, as in the
+// loader, since a module is always strict. All r needs is hoisted, so that it
+// works even when a cycle of imports calls it before the module itself has
+// run.
 //
-// A direct module, one that specifiers load with no wrapper, runs the code
-// when it runs itself and exports what the wrapper would instead of r.
+// The file of a CommonJS specifier, and a file of made.Relative, which an ES
+// module of its package imports by its URL, also export what a wrapper of the
+// file would, so that the specifier, or the ES module, loads the file itself
+// and not a wrapper too: that saves the page a request for each. Such a
+// module runs the code when it runs itself, as a bundler's does. If another
+// file requires it as well, the code runs when the first module that imports
+// it runs, rather than at that require, which only gets its exports: a
+// moment earlier, in the same evaluation of the modules, since the page
+// imports the specifier, or the ES module, anyway.
 //
-// body is the file's code, minified as CommonJS, and m minifies the module.
-func commonJSModule(m minifier, file string, body []byte, made *importmap.Map, direct bool) ([]byte, error) {
-	requires := made.Requires[file]
-	var b strings.Builder
-	var cases strings.Builder
-	for i, specifier := range slices.Sorted(maps.Keys(requires)) {
-		target := requires[specifier]
-		url := relativeURL(path.Dir(file), target)
-		quotedURL, _ := json.Marshal(url)
-		quotedSpec, _ := json.Marshal(specifier)
-		if _, commonJS := made.Requires[target]; commonJS {
-			fmt.Fprintf(&b, "import { r as __udone_%d } from %s;\n", i, quotedURL)
-			fmt.Fprintf(&cases, "case %s: return __udone_%d();\n", quotedSpec, i)
-		} else if path.Ext(target) == ".json" {
-			fmt.Fprintf(&b, "import __udone_%d from %s with { type: \"json\" };\n", i, quotedURL)
-			fmt.Fprintf(&cases, "case %s: return __udone_%d;\n", quotedSpec, i)
-		} else {
-			fmt.Fprintf(&b, "import * as __udone_%d from %s;\n", i, quotedURL)
-			fmt.Fprintf(&cases, "case %s: return __udone_%d;\n", quotedSpec, i)
+// bodies holds each file's code, minified as CommonJS, and m minifies the
+// module.
+func commonJSModule(m minifier, files []string, bodies map[string][]byte, made *importmap.Map, required bool) ([]byte, error) {
+	file := files[0]
+	index := make(map[string]int, len(files))
+	for i, f := range files {
+		index[f] = i
+	}
+	var head, b strings.Builder
+	imported := map[string]string{} // a file outside the module -> its local name
+	for i, f := range files {
+		requires := made.Requires[f]
+		var cases strings.Builder
+		for _, specifier := range slices.Sorted(maps.Keys(requires)) {
+			target := requires[specifier]
+			quotedSpec, _ := json.Marshal(specifier)
+			if j, ok := index[target]; ok {
+				fmt.Fprintf(&cases, "case %s: return __udone_run_%d();\n", quotedSpec, j)
+				continue
+			}
+			_, commonJS := made.Requires[target]
+			local, ok := imported[target]
+			if !ok {
+				local = fmt.Sprintf("__udone_import_%d", len(imported))
+				imported[target] = local
+				quotedURL, _ := json.Marshal(relativeURL(path.Dir(file), target))
+				switch {
+				case commonJS:
+					fmt.Fprintf(&head, "import { r as %s } from %s;\n", local, quotedURL)
+				case path.Ext(target) == ".json":
+					fmt.Fprintf(&head, "import %s from %s with { type: \"json\" };\n", local, quotedURL)
+				default:
+					fmt.Fprintf(&head, "import * as %s from %s;\n", local, quotedURL)
+				}
+			}
+			if commonJS {
+				fmt.Fprintf(&cases, "case %s: return %s();\n", quotedSpec, local)
+			} else {
+				fmt.Fprintf(&cases, "case %s: return %s;\n", quotedSpec, local)
+			}
 		}
-	}
-	name, err := json.Marshal(file)
-	if err != nil {
-		return nil, err
-	}
-	b.WriteString(`function __udone_require(specifier) {
+		name, err := json.Marshal(f)
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(&b, `function __udone_require_%[1]d(specifier) {
 switch (specifier) {
-` + cases.String() + `}
-var error = new Error("Cannot find module '" + specifier + "' from " + ` + string(name) + `);
+%[2]s}
+var error = new Error("Cannot find module '" + specifier + "' from " + %[3]s);
 error.code = "MODULE_NOT_FOUND";
 throw error;
 }
-var __udone_module;
-function __udone_run() {
-if (__udone_module === undefined) {
-__udone_module = { exports: {} };
-__udone_code.call(__udone_module.exports, __udone_module, __udone_module.exports, __udone_require, { env: { NODE_ENV: "production" } });
+var __udone_module_%[1]d;
+function __udone_run_%[1]d() {
+if (__udone_module_%[1]d === undefined) {
+__udone_module_%[1]d = { exports: {} };
+__udone_code_%[1]d.call(__udone_module_%[1]d.exports, __udone_module_%[1]d, __udone_module_%[1]d.exports, __udone_require_%[1]d, { env: { NODE_ENV: "production" } });
 }
-return __udone_module.exports;
+return __udone_module_%[1]d.exports;
 }
-`)
-	if direct {
-		b.WriteString("const m = __udone_run();\n")
-		made.ReExport(&b, file)
-	} else {
-		b.WriteString("export { __udone_run as r };\n")
-		if slices.Contains(made.Relative, file) {
-			// An ES module of the package imports the file by its URL, and
-			// so runs it then, as a bundler does.
-			b.WriteString("const m = __udone_run();\n")
-			made.ReExport(&b, file)
+`, i, cases.String(), name)
+		body := bodies[f]
+		if strict(body) {
+			fmt.Fprintf(&b, "function __udone_code_%d(module, exports, require, process) {\n%s\n}\n", i, body)
+			continue
 		}
-	}
-	head := b.String()
-	if strict(body) {
-		return m.minify(file, []byte(head+"function __udone_code(module, exports, require, process) {\n"+string(body)+"\n}\n"), api.FormatESModule)
-	}
-	quoted, err := json.Marshal(string(body))
-	if err != nil {
-		return nil, err
-	}
-	return m.minify(file, []byte(head+`function __udone_code(module, exports, require, process) {
-return new Function("module", "exports", "require", "process", `+string(quoted)+`).call(this, module, exports, require, process);
+		quoted, err := json.Marshal(string(body))
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(&b, `function __udone_code_%d(module, exports, require, process) {
+return new Function("module", "exports", "require", "process", %s).call(this, module, exports, require, process);
 }
-`), api.FormatESModule)
+`, i, quoted)
+	}
+	named := exported(made, file)
+	if required || !named {
+		b.WriteString("export { __udone_run_0 as r };\n")
+	}
+	if named {
+		b.WriteString("const m = __udone_run_0();\n")
+		made.ReExport(&b, file)
+	}
+	return m.minify(file, []byte(head.String()+b.String()), api.FormatESModule)
+}
+
+// exported reports whether the module of the CommonJS file exports what a
+// wrapper of it would: whether a CommonJS specifier names the file, or an ES
+// module imports it by its URL.
+func exported(made *importmap.Map, file string) bool {
+	return slices.Contains(made.Relative, file) || slices.ContainsFunc(made.CommonJS, func(specifier string) bool {
+		return made.Imports[specifier] == file
+	})
 }
 
 // strict reports whether JavaScript source starts with a "use strict"

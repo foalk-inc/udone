@@ -285,3 +285,20 @@ func TestStatus_Title(t *testing.T) {
 		})
 	}
 }
+
+func TestStatus_Brief(t *testing.T) {
+	tests := map[string]struct {
+		status baseline.Status
+		want   string
+	}{
+		"newly available, with its year":   {status: baseline.Status{Level: baseline.Newly, LowDate: "2025-10-14"}, want: "Baseline 2025"},
+		"newly available, with no date":    {status: baseline.Status{Level: baseline.Newly}, want: "Baseline"},
+		"not in every browser of Baseline": {status: baseline.Status{Level: baseline.Limited}, want: "Limited availability"},
+		"widely available: nothing to say": {status: baseline.Status{Level: baseline.Widely, LowDate: "2015-07-29"}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.status.Brief())
+		})
+	}
+}

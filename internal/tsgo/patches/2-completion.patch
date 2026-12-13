@@ -1,0 +1,81 @@
+diff --git a/internal/tsgo/lsp/server.go b/internal/tsgo/lsp/server.go
+index 869a522..2476c74 100644
+--- a/internal/tsgo/lsp/server.go
++++ b/internal/tsgo/lsp/server.go
+@@ -58,6 +58,9 @@ type ServerOptions struct {
+ 	// Hover, when set, gives Markdown to show after TypeScript's own hover,
+ 	// or nothing. (udone)
+ 	Hover func(ctx context.Context, languageService *ls.LanguageService, params *lsproto.HoverParams) string
++	// Completion, when set, may add to the items of TypeScript's completion
++	// list, in place. (udone)
++	Completion func(ctx context.Context, languageService *ls.LanguageService, params *lsproto.CompletionParams, items []*lsproto.CompletionItem)
+ }
+ 
+ func NewServer(opts *ServerOptions) *Server {
+@@ -81,6 +84,7 @@ func NewServer(opts *ServerOptions) *Server {
+ 		npmInstall:            opts.NpmInstall,
+ 		spawn:                 opts.Spawn,
+ 		hover:                 opts.Hover,
++		completion:            opts.Completion,
+ 		startWatchdog:         opts.SetParentProcessID,
+ 		initComplete:          make(chan struct{}),
+ 		progressDelay:         opts.ProgressDelay,
+@@ -255,6 +259,8 @@ type Server struct {
+ 	startWatchdog func(parentPID int)
+ 
+ 	flakeLogging lsproto.DiagnosticFlakeLogLevel
++
++	completion func(context.Context, *ls.LanguageService, *lsproto.CompletionParams, []*lsproto.CompletionItem) // udone
+ }
+ 
+ func (s *Server) Session() *project.Session { return s.session }
+@@ -2118,12 +2124,17 @@ func (s *Server) handleTypeDefinition(ctx context.Context, ls *ls.LanguageServic
+ }
+ 
+ func (s *Server) handleCompletion(ctx context.Context, languageService *ls.LanguageService, params *lsproto.CompletionParams) (lsproto.CompletionResponse, error) {
+-	return languageService.ProvideCompletion(
++	resp, err := languageService.ProvideCompletion(
+ 		ctx,
+ 		params.TextDocument.Uri,
+ 		params.Position,
+ 		params.Context,
+ 	)
++	if err != nil {
++		return resp, err
++	}
++	withCompletion(ctx, resp, s.completion, languageService, params) // udone
++	return resp, nil
+ }
+ 
+ func (s *Server) handleCompletionItemResolve(ctx context.Context, params *lsproto.CompletionItem, reqMsg *lsproto.RequestMessage) (lsproto.CompletionResolveResponse, error) {
+diff --git a/internal/tsgo/lsp/udone_completion.go b/internal/tsgo/lsp/udone_completion.go
+new file mode 100644
+index 0000000..164870d
+--- /dev/null
++++ b/internal/tsgo/lsp/udone_completion.go
+@@ -0,0 +1,25 @@
++package lsp
++
++// udone: adding to completions, for Server's completion option. Not
++// typescript-go's: internal/tsgo/patches/completion.patch adds it, and sync
++// applies that patch to each copy.
++
++import (
++	"context"
++
++	"github.com/foalk-inc/udone/internal/tsgo/ls"
++	"github.com/foalk-inc/udone/internal/tsgo/lsp/lsproto"
++)
++
++// withCompletion lets completion add to the items of resp, in place.
++func withCompletion(ctx context.Context, resp lsproto.CompletionResponse, completion func(context.Context, *ls.LanguageService, *lsproto.CompletionParams, []*lsproto.CompletionItem), languageService *ls.LanguageService, params *lsproto.CompletionParams) {
++	if completion == nil {
++		return
++	}
++	switch {
++	case resp.List != nil:
++		completion(ctx, languageService, params, resp.List.Items)
++	case resp.Items != nil:
++		completion(ctx, languageService, params, *resp.Items)
++	}
++}

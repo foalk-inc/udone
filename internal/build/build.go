@@ -119,9 +119,9 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 // file that joins the app's entries, if they are several, and the packages',
 // which the record lists with their hashes, so that the browser need not find
 // them one import at a time. That includes udone's own modules, the wrappers
-// of CommonJS specifiers and of barrels, and the CommonJS files, which
-// hostPackages made modules; those the record lists to fetch. Package files
-// are below prefix. The page's own scripts need no preload.
+// of barrels, and the CommonJS files, which hostPackages made modules; those
+// the record lists to fetch. Package files are below prefix. The page's own
+// scripts need no preload.
 func preloads(prefix string, scripts *bundled, made *importmap.Map, own ownModules) string {
 	var b strings.Builder
 	link := func(href, integrity string) {
@@ -133,9 +133,6 @@ func preloads(prefix string, scripts *bundled, made *importmap.Map, own ownModul
 	}
 	if !slices.Contains(slices.Collect(maps.Values(scripts.entries)), scripts.script) {
 		link("./"+scripts.script, "")
-	}
-	for _, specifier := range made.CommonJS {
-		link(own.url(importmap.WrapperPath(specifier)), "")
 	}
 	for _, specifier := range slices.Sorted(maps.Keys(made.Barrels)) {
 		link(own.url(importmap.BarrelPath(specifier)), "")
@@ -159,7 +156,7 @@ func builtName(name string) string {
 }
 
 // ownModules maps the path of each of udone's own modules below udone's
-// files, such as importmap.WrapperPath, to the name it is written as.
+// files, such as importmap.BarrelPath, to the name it is written as.
 type ownModules map[string]string
 
 // url is the URL of the module at path, relative to the page.
@@ -167,9 +164,9 @@ func (o ownModules) url(path string) string {
 	return "./" + udone + "/" + o[path]
 }
 
-// writeModules writes udone's own modules: a wrapper per CommonJS specifier,
-// which imports the module hostPackages made of its file below dir, and a
-// wrapper per barrel. Like the app's scripts, each is named by its content,
+// writeModules writes udone's own modules: a module per style sheet a
+// specifier names, which adds the sheet below dir to the page, and a wrapper
+// per barrel. Like the app's scripts, each is named by its content,
 // so that a host can keep it for good: a returning visit then revalidates
 // index.html alone.
 func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
@@ -177,13 +174,6 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 	write := func(path, code string) error {
 		own[path] = contentName(path, code)
 		return writeFile(outDir, udone+"/"+own[path], code)
-	}
-	for _, specifier := range made.CommonJS {
-		wrapper := udone + "/" + importmap.WrapperPath(specifier)
-		code, _ := made.ModuleWrapper(specifier, relativeURL(path.Dir(wrapper), dir+made.Imports[specifier])) // a CommonJS specifier has one
-		if err := write(importmap.WrapperPath(specifier), code); err != nil {
-			return nil, err
-		}
 	}
 	for _, specifier := range made.Styles {
 		module := udone + "/" + importmap.StylePath(specifier)

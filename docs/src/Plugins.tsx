@@ -93,11 +93,15 @@ export default function Plugins() {
         is always strict, so only such a file needs <code>unsafe-eval</code> in a built page.
       </p>
       <p data-since="0.5.0">
-        In a build, an import of a CommonJS file that no other file requires, such as{" "}
-        <code>react-dom/client</code>, points straight at that file's module, with no module of
-        udone's between: it runs the file's code when the page imports it, as the wrapper did, and
-        exports what the wrapper would. A file that another file requires, such as{" "}
-        <code>react</code>, keeps its wrapper.
+        In a build, an import of a CommonJS file, such as <code>react-dom/client</code>, points
+        straight at that file's module, with no module of udone's between: it runs the file's code
+        when the page imports it, as the wrapper did, and exports what the wrapper would. When
+        another file requires it too, as <code>react-dom</code> requires <code>react</code>, its
+        code runs when the first module that imports it runs, a moment before that require. The
+        CommonJS files that only one such module reaches, and only through files of its own
+        package, are written into it rather than as files of their own, so{" "}
+        <code>react-dom/client</code> is one request, not four; each file's code still runs when it
+        is first required.
       </p>
 
       <h2>preact-compat</h2>
