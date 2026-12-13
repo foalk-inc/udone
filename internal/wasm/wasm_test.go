@@ -2,6 +2,7 @@ package wasm_test
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"testing"
@@ -89,12 +90,43 @@ func TestHelper_Close(t *testing.T) {
 	assert.Error(t, err, "a closed helper must refuse work")
 }
 
+func TestHelper_Resolve(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	h := wasmtest.Helper(t)
+	lock, err := os.ReadFile("../../examples/react/js.lock")
+	require.NoError(t, err)
+	request, err := json.Marshal(map[string]any{
+		"reqs":       []string{"react@^19.3.1", "react-dom@^19.3.1", "react-refresh@^0.19.0", "@types/react@^19", "@types/react-dom@^19"},
+		"frozen":     true,
+		"lock":       string(lock),
+		"packuments": map[string]any{},
+	})
+	require.NoError(t, err)
+
+	path, _ := wasmtest.Paths(t)
+	binary, err := os.ReadFile(path)
+	require.NoError(t, err)
+	uncached := wasm.New(ctx, binary, "", slog.New(slog.DiscardHandler)) // no machine code cached: the interpreter
+	defer func() { assert.NoError(t, uncached.Close(ctx)) }()
+
+	interpreted, err := uncached.Resolve(ctx, request, true)
+	require.NoError(t, err)
+	compiled, err := h.Resolve(ctx, request, false)
+	require.NoError(t, err)
+
+	assert.Contains(t, string(interpreted), `"react@19.`)
+	assert.Equal(t, string(compiled), string(interpreted), "the interpreter answers as the machine code does")
+}
+
 func TestHelper_Resolve_NotWasm(t *testing.T) {
-	h := wasm.New(t.Context(), []byte("not wasm"), "", slog.New(slog.DiscardHandler))
+	for _, quick := range []bool{false, true} {
+		h := wasm.New(t.Context(), []byte("not wasm"), "", slog.New(slog.DiscardHandler))
 
-	_, err := h.Resolve(t.Context(), []byte(`{}`))
+		_, err := h.Resolve(t.Context(), []byte(`{}`), quick)
 
-	assert.ErrorContains(t, err, "compile wasm", "the module is compiled on first use")
+		assert.ErrorContains(t, err, "compile wasm", "the module is compiled on first use, quick %v", quick)
+	}
 }
 
 func TestHelper_Close_Unused(t *testing.T) {
@@ -120,4 +152,40 @@ func TestHelper_InvalidInputLeavesUsable(t *testing.T) {
 	code, err := h.Compile(ctx, "ok.tsx", []byte(`export const a: number = 1;`))
 	require.NoError(t, err)
 	assert.Contains(t, code, "export const a = 1;")
+}
+
+// BenchmarkHelper_Resolve_Start is what a frozen resolve costs a new process:
+// a new helper, the module made ready, one quick request.
+func BenchmarkHelper_Resolve_Start(b *testing.B) {
+	path, cache := wasmtest.Paths(b)
+	binary, err := os.ReadFile(path)
+	require.NoError(b, err)
+	lock, err := os.ReadFile("../../examples/react/js.lock")
+	require.NoError(b, err)
+	request, err := json.Marshal(map[string]any{
+		"reqs":   []string{"react@^19.3.1", "react-dom@^19.3.1", "react-refresh@^0.19.0", "@types/react@^19", "@types/react-dom@^19"},
+		"frozen": true, "lock": string(lock), "packuments": map[string]any{},
+	})
+	require.NoError(b, err)
+	warm := wasm.New(b.Context(), binary, cache, slog.New(slog.DiscardHandler))
+	_, err = warm.Resolve(b.Context(), request, false) // caches the machine code, and marks it
+	require.NoError(b, err)
+	require.NoError(b, warm.Close(b.Context()))
+
+	cases := map[string]func(b *testing.B) string{
+		"interpreter":              func(*testing.B) string { return "" },
+		"cached machine code":      func(*testing.B) string { return cache },
+		"machine code, not cached": func(b *testing.B) string { return b.TempDir() },
+	}
+	for name, cacheDir := range cases {
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				h := wasm.New(b.Context(), binary, cacheDir(b), slog.New(slog.DiscardHandler))
+				quick := name != "machine code, not cached" // as before: the machine code for every request
+				_, err := h.Resolve(b.Context(), request, quick)
+				require.NoError(b, err)
+				require.NoError(b, h.Close(b.Context()))
+			}
+		})
+	}
 }

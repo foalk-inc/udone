@@ -14,7 +14,7 @@ type fakeResolver struct{ answer string }
 
 var _ resolver = (*fakeResolver)(nil)
 
-func (f *fakeResolver) Resolve(context.Context, []byte) ([]byte, error) {
+func (f *fakeResolver) Resolve(context.Context, []byte, bool) ([]byte, error) {
 	return []byte(f.answer), nil
 }
 
