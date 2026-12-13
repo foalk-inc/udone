@@ -57,10 +57,6 @@ func (c Compiler) options(name string) api.TransformOptions {
 	return options
 }
 
-// CacheKey is all that Compile's output depends on besides the file's name
-// and source and the version of esbuild: the options it gives esbuild, here
-// for a .tsx file, since the name says the language. It is empty with
-// Refresh, whose output also depends on udone's own code.
 // Walk sets in o what makes esbuild's bundler read a file as c compiles it,
 // so that a walk of the app's imports need not compile each file and then
 // parse the result. It returns, by specifier, the names that c's output may
@@ -75,6 +71,10 @@ func (c Compiler) Walk(o *api.BuildOptions) map[string][]string {
 	return nil
 }
 
+// CacheKey is all that Compile's output depends on besides the file's name
+// and source and the version of esbuild: the options it gives esbuild, here
+// for a .tsx file, since the name says the language. It is empty with
+// Refresh, whose output also depends on udone's own code.
 func (c Compiler) CacheKey() string {
 	if c.Refresh && !c.Production {
 		return ""
