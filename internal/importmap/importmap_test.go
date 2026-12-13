@@ -689,6 +689,52 @@ func TestWalkApp_Static(t *testing.T) {
 	}, walked.Files, "every module read, the entry and what only an import() reaches included")
 }
 
+// compileOnly hides jsx.Compiler's Walk, so that WalkApp compiles each file
+// first, as it does for any other compiler.
+type compileOnly struct{ c jsx.Compiler }
+
+func (c compileOnly) Compile(ctx context.Context, name string, source []byte) (string, error) {
+	return c.c.Compile(ctx, name, source)
+}
+
+func TestWalkApp_ESBuildCompiler(t *testing.T) {
+	app := apptest.App(t, map[string]string{
+		"index.html": mainPage,
+		"src/main.tsx": `import { createRoot } from "react-dom/client";
+import type { ReactNode } from "react";
+import { unused } from "pkg-unused";
+import * as all from "pkg-all";
+import App from "./App.tsx";
+import "./style.css";
+import("./Lazy.jsx");
+const n: ReactNode = null;
+createRoot(document.body).render(<><App />{n}{all.x}</>);`,
+		"src/App.tsx":   `import { useState } from "react"; export default function App() { const [c] = useState(0); return <p>{c}</p>; }`,
+		"src/Lazy.jsx":  `export function Lazy() { return <div />; }`,
+		"src/util.ts":   `export const u = 1;`,
+		"src/style.css": `p {}`,
+	})
+	entries, err := importmap.Entries(app)
+	require.NoError(t, err)
+	compilers := map[string]jsx.Compiler{
+		"react":         {ImportSource: "react"},
+		"react refresh": {ImportSource: "react", Refresh: true},
+		"production":    {ImportSource: "react", Production: true},
+		"classic":       {},
+	}
+	for name, c := range compilers {
+		t.Run(name, func(t *testing.T) {
+			want, err := importmap.WalkApp(t.Context(), compileOnly{c}, app, entries)
+			require.NoError(t, err)
+
+			got, err := importmap.WalkApp(t.Context(), c, app, entries)
+
+			require.NoError(t, err)
+			assert.Equal(t, want, got, "the bundler reads the files as the compiler compiles them")
+		})
+	}
+}
+
 func TestReadModule(t *testing.T) {
 	app := apptest.App(t, map[string]string{
 		"src/main.tsx":    ``,

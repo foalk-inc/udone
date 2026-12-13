@@ -33,6 +33,15 @@ type compiler interface {
 	Compile(ctx context.Context, name string, source []byte) (string, error)
 }
 
+// esbuildCompiler is a compiler that is esbuild's own transform, as
+// jsx.Compiler is: WalkApp lets the bundler read the files with what Walk
+// sets, rather than compile each and parse what comes out, which parses it
+// twice. Walk returns, by specifier, the names the compiled code may import
+// beyond what the bundler's does.
+type esbuildCompiler interface {
+	Walk(o *api.BuildOptions) map[string][]string
+}
+
 // Record is js.importmap.json. Files are written as "name@version/path", which
 // is the same below the local prefix and below the CDN. dev and the dev
 // server use the embedded Map; build uses Production.
@@ -778,7 +787,8 @@ type App struct {
 func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (*App, error) {
 	var mu sync.Mutex
 	found := map[string]bool{}
-	result := api.Build(api.BuildOptions{
+	native, isNative := c.(esbuildCompiler)
+	options := api.BuildOptions{
 		EntryPoints:   entries,
 		AbsWorkingDir: appDir,
 		Bundle:        true, Write: false, Metafile: true, Outdir: "unused",
@@ -807,9 +817,16 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 				found[args.Path] = true
 				return api.OnResolveResult{Path: args.Path, External: true}, nil
 			})
-			b.OnLoad(api.OnLoadOptions{Filter: compiledFilter}, loader(ctx, c))
+			if !isNative {
+				b.OnLoad(api.OnLoadOptions{Filter: compiledFilter}, loader(ctx, c))
+			}
 		}}},
-	})
+	}
+	var added map[string][]string
+	if isNative {
+		added = native.Walk(&options)
+	}
+	result := api.Build(options)
 	if len(result.Errors) > 0 {
 		return nil, errors.New(result.Errors[0].Text)
 	}
@@ -823,6 +840,10 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 	}
 	app := &App{Imports: found, Files: inputs}
 	app.Names, app.Whole = importedNames(result.OutputFiles, inputs, found)
+	for specifier, names := range added {
+		found[specifier] = true
+		app.Names[specifier] = slices.Compact(slices.Sorted(slices.Values(append(app.Names[specifier], names...))))
+	}
 	return app, nil
 }
 

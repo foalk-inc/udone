@@ -57,6 +57,20 @@ func (c Compiler) options(name string) api.TransformOptions {
 	return options
 }
 
+// Walk sets in o what makes esbuild's bundler read a file as c compiles it,
+// so that a walk of the app's imports need not compile each file and then
+// parse the result. It returns, by specifier, the names that c's output may
+// import beyond what the bundler's does: with Refresh, react-refresh's
+// runtime, which c imports in a module with components.
+func (c Compiler) Walk(o *api.BuildOptions) map[string][]string {
+	options := c.options("x.tsx")
+	o.JSX, o.JSXImportSource, o.JSXDev = options.JSX, options.JSXImportSource, options.JSXDev
+	if c.Refresh && !c.Production {
+		return map[string][]string{refreshRuntime: {"default"}}
+	}
+	return nil
+}
+
 // CacheKey is all that Compile's output depends on besides the file's name
 // and source and the version of esbuild: the options it gives esbuild, here
 // for a .tsx file, since the name says the language. It is empty with
