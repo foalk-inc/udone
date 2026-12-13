@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -280,6 +281,49 @@ func TestHiddenAppPath(t *testing.T) {
 	for rel, want := range tests {
 		t.Run(rel, func(t *testing.T) {
 			assert.Equal(t, want, HiddenAppPath(rel))
+		})
+	}
+}
+
+func TestServedAppPath(t *testing.T) {
+	tests := map[string]struct {
+		rel    string
+		public bool
+		want   bool
+	}{
+		"page":                         {rel: "index.html", want: true},
+		"tool file":                    {rel: "deno.json", want: true},
+		"file of a folder":             {rel: "vite-plugins/x.ts", want: true},
+		"hidden file":                  {rel: "package.json", want: false},
+		"page with public":             {rel: "index.html", public: true, want: true},
+		"src with public":              {rel: "src", public: true, want: true},
+		"source with public":           {rel: "src/main.tsx", public: true, want: true},
+		"hidden source with public":    {rel: "src/.env", public: true, want: false},
+		"tool file with public":        {rel: "deno.json", public: true, want: false},
+		"other page with public":       {rel: "about.html", public: true, want: false},
+		"file of a folder with public": {rel: "vite-plugins/x.ts", public: true, want: false},
+		"public itself":                {rel: "public", public: true, want: false},
+		"name that starts with src":    {rel: "srcs/x.ts", public: true, want: false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, ServedAppPath(tt.rel, tt.public))
+		})
+	}
+}
+
+func TestHasPublic(t *testing.T) {
+	tests := map[string]struct {
+		app  fstest.MapFS
+		want bool
+	}{
+		"directory": {app: fstest.MapFS{"public/favicon.svg": {}}, want: true},
+		"file":      {app: fstest.MapFS{"public": {}}, want: false},
+		"none":      {app: fstest.MapFS{"index.html": {}}, want: false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, HasPublic(tt.app))
 		})
 	}
 }

@@ -27,6 +27,13 @@ export default function DevServer() {
           <code>build</code>. A plain <code>.js</code> and the other files under{" "}
           <code>src</code> are served as they are.
         </li>
+        <li data-since="0.5.0">
+          With a <code>public</code> directory, its files are served at the root as they are:{" "}
+          <code>public/favicon.svg</code> at <code>/favicon.svg</code>. Then nothing else of the
+          app's root is served but <code>index.html</code> and <code>src</code>; without one, the
+          rest of it is too, but <code>package.json</code>, the lockfiles and dotfiles.{" "}
+          <code>build</code> writes the same files.
+        </li>
         <li>Nothing is bundled. The browser loads each module as its own file.</li>
       </ul>
 

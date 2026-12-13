@@ -37,11 +37,24 @@ export default function FromVite() {
       </p>
       <CodeBlock code={marker} label="index.html" />
 
-      <h2>3. Move what is in public</h2>
+      <h2>3. public stays where it is</h2>
       <p>
-        Vite serves <code>public/vite.svg</code> at <code>/vite.svg</code>. udone serves the app's
-        directory as it is, so move such files beside <code>index.html</code>, or change the URLs to
-        name <code>/public/</code>.
+        As in Vite, <code>dev</code> serves <code>public/vite.svg</code> at <code>/vite.svg</code>,
+        and <code>build</code> writes it as <code>dist/vite.svg</code>, unchanged and under its own
+        name. With a <code>public</code> directory, nothing else of the app's root goes into{" "}
+        <code>dist</code> or to the browser but <code>index.html</code> and <code>src</code>, so the
+        tools' files beside them, such as <code>deno.json</code>, <code>README.md</code> or{" "}
+        <code>tsconfig.app.json</code>, stay home. Another page, such as <code>about.html</code>, or
+        a file the host reads, such as <code>_headers</code>, goes into <code>public</code> to be
+        served as it is.
+      </p>
+      <p>
+        <code>index.html</code>'s <code>/vite.svg</code> becomes <code>./vite.svg</code> in{" "}
+        <code>dist</code>, so the page finds it under any base path. A URL in your modules or style
+        sheets, such as <code>"/vite.svg"</code>, is left as it is, as in Vite: it names the host's
+        root, so it holds only when the app is served there. A file in <code>public/src</code>,{" "}
+        <code>public/@udone</code> or <code>public/index.html</code> would be served where udone
+        serves the app's own, and <code>build</code> stops naming it.
       </p>
 
       <h2>What stays behind</h2>

@@ -183,7 +183,17 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	page := s.page(prefix)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		rel := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
-		if rel != "" && rel != "." && !compat.HiddenAppPath(rel) {
+		public := compat.HasPublic(s.app)
+		if public && rel != "" && rel != "." {
+			// Served at the root as they are, before the app's own files, as
+			// build writes them.
+			if info, err := fs.Stat(s.app, compat.PublicDir+"/"+rel); err == nil && !info.IsDir() {
+				w.Header().Set("Cache-Control", "no-cache")
+				http.ServeFileFS(w, r, s.app, compat.PublicDir+"/"+rel)
+				return
+			}
+		}
+		if rel != "" && rel != "." && compat.ServedAppPath(rel, public) {
 			if info, err := fs.Stat(s.app, rel); err == nil && !info.IsDir() {
 				w.Header().Set("Cache-Control", "no-cache")
 				http.ServeFileFS(w, r, s.app, rel)

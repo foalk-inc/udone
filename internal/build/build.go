@@ -67,6 +67,10 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if err != nil {
 		return nil, err
 	}
+	public, err := publicFiles(appDir, outDir)
+	if err != nil {
+		return nil, err
+	}
 	// The bundle finds the packages the app imports, which spares a walk of
 	// the app's modules to check the record, but for when it cannot tell, or
 	// fails: then the walk's error comes first, as it would without the
@@ -110,6 +114,9 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 		return "./" + dir + file, integrity, ok
 	}
 	if err := copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf); err != nil {
+		return nil, err
+	}
+	if err := copyPublic(appDir, outDir, public); err != nil {
 		return nil, err
 	}
 	return env.Unset(), nil
@@ -192,7 +199,8 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 
 // copyApp writes the app's files into outDir, but for the modules that bundle
 // wrote into scripts, and inserts the import map into index.html. A
-// plain .js is copied too, for a URL may name it.
+// plain .js is copied too, for a URL may name it. With a public directory,
+// the app's files are index.html and what is below src.
 //
 // A style sheet under src is also written under a name that carries its
 // content's hash, as src/style.1a2b3c4d.css, which index.html links to, so
@@ -212,6 +220,7 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 	var page []byte                       // index.html, written once every style sheet's name is known
 	styleModules := map[string]bool{}     // style sheets a copied module imports
 	app := os.DirFS(appDir)
+	public := compat.HasPublic(app)
 	err := filepath.WalkDir(appDir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -220,7 +229,7 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 		if err != nil || rel == "." {
 			return err
 		}
-		if skipped(rel) || name == outDir {
+		if !compat.ServedAppPath(filepath.ToSlash(rel), public) || name == outDir {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
@@ -396,9 +405,59 @@ func walkedRecord(ctx context.Context, c compiler, appDir string, entries []stri
 	return nil
 }
 
-// skipped reports whether rel, relative to the app, stays out of the output.
-func skipped(rel string) bool {
-	return compat.HiddenAppPath(filepath.ToSlash(rel))
+// publicFiles lists the files of the app's public directory, relative to it,
+// which build writes at the root of outDir as they are; nil without one. A
+// file that would be served where the build writes one of its own is an
+// error, so that nothing is written before it is found.
+func publicFiles(appDir, outDir string) ([]string, error) {
+	dir := filepath.Join(appDir, compat.PublicDir)
+	if !compat.HasPublic(os.DirFS(appDir)) {
+		return nil, nil
+	}
+	var files []string
+	err := filepath.WalkDir(dir, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if name == outDir {
+			return filepath.SkipDir
+		}
+		if entry.IsDir() || !entry.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, name)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		switch first, _, _ := strings.Cut(rel, "/"); first {
+		case "index.html":
+			return errors.New("public/index.html and index.html both build to index.html")
+		case "src":
+			return fmt.Errorf("public/%s and the app's src both build to src/; move it out of public/src", rel)
+		case udone:
+			return fmt.Errorf("public/%s and udone's own files both build to %s/; move it out of public/%[2]s", rel, udone)
+		}
+		files = append(files, rel)
+		return nil
+	})
+	return files, err
+}
+
+// copyPublic writes the files of the app's public directory, named relative
+// to it, at the root of outDir, unchanged and under their own names, as a
+// page links them: public/favicon.svg as favicon.svg.
+func copyPublic(appDir, outDir string, files []string) error {
+	for _, file := range files {
+		content, err := os.ReadFile(filepath.Join(appDir, compat.PublicDir, filepath.FromSlash(file)))
+		if err != nil {
+			return err
+		}
+		if err := writeFile(outDir, file, string(content)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // clearOut empties outDir when it is inside the app. One outside the app may

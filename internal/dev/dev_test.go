@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -25,15 +26,16 @@ import (
 )
 
 // testServe runs Serve on a free port for an app that imports "greet", with
-// no cache. It returns the base URL, a way to stop it, and Serve's result.
-func testServe(tb testing.TB, ctx context.Context) (string, context.CancelFunc, <-chan error) {
+// no cache, and has files too, relative to it. It returns the base URL, a way
+// to stop it, and Serve's result.
+func testServe(tb testing.TB, ctx context.Context, files map[string]string) (string, context.CancelFunc, <-chan error) {
 	tb.Helper()
 	greet, _ := npmtest.Package(tb, "greet", "1.0.0", map[string]string{
 		"package.json": `{"name":"greet","version":"1.0.0","type":"module","main":"index.js"}`,
 		"index.js":     `export const hello = () => "hi";`,
 		"style.css":    `p { color: blue }`,
 	})
-	app := apptest.App(tb, map[string]string{
+	appFiles := map[string]string{
 		"index.html":          `<html><!-- importmap --><script type="module" src="/src/main.tsx"></script><script type="module" src="/src/styled.ts"></script></html>`,
 		"src/styled.ts":       `import "greet/style.css";`,
 		"src/main.tsx":        importsGreet,
@@ -41,7 +43,9 @@ func testServe(tb testing.TB, ctx context.Context) (string, context.CancelFunc, 
 		"src/card.module.css": `.title { color: green }`,
 		"src/util.ts":         `export const double = (n: number): number => n * 2;`,
 		"src/plain.js":        `export const plain = 1;`,
-	})
+	}
+	maps.Copy(appFiles, files)
+	app := apptest.App(tb, appFiles)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(tb, err)
 	ctx, stop := context.WithCancel(ctx)
@@ -93,7 +97,7 @@ func TestLocalHost(t *testing.T) {
 func TestServe_RefusesOtherHosts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	base, stop, _ := testServe(t, ctx)
+	base, stop, _ := testServe(t, ctx, nil)
 	defer stop()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/src/main.tsx", nil)
 	require.NoError(t, err)
@@ -112,7 +116,7 @@ func TestServe_RefusesOtherHosts(t *testing.T) {
 func TestServe(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
-	base, stop, done := testServe(t, ctx)
+	base, stop, done := testServe(t, ctx, nil)
 	defer stop()
 
 	tests := map[string]struct {
@@ -182,6 +186,53 @@ func TestServe(t *testing.T) {
 	}
 }
 
+func TestServe_Public(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	tools := map[string]string{"deno.json": `{}`, "README.md": "# app", "vite-plugins/x.ts": "export {};", "logo.svg": "<svg id=root/>"}
+	public := map[string]string{
+		"public/favicon.svg":                 "<svg/>",
+		"public/tags/a.svg":                  "<svg id=a/>",
+		"public/.well-known/assetlinks.json": "[]",
+		"public/logo.svg":                    "<svg id=public/>",
+		"public/src/main.tsx":                "not served",
+		"public/package.json":                `{"public":true}`,
+	}
+	tests := map[string]struct {
+		files      map[string]string
+		path       string
+		wantStatus int
+		wantBody   string
+	}{
+		"public file at the root":           {files: public, path: "/favicon.svg", wantStatus: http.StatusOK, wantBody: "<svg/>"},
+		"public file in a folder":           {files: public, path: "/tags/a.svg", wantStatus: http.StatusOK, wantBody: "<svg id=a/>"},
+		"public dotfile":                    {files: public, path: "/.well-known/assetlinks.json", wantStatus: http.StatusOK, wantBody: "[]"},
+		"public file before the app root's": {files: public, path: "/logo.svg", wantStatus: http.StatusOK, wantBody: "<svg id=public/>"},
+		"public file named as a hidden one": {files: public, path: "/package.json", wantStatus: http.StatusOK, wantBody: `{"public":true}`},
+		"src is the app's":                  {files: public, path: "/src/main.tsx", wantStatus: http.StatusOK, wantBody: `from "greet"`},
+		"not under /public/":                {files: public, path: "/public/favicon.svg", wantStatus: http.StatusNotFound},
+		"tool file with public":             {files: public, path: "/deno.json", wantStatus: http.StatusNotFound},
+		"file of a tool folder with public": {files: public, path: "/vite-plugins/x.ts", wantStatus: http.StatusNotFound},
+		"page with public":                  {files: public, path: "/", wantStatus: http.StatusOK, wantBody: `"greet":`},
+		"app root file without public":      {path: "/logo.svg", wantStatus: http.StatusOK, wantBody: "<svg id=root/>"},
+		"tool file without public":          {path: "/README.md", wantStatus: http.StatusOK, wantBody: "# app"},
+		"hidden file without public":        {path: "/package.json", wantStatus: http.StatusNotFound},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			files := maps.Clone(tools)
+			maps.Copy(files, tt.files)
+			base, stop, _ := testServe(t, ctx, files)
+			defer stop()
+
+			status, _, body := testGet(t, ctx, base+tt.path)
+
+			assert.Equal(t, tt.wantStatus, status)
+			assert.Contains(t, body, tt.wantBody)
+		})
+	}
+}
+
 func TestServer_Page_Refresh(t *testing.T) {
 	tests := map[string]struct {
 		refresh bool
@@ -216,7 +267,7 @@ func TestServer_Page_Refresh(t *testing.T) {
 func TestServe_StopsWithOpenHMRConnection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
-	base, stop, done := testServe(t, ctx)
+	base, stop, done := testServe(t, ctx, nil)
 	defer stop()
 	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(base, "http")+"/@udone/ws", nil)
 	require.NoError(t, err)

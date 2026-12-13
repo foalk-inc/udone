@@ -185,6 +185,29 @@ func HiddenAppPath(slashRel string) bool {
 	return false
 }
 
+// PublicDir is the directory of an app whose files dev serves and build
+// writes at the root as they are: public/favicon.svg at /favicon.svg.
+const PublicDir = "public"
+
+// HasPublic reports whether app, an app's directory, has a public directory.
+func HasPublic(app fs.FS) bool {
+	info, err := fs.Stat(app, PublicDir)
+	return err == nil && info.IsDir()
+}
+
+// ServedAppPath reports whether a slash-separated path relative to the app
+// directory goes into built output and to the dev server's static files.
+// With a public directory, which holds the files served at the root, that is
+// index.html and what is below src alone: the rest of the app's root, such as
+// deno.json, README.md or a folder of build scripts, is the tools'. Without
+// one it is all that HiddenAppPath does not hide.
+func ServedAppPath(slashRel string, public bool) bool {
+	if HiddenAppPath(slashRel) {
+		return false
+	}
+	return !public || slashRel == "index.html" || slashRel == "src" || strings.HasPrefix(slashRel, "src/")
+}
+
 // compiledExts are the extensions of the files that are built as .js.
 var compiledExts = []string{".tsx", ".ts", ".jsx"}
 

@@ -136,6 +136,88 @@ func TestBuild(t *testing.T) {
 		"the packages load from the output, each checked against the hash of the file as written")
 }
 
+func TestBuild_Public(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html": `<link rel="icon" href="/favicon.svg" /><link rel="stylesheet" href="/src/style.css" /><!-- importmap -->` +
+			`<script type="module" src="/src/main.tsx"></script><img src="/tags/a.svg" />`,
+		"package.json":                       `{}`,
+		"js.lock":                            testLock,
+		"deno.json":                          `{}`,
+		"README.md":                          "# app",
+		"tsconfig.app.json":                  `{}`,
+		"about.html":                         "<p>about</p>",
+		"vite-plugins/x.ts":                  "export {};",
+		"src/main.tsx":                       `import { hello } from "greet"; console.log(hello, "/foalk-symbol.svg");`,
+		"src/style.css":                      `p { color: red; }`,
+		"src/logo.svg":                       "<svg id=src/>",
+		"public/favicon.svg":                 "<svg/>",
+		"public/foalk-symbol.svg":            "<svg  id=symbol />",
+		"public/tags/a.svg":                  "<svg id=a/>",
+		"public/.well-known/assetlinks.json": "[]",
+		"public/style.css":                   "p { color: blue; }",
+	})
+	out := filepath.Join(app, "dist")
+
+	require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil))
+
+	var built []string
+	require.NoError(t, filepath.WalkDir(out, func(name string, entry os.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() && !strings.Contains(filepath.ToSlash(name), "/@udone/") {
+			rel, _ := filepath.Rel(out, name)
+			built = append(built, filepath.ToSlash(rel))
+		}
+		return err
+	}))
+	script, _ := readHashed(t, out, "src/main.js")
+	hashedStyle, _ := readHashed(t, out, "src/style.css")
+	assert.ElementsMatch(t, []string{"index.html", script, "src/style.css", hashedStyle, "src/logo.svg",
+		"favicon.svg", "foalk-symbol.svg", "tags/a.svg", ".well-known/assetlinks.json", "style.css"}, built,
+		"public's files are at the root, and nothing else of the app's root but index.html")
+	for file, want := range map[string]string{"foalk-symbol.svg": "<svg  id=symbol />", "style.css": "p { color: blue; }"} {
+		content, err := os.ReadFile(filepath.Join(out, file))
+		require.NoError(t, err)
+		assert.Equal(t, want, string(content), "%s is copied unchanged", file)
+	}
+	page, err := os.ReadFile(filepath.Join(out, "index.html"))
+	require.NoError(t, err)
+	assert.Contains(t, string(page), `<link rel="icon" href="./favicon.svg" />`, "the page links public's files relatively, for any base path")
+	assert.Contains(t, string(page), `<img src="./tags/a.svg" />`)
+	assert.Contains(t, string(page), `href="./`+hashedStyle+`"`, "src's style sheet, not public's")
+}
+
+func TestBuild_PublicCollision(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	tests := map[string]struct {
+		file    string
+		wantErr string
+	}{
+		"page":        {file: "public/index.html", wantErr: "public/index.html and index.html both build to index.html"},
+		"src":         {file: "public/src/logo.svg", wantErr: "public/src/logo.svg and the app's src both build to src/"},
+		"udone's own": {file: "public/@udone/npm/x.js", wantErr: "public/@udone/npm/x.js and udone's own files both build to @udone/"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := testBuildApp(t, map[string]string{
+				"index.html":   testPage,
+				"package.json": `{}`,
+				"js.lock":      testLock,
+				"src/main.tsx": `console.log(1);`,
+				tt.file:        "x",
+			})
+			out := filepath.Join(t.TempDir(), "out")
+
+			err := build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil)
+
+			require.ErrorContains(t, err, tt.wantErr)
+			_, statErr := os.Stat(out)
+			assert.ErrorIs(t, statErr, fs.ErrNotExist, "nothing is written")
+		})
+	}
+}
+
 func TestBuild_Languages(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
