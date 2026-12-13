@@ -177,6 +177,13 @@ export default function GettingStarted() {
         <CodeBlock code={neovim} label="init.lua" />
       </div>
       <p data-since="0.5.0">
+        At the top of <code>index.html</code>, a code lens says which browsers run the whole app,
+        as <code>udone check -browsers</code> counts them: <code>Runs in Chrome 111, Edge 111,
+        Firefox 128, Safari 16.4</code>. An editor that shows code lenses shows it as text, and
+        asks for it again when you open or edit the page; in Neovim, call{" "}
+        <code>vim.lsp.codelens.refresh()</code>.
+      </p>
+      <p data-since="0.5.0">
         udone reads no <code>tsconfig.json</code>: keep one for other tools if you like.
       </p>
       <p>
@@ -184,7 +191,7 @@ export default function GettingStarted() {
         <code>package.json</code>, as the templates have it, udone wrote the app's{" "}
         <code>tsconfig.json</code> itself, pointing each import at its types in the cache;{" "}
         <code>tidy</code> wrote it, and <code>dev</code> kept it up to date. From 0.5.0, delete
-        that file, which udone says when it finds it, and the field; take{" "}
+        that file and the field; take{" "}
         <code>/tsconfig.json</code> out of <code>.gitignore</code>. Imports through the aliases
         of <code>udone.compilerOptions.paths</code> are written from the app's root instead, as{" "}
         <code>/src/lib/utils</code>.

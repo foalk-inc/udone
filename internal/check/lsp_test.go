@@ -354,3 +354,38 @@ func TestServe_DocumentHover(t *testing.T) {
 		assert.JSONEq(t, `{"kind":"full","items":[]}`, string(m.Result))
 	})
 }
+
+func TestServe_BrowsersLens(t *testing.T) {
+	const page = "<!doctype html>\n<script type=\"module\" src=\"/src/main.ts\"></script>\n"
+	app := apptest.App(t, map[string]string{
+		"src/main.ts":   "fetch(\"/\");\n",
+		"src/style.css": ".a:has(img) {}\n",
+		"index.html":    page,
+	})
+	c := serve(t, check.Config{AppDir: app, PkgDir: t.TempDir(), Features: features(t)})
+	lens := func(t *testing.T, file string) string {
+		t.Helper()
+		id := c.request("textDocument/codeLens", map[string]any{"textDocument": map[string]any{"uri": file}})
+		m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+		return string(m.Result)
+	}
+	pageURI, sheetURI := uri(filepath.Join(app, "index.html")), uri(filepath.Join(app, "src", "style.css"))
+	c.open(pageURI, page)
+	c.open(sheetURI, ".a:has(img) {}\n")
+
+	t.Run("the page, the browsers the app needs", func(t *testing.T) {
+		var got []struct {
+			Range   struct{ Start struct{ Line, Character int } }
+			Command struct{ Title, Command string }
+		}
+		require.NoError(t, json.Unmarshal([]byte(lens(t, pageURI)), &got))
+
+		require.Len(t, got, 1)
+		assert.Equal(t, "Runs in Chrome 1; not in Chrome Android, Edge, Firefox, Safari", got[0].Command.Title)
+		assert.Empty(t, got[0].Command.Command)
+		assert.Zero(t, got[0].Range.Start.Line)
+	})
+	t.Run("a style sheet, none", func(t *testing.T) {
+		assert.JSONEq(t, `[]`, lens(t, sheetURI))
+	})
+}
