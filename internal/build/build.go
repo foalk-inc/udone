@@ -92,7 +92,11 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if err := scripts.write(outDir); err != nil {
 		return nil, err
 	}
-	dir, packages, err := hostPackages(outDir, pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
+	var app [][]byte
+	for _, name := range slices.Sorted(maps.Keys(scripts.files)) {
+		app = append(app, []byte(scripts.files[name]))
+	}
+	dir, packages, err := hostPackages(outDir, pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production, app)
 	if err != nil {
 		return nil, err
 	}

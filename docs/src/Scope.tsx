@@ -84,6 +84,12 @@ const handled: readonly Handled[] = [
     since: "0.5.0",
   },
   {
+    name: 'Tree shaking in a build, for packages that declare their side effects ("sideEffects": false, or a list)',
+    body:
+      "Each module of the package holds only the code that the names imported from it need, as a bundler leaves it, from what the app's modules and the other packages import: one module per entry still, apart from the app's code. Of a namespace such as zod's z it keeps the members they read, so an app that only calls z.string() loads 22 kB of zod, not 92. A module imported by import(), export * or as a whole object keeps everything; so does every module of a package that declares nothing. A name that a module imports and never reads is there with none of its code.",
+    since: "0.5.0",
+  },
+  {
     name: "React code on Preact (preact-compat plugin)",
     body: "react and react-dom resolve to preact/compat.",
   },

@@ -42,10 +42,18 @@ import (
 // joinESModules, so that the page requests a file per package entry rather
 // than per package file.
 //
+// The modules of packages that declare their side effects in package.json
+// hold only what the modules that import them take, the app's scripts in
+// app among them: see shaker.
+//
 // Minifying keeps what esbuild calls legal comments, such as React's
 // @license header. Files that are not JavaScript are copied as they are.
-func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map) (dir string, hosted *importmap.Map, err error) {
+func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map, app [][]byte) (dir string, hosted *importmap.Map, err error) {
 	files := slices.Sorted(maps.Keys(made.Integrity))
+	effects, err := readSideEffects(pkgDir, files)
+	if err != nil {
+		return "", nil, err
+	}
 	codes := make(map[string][]byte, len(files))
 	bodies := map[string][]byte{} // each CommonJS file's code, minified
 	for _, file := range files {
@@ -62,7 +70,11 @@ func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map) (dir s
 		}
 		_, commonJS := made.Requires[file]
 		if !commonJS || !isScript(file) {
-			if codes[file], err = m.minify(file, source, api.FormatESModule); err != nil {
+			minify := m.minify
+			if effects.declared(file) {
+				minify = func(file string, source []byte, _ api.Format) ([]byte, error) { return m.annotated(file, source) }
+			}
+			if codes[file], err = minify(file, source, api.FormatESModule); err != nil {
 				return "", nil, err
 			}
 			continue
@@ -89,7 +101,7 @@ func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map) (dir s
 		}
 	}
 	hosted.Barrels = maps.Clone(hosted.Barrels) // joinESModules writes files into wrappers
-	removed, err := joinESModules(codes, hosted)
+	removed, err := joinESModules(codes, hosted, &shaker{effects: effects, app: app})
 	if err != nil {
 		return "", nil, err
 	}
@@ -357,13 +369,25 @@ type minifier struct {
 }
 
 func (m minifier) minify(file string, source []byte, format api.Format) ([]byte, error) {
+	return m.transform(file, source, format, true)
+}
+
+// annotated minifies an ES module but for its whitespace, so that it keeps
+// the comments that mark a call free of side effects, /* @__PURE__ */, which
+// esbuild drops with the whitespace, for a shaker to leave out what they
+// mark. The module is minified fully when it is written.
+func (m minifier) annotated(file string, source []byte) ([]byte, error) {
+	return m.transform(file, source, api.FormatESModule, false)
+}
+
+func (m minifier) transform(file string, source []byte, format api.Format, whitespace bool) ([]byte, error) {
 	if !isScript(file) {
 		return source, nil
 	}
 	options := api.TransformOptions{
 		Loader: api.LoaderJS, Format: format, Sourcefile: file,
 		Charset:          api.CharsetUTF8,
-		MinifyWhitespace: true, MinifyIdentifiers: true, MinifySyntax: true,
+		MinifyWhitespace: whitespace, MinifyIdentifiers: true, MinifySyntax: true,
 		LegalComments: api.LegalCommentsInline,
 		Define:        map[string]string{"process.env.NODE_ENV": `"production"`},
 		LogLevel:      api.LogLevelSilent,

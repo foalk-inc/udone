@@ -1,0 +1,334 @@
+package build
+
+import (
+	"context"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/foalk-inc/udone/internal/apptest"
+	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestImportsOf(t *testing.T) {
+	tests := map[string]struct {
+		code  string
+		whole bool
+		names map[string][]string // the members read of each name, or nil for its value
+	}{
+		"named imports": {
+			code:  `import{a,b as c}from"m";console.log(a,c);`,
+			names: map[string][]string{"a": nil, "b": nil},
+		},
+		"the members of a namespace that is a name": {
+			code:  `import{z as o}from"m";export const s=o.string(),n=o?.number;`,
+			names: map[string][]string{"z": {"number", "string"}},
+		},
+		"a name as a value and as members": {
+			code:  `import{z as o}from"m";export const s=o.string(),t=o;`,
+			names: map[string][]string{"z": nil},
+		},
+		"a local of the same name hides it": {
+			code:  `import{z as o}from"m";function f(o){return o}export const s=o.string(),g=f;`,
+			names: map[string][]string{"z": {"string"}},
+		},
+		"its name in a string or a regular expression": {
+			code:  `import{z as p}from"m";export const s=p.string(),r=/\p{L}/u,q="p";`,
+			names: map[string][]string{"z": {"string"}},
+		},
+		"the members of import * as": {
+			code:  `import*as n from"m";export const a=n.a,b=n.b.c;`,
+			names: map[string][]string{"a": nil, "b": {"c"}},
+		},
+		"import * as used as a value": {
+			code:  `import*as n from"m";export const a=n.a,all=n;`,
+			whole: true,
+			names: map[string][]string{"a": nil},
+		},
+		"import * as, by a computed name": {
+			code:  `import*as n from"m";export const a=k=>n[k];`,
+			whole: true,
+		},
+		"an import()": {
+			code:  `export const a=()=>import("m");`,
+			whole: true,
+		},
+		"export * from": {
+			code:  `export*from"m";`,
+			whole: true,
+		},
+		"export * as": {
+			code:  `export*as n from"m";`,
+			whole: true,
+		},
+		"a re-export of a name": {
+			code:  `export{a as b}from"m";`,
+			names: map[string][]string{"a": nil},
+		},
+		"an import for its side effects alone": {
+			code: `import"m";`,
+		},
+		"an unused import, which the module still needs to link": {
+			code:  `import{a}from"m";export const b=1;`,
+			names: map[string][]string{"a": {}},
+		},
+		"code that never runs": {
+			code:  `import*as n from"m";function unused(){return n.b}export const c=n.a;`,
+			names: map[string][]string{"a": nil},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			taken := importsOf([]byte(tt.code), func(specifier string) (string, bool) {
+				return "m@1.0.0/index.js", specifier == "m"
+			})
+
+			require.Contains(t, taken, "m@1.0.0/index.js")
+			u := taken["m@1.0.0/index.js"]
+			assert.Equal(t, tt.whole, u.whole)
+			got := map[string][]string{}
+			for name, members := range u.names {
+				got[name] = nil
+				if members != nil {
+					got[name] = append([]string{}, slices.Sorted(maps.Keys(members))...)
+				}
+			}
+			if tt.names == nil {
+				tt.names = map[string][]string{}
+			}
+			assert.Equal(t, tt.names, got)
+		})
+	}
+}
+
+func TestReadSideEffects(t *testing.T) {
+	tree := t.TempDir()
+	apptest.Write(t, filepath.Join(tree, "none", "package.json"), `{"name":"none"}`)
+	apptest.Write(t, filepath.Join(tree, "all", "package.json"), `{"sideEffects":false}`)
+	apptest.Write(t, filepath.Join(tree, "some", "package.json"), `{"sideEffects":["./polyfill.js","*.css","./dist/**/setup-*.js"]}`)
+	apptest.Write(t, filepath.Join(tree, "every", "package.json"), `{"sideEffects":true}`)
+	apptest.Write(t, filepath.Join(tree, "empty", "package.json"), `{"sideEffects":[]}`)
+	apptest.Write(t, filepath.Join(tree, "@scope", "pkg", "package.json"), `{"sideEffects":["./setup.js"]}`)
+	files := []string{"none@1.0.0/a.js", "all@1.0.0/a.js", "some@1.0.0/a.js", "every@1.0.0/a.js", "missing@1.0.0/a.js", "empty@1.0.0/a.js", "@scope/pkg@1.0.0/a.js"}
+
+	effects, err := readSideEffects(tree, files)
+
+	require.NoError(t, err)
+	tests := map[string]struct {
+		declared, free bool
+	}{
+		"none@1.0.0/a.js":                      {},
+		"every@1.0.0/a.js":                     {},
+		"missing@1.0.0/a.js":                   {},
+		"all@1.0.0/a.js":                       {declared: true, free: true},
+		"some@1.0.0/a.js":                      {declared: true, free: true},
+		"some@1.0.0/polyfill.js":               {declared: true},
+		"some@1.0.0/lib/polyfill.js":           {declared: true, free: true},
+		"some@1.0.0/lib/style.css":             {declared: true},
+		"some@1.0.0/dist/setup-a.js":           {declared: true},
+		"some@1.0.0/dist/esm/deep/setup-b.js":  {declared: true},
+		"some@1.0.0/dist/esm/deep/teardown.js": {declared: true, free: true},
+	}
+	for file, tt := range tests {
+		t.Run(file, func(t *testing.T) {
+			assert.Equal(t, tt.declared, effects.declared(file), "declared")
+			assert.Equal(t, tt.free, effects.free(file), "free")
+		})
+	}
+}
+
+// A shaken module exports only what its importers take, and holds only the
+// code that needs: for a namespace whose members they read, only those
+// members.
+func TestJoinESModules_Shaken(t *testing.T) {
+	codes := map[string]string{
+		"z@1.0.0/index.js":    `import*as z from"./classic.js";export*from"./classic.js";export{z};export const own="own-mark";`,
+		"z@1.0.0/classic.js":  `export*from"./schemas.js";export*as locales from"./locales.js";`,
+		"z@1.0.0/setup.js":    `globalThis.setup="setup-mark";`,
+		"z@1.0.0/schemas.js":  `import"./setup.js";import{check}from"./core.js";export const string=/* @__PURE__ */check("string-mark");export const number=/* @__PURE__ */check("number-mark");`,
+		"z@1.0.0/core.js":     `export function check(s){return()=>s}export function unused(){return"unused-mark"}`,
+		"z@1.0.0/locales.js":  `globalThis.locale="locale-mark";export const en=1;`,
+		"user@1.0.0/index.js": `import{z}from"z";export const s=z.string();`,
+	}
+	tests := map[string]struct {
+		app     string
+		effects sideEffects
+		holds   []string
+		lacks   []string
+	}{
+		"a namespace's members": {
+			app:     `import{s}from"user";console.log(s);`,
+			effects: sideEffects{"z@1.0.0": {all: true}},
+			holds:   []string{"string-mark", "export{"},
+			lacks:   []string{"number-mark", "unused-mark", "locale-mark", "own-mark", "setup-mark"},
+		},
+		"and a name of the app's": {
+			app:     `import{own}from"z";import{s}from"user";console.log(own,s);`,
+			effects: sideEffects{"z@1.0.0": {all: true}},
+			holds:   []string{"string-mark", "own-mark"},
+			lacks:   []string{"number-mark", "locale-mark"},
+		},
+		"the namespace as a value": {
+			app:     `import{z}from"z";import{s}from"user";console.log(z,s);`,
+			effects: sideEffects{"z@1.0.0": {all: true}},
+			holds:   []string{"string-mark", "number-mark", "locale-mark"},
+		},
+		"a package that declares nothing": {
+			app:   `import{s}from"user";console.log(s);`,
+			holds: []string{"string-mark", "number-mark", "locale-mark", "own-mark"},
+		},
+		"a file the package says has side effects": {
+			app:     `import{s}from"user";console.log(s);`,
+			effects: sideEffects{"z@1.0.0": {patterns: []*regexp.Regexp{globRegexp("z/setup.js")}}},
+			holds:   []string{"string-mark", "setup-mark"},
+			lacks:   []string{"number-mark", "locale-mark"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			files := map[string][]byte{}
+			made := &importmap.Map{
+				Imports:   map[string]string{"z": "z@1.0.0/index.js", "user": "user@1.0.0/index.js"},
+				Integrity: map[string]string{},
+			}
+			for file, code := range codes {
+				files[file] = []byte(code)
+				made.Integrity[file] = ""
+			}
+			if tt.effects == nil {
+				tt.effects = sideEffects{}
+			}
+
+			_, err := joinESModules(files, made, &shaker{effects: tt.effects, app: [][]byte{[]byte(tt.app)}})
+
+			require.NoError(t, err)
+			module := string(files["z@1.0.0/index.js"])
+			for _, want := range tt.holds {
+				assert.Contains(t, module, want)
+			}
+			for _, unwanted := range tt.lacks {
+				assert.NotContains(t, module, unwanted)
+			}
+		})
+	}
+}
+
+// A file that several entries import keeps a module of its own, and that
+// module keeps only what the entries take from it once they are shaken
+// themselves. A name an entry still imports and never reads, as esbuild
+// keeps such an import of a module outside the one it writes, is there with
+// none of its code.
+func TestJoinESModules_ShakenShared(t *testing.T) {
+	codes := map[string]string{
+		"p@1.0.0/a.js":      `import{x,unusedByA}from"./shared.js";export const a=x;export const a2=()=>unusedByA;`,
+		"p@1.0.0/b.js":      `import{y}from"./shared.js";export const b=y;`,
+		"p@1.0.0/shared.js": `export const x="x-mark",y="y-mark",unusedByA="a2-mark",z="z-mark";`,
+	}
+	files := map[string][]byte{}
+	made := &importmap.Map{
+		Imports:   map[string]string{"p/a": "p@1.0.0/a.js", "p/b": "p@1.0.0/b.js"},
+		Integrity: map[string]string{},
+	}
+	for file, code := range codes {
+		files[file] = []byte(code)
+		made.Integrity[file] = ""
+	}
+	app := `import{a}from"p/a";import{b}from"p/b";console.log(a,b);`
+
+	_, err := joinESModules(files, made, &shaker{effects: sideEffects{"p@1.0.0": {all: true}}, app: [][]byte{[]byte(app)}})
+
+	require.NoError(t, err)
+	assert.NotContains(t, string(files["p@1.0.0/a.js"]), "a2", "the app does not import a2")
+	shared := string(files["p@1.0.0/shared.js"])
+	assert.Contains(t, shared, "x-mark")
+	assert.Contains(t, shared, "y-mark")
+	assert.NotContains(t, shared, "z-mark", "no entry imports z")
+	assert.Contains(t, shared, "unusedByA", "a still imports it, so that it links")
+	assert.NotContains(t, shared, "a2-mark", "a no longer reads it")
+}
+
+// A module that the module of a CommonJS file imports, or that the app
+// imports by import(), keeps everything: either takes its namespace whole.
+func TestJoinESModules_ShakenWhole(t *testing.T) {
+	tests := map[string]struct {
+		codes map[string]string
+		app   string
+	}{
+		"imported by a CommonJS module": {
+			codes: map[string]string{
+				"cjs@1.0.0/index.js": `import*as e from"../p@1.0.0/index.js";export const r=()=>e;`,
+			},
+			app: `import{r}from"cjs";console.log(r);`,
+		},
+		"imported by import()": {
+			app: `import("p").then(console.log);`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			files := map[string][]byte{"p@1.0.0/index.js": []byte(`export const a="a-mark",b="b-mark";`)}
+			made := &importmap.Map{
+				Imports:   map[string]string{"p": "p@1.0.0/index.js", "cjs": "cjs@1.0.0/index.js"},
+				Integrity: map[string]string{"p@1.0.0/index.js": ""},
+			}
+			for file, code := range tt.codes {
+				files[file] = []byte(code)
+			}
+
+			_, err := joinESModules(files, made, &shaker{effects: sideEffects{"p@1.0.0": {all: true}}, app: [][]byte{[]byte(tt.app)}})
+
+			require.NoError(t, err)
+			assert.Contains(t, string(files["p@1.0.0/index.js"]), "a-mark")
+			assert.Contains(t, string(files["p@1.0.0/index.js"]), "b-mark")
+		})
+	}
+}
+
+// build writes a package that declares its side effects with only what the
+// app takes, though it minified each file first: the marks of calls free of
+// side effects survive that.
+func TestBuild_TreeShaking(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	files := []string{"z@1.0.0/index.js", "z@1.0.0/schemas.js"}
+	made := &importmap.Record{
+		Lock: importmap.LockID([]byte(testLock)),
+		Production: importmap.Map{
+			Imports:   map[string]string{"z": "z@1.0.0/index.js"},
+			Integrity: map[string]string{"z@1.0.0/index.js": "", "z@1.0.0/schemas.js": ""},
+			Preload:   files,
+		},
+	}
+	app := apptest.App(t, map[string]string{
+		"index.html":   testPage,
+		"src/main.tsx": `import { z } from "z"; console.log(z.string());`,
+	})
+	_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
+	require.NoError(t, err)
+	tree := packageTree(t, app, map[string]string{
+		"z@1.0.0/index.js": `import * as z from "./schemas.js"; export { z };`,
+		"z@1.0.0/schemas.js": `function make(name) { return () => name; }
+export const string = /* @__PURE__ */ make("string-mark");
+export const number = /* @__PURE__ */ make("number-mark");`,
+	})
+	apptest.Write(t, filepath.Join(tree, "z", "package.json"), `{"name":"z","sideEffects":false}`)
+	out := filepath.Join(app, "dist")
+
+	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
+
+	require.NoError(t, err)
+	found, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????", "z@1.0.0", "index.js"))
+	require.NoError(t, err)
+	require.Len(t, found, 1)
+	module, err := os.ReadFile(found[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(module), "string-mark")
+	assert.NotContains(t, string(module), "number-mark", "the app reads no z.number")
+}

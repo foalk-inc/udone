@@ -170,7 +170,7 @@ func TestJoinESModules(t *testing.T) {
 				made.Integrity[file] = ""
 			}
 
-			removed, err := joinESModules(codes, made)
+			removed, err := joinESModules(codes, made, nil)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, removed)
@@ -231,7 +231,7 @@ func TestJoinESModules_Barrel(t *testing.T) {
 				made.Integrity[file] = ""
 			}
 
-			removed, err := joinESModules(files, made)
+			removed, err := joinESModules(files, made, nil)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, removed)
