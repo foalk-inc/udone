@@ -61,7 +61,7 @@ const records = [
     number: 10,
     discussion: 142,
     title: "build serves the packages from its own output",
-    body: "build writes the package files into its output, minified after their hashes are checked, with CommonJS as ES modules, so a built page loads nothing from a third party. Packages are still one file each, through the import map.",
+    body: "build writes the package files into its output, minified after their hashes are checked, with CommonJS as ES modules, so a built page loads nothing from a third party. Each entry of a package is one file of its own, never joined with the app or another package, and loads through the import map.",
   },
   {
     number: 11,
