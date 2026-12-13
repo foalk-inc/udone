@@ -72,6 +72,12 @@ type bundled struct {
 	styles []string
 	// files are what write writes: code by its name relative to the output.
 	files map[string]string
+	// preload are the files, relative to the output, that the page's script
+	// imports, which the page declares up front.
+	preload []string
+	// awaits holds the app's modules, relative to the app, that await at
+	// the top.
+	awaits map[string]bool
 	// mapped maps the specifiers the files import each other by to the
 	// files, relative to the output, for the import map.
 	mapped map[string]string
@@ -137,7 +143,7 @@ func (b *bundled) covers(made *importmap.Map) bool {
 //
 // bundle writes nothing; bundled.write does.
 func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, entries []string) (*bundled, error) {
-	made := &bundled{entries: map[string]string{}, files: map[string]string{}, mapped: map[string]string{}, imports: map[string]bool{}}
+	made := &bundled{entries: map[string]string{}, files: map[string]string{}, mapped: map[string]string{}, awaits: map[string]bool{}, imports: map[string]bool{}}
 	relEntries := make([]string, len(entries))
 	for i, entry := range entries {
 		rel, err := filepath.Rel(appDir, entry)
@@ -330,11 +336,13 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			if err != nil {
 				return api.OnLoadResult{}, fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
 			}
-			if code != compiled {
-				mu.Lock()
-				made.rewritten = true
-				mu.Unlock()
+			awaits := made.awaits != nil && topLevelAwait(code)
+			mu.Lock()
+			made.rewritten = made.rewritten || code != compiled
+			if awaits {
+				made.awaits[filepath.ToSlash(rel)] = true
 			}
+			mu.Unlock()
 			// It is a module, as the browser runs it, though it has no import
 			// or export: else esbuild takes one that names module or exports,
 			// or that only import() reaches, for CommonJS and wraps it.
@@ -342,6 +350,16 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			return api.OnLoadResult{Contents: &code, Loader: api.LoaderJS, ResolveDir: filepath.Dir(args.Path)}, nil
 		})
 	}}
+}
+
+// topLevelAwait reports whether the module code awaits at the top, as
+// esbuild finds it.
+func topLevelAwait(code string) bool {
+	if !strings.Contains(code, "await") {
+		return false
+	}
+	result := api.Transform(code, api.TransformOptions{Loader: api.LoaderJS, Format: api.FormatCommonJS})
+	return slices.ContainsFunc(result.Errors, func(m api.Message) bool { return strings.Contains(m.Text, "Top-level await") })
 }
 
 // ownURL keeps import.meta.url in code the URL of the module's own file,

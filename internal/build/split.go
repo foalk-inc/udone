@@ -130,6 +130,9 @@ type splitPlan struct {
 	chunks []chunk
 	// chunkOf is the chunk that holds each module.
 	chunkOf map[string]int
+	// page holds the page's chunks: the first, and the one with the modules
+	// the entry imports, if the entry awaits at the top.
+	page map[int]bool
 	// started is, for each module an import() reaches, the chunk that
 	// import() loads: the page's, or the one that runs the module's.
 	started map[string]int
@@ -153,11 +156,14 @@ type splitPlan struct {
 // module an import() starts imports, first, the chunks that run before its
 // own; one with other users too is started by a chunk of its own that imports
 // them all.
-func plan(meta *metaInputs, entry string) (*splitPlan, bool) {
+func plan(meta *metaInputs, entry string, awaits map[string]bool) (*splitPlan, bool) {
 	page := meta.order(entry, nil)
 	inPage := map[string]bool{}
 	for _, key := range page {
 		inPage[key] = true
+		if awaits[key] && key != entry {
+			return nil, false
+		}
 	}
 	var lazy []string               // what import() starts, in the order found
 	orders := map[string][]string{} // by lazy module: what it runs
@@ -202,12 +208,27 @@ func plan(meta *metaInputs, entry string) (*splitPlan, bool) {
 	made := &splitPlan{
 		chunks:  []chunk{{stem: builtName(entry), modules: []string{entry}, reexport: -1}},
 		chunkOf: map[string]int{},
+		page:    map[int]bool{0: true},
 		started: map[string]int{},
 		ids:     map[string]string{},
 	}
 	for _, key := range page {
 		made.chunkOf[key] = 0
 	}
+	if awaits[entry] && len(page) > 1 {
+		// The entry awaits at the top, perhaps an import() of a chunk that
+		// imports the page's modules: those are in a chunk of their own,
+		// which runs whole before the entry does, so that such a chunk does
+		// not wait for the entry, nor the entry for it.
+		lib := page[:len(page)-1]
+		made.chunks = append(made.chunks, chunk{stem: builtName(lib[len(lib)-1]), modules: lib, reexport: -1})
+		for _, key := range lib {
+			made.chunkOf[key] = 1
+		}
+		made.chunks[0].before = []int{1}
+		made.page[1] = true
+	}
+	pageChunks := len(made.chunks)
 	// Runs of modules with the same users, in the order of their first
 	// user's, cut where any user runs another module between two of them.
 	groups := map[string][]string{}
@@ -238,10 +259,7 @@ func plan(meta *metaInputs, entry string) (*splitPlan, bool) {
 		}
 		flush()
 	}
-	// The chunks the page's chunk would make in a different order otherwise
-	// would come out in the order of Go's map; sort them by their first
-	// module.
-	sortChunks(made)
+	sortChunks(made, pageChunks)
 	for _, start := range lazy {
 		var runs []int
 		for _, key := range orders[start] {
@@ -261,18 +279,17 @@ func plan(meta *metaInputs, entry string) (*splitPlan, bool) {
 	}
 	// What other chunks need of each chunk.
 	exported := map[string]bool{}
-	for key, c := range made.chunkOf {
-		if c == 0 {
-			continue
-		}
+	for _, key := range slices.Sorted(maps.Keys(made.chunkOf)) {
+		c := made.chunkOf[key]
 		for _, dep := range meta.imports(key, "import-statement") {
 			if made.chunkOf[dep] != c {
 				exported[dep] = true
 			}
 		}
 		for _, target := range meta.imports(key, "dynamic-import") {
-			if inPage[target] && !slices.Contains(made.chunks[0].namespaces, target) {
-				made.chunks[0].namespaces = append(made.chunks[0].namespaces, target)
+			owner := made.chunkOf[target]
+			if inPage[target] && !made.bundles(c, owner) && !slices.Contains(made.chunks[owner].namespaces, target) {
+				made.chunks[owner].namespaces = append(made.chunks[owner].namespaces, target)
 			}
 		}
 	}
@@ -287,16 +304,23 @@ func plan(meta *metaInputs, entry string) (*splitPlan, bool) {
 	return made, true
 }
 
-// sortChunks orders the chunks after the page's by their first module, so
-// that the plan does not depend on the order of Go's maps.
-func sortChunks(made *splitPlan) {
-	rest := made.chunks[1:]
+// sortChunks orders the chunks after the first n, the page's, by their
+// first module, so that the plan does not depend on the order of Go's maps.
+func sortChunks(made *splitPlan, n int) {
+	rest := made.chunks[n:]
 	slices.SortFunc(rest, func(a, b chunk) int { return strings.Compare(a.modules[0], b.modules[0]) })
 	for i, c := range rest {
 		for _, key := range c.modules {
-			made.chunkOf[key] = i + 1
+			made.chunkOf[key] = n + i
 		}
 	}
+}
+
+// bundles reports whether an import() in chunk k of a module of chunk owner
+// stays in k, as esbuild bundles it: in one of the page's chunks, which have
+// run whole before any import() returns, of a module of the same chunk.
+func (p *splitPlan) bundles(k, owner int) bool {
+	return k == owner && p.page[k]
 }
 
 // exportNames reads, for each module, the names it exports itself and the
@@ -480,7 +504,7 @@ func (s *splitter) resolve(appDir, rel, file string, args api.OnResolveArgs) api
 	k := s.importerChunk(appDir, args)
 	owner, ok := s.plan.chunkOf[rel]
 	if args.Kind == api.ResolveJSDynamicImport {
-		if k == 0 && ok && owner == 0 {
+		if ok && s.plan.bundles(k, owner) {
 			return api.OnResolveResult{Path: file}
 		}
 		return api.OnResolveResult{Path: lazyMark + rel, External: true}
@@ -491,22 +515,14 @@ func (s *splitter) resolve(appDir, rel, file string, args api.OnResolveArgs) api
 	return api.OnResolveResult{Path: strconv.Itoa(k) + ":" + rel, Namespace: refNamespace}
 }
 
-// splitStyles is, for each chunk of made, the style sheets its modules
-// import, each in the first chunk that does, in the order they import them.
-// The page's chunk follows modules through every chunk it holds; the page
-// links its sheets, so a lazy chunk leaves those out.
-func splitStyles(meta *metaInputs, made *splitPlan) [][]string {
-	sheets := make([][]string, len(made.chunks))
-	linked := map[string]bool{}
-	sheetOf := func(key string) (string, bool) {
-		for _, prefix := range []string{styleNamespace + ":", cssModuleNamespace + ":"} {
-			if sheet, ok := strings.CutPrefix(key, prefix); ok {
-				return sheet, true
-			}
-		}
-		return "", false
-	}
-	for k, c := range made.chunks {
+// splitStyles is the style sheets the modules of the page's chunks import,
+// which the page links, and, for each other chunk of made, those its own
+// modules import but for those, which it loads: each in the order the modules
+// import them, as bundleStyles gives them.
+func splitStyles(meta *metaInputs, made *splitPlan, entry string) (page []string, chunks [][]string) {
+	chunks = make([][]string, len(made.chunks))
+	collect := func(roots []string, follow func(key string) bool, skip []string) []string {
+		var sheets []string
 		seen := map[string]bool{}
 		var visit func(string)
 		visit = func(key string) {
@@ -514,36 +530,40 @@ func splitStyles(meta *metaInputs, made *splitPlan) [][]string {
 				return
 			}
 			seen[key] = true
-			if sheet, ok := sheetOf(key); ok {
-				if !linked[sheet] && (k == 0 || !slices.Contains(sheets[0], sheet)) && !slices.Contains(sheets[k], sheet) {
-					sheets[k] = append(sheets[k], sheet)
+			for _, prefix := range []string{styleNamespace + ":", cssModuleNamespace + ":"} {
+				if sheet, ok := strings.CutPrefix(key, prefix); ok {
+					if !slices.Contains(skip, sheet) && !slices.Contains(sheets, sheet) {
+						sheets = append(sheets, sheet)
+					}
+					return
 				}
-				return
 			}
-			if appModule(key) && made.chunkOf[key] != k {
+			if appModule(key) && !follow(key) {
 				return
 			}
 			for _, imp := range meta.Inputs[key].Imports {
 				visit(imp.Path)
 			}
 		}
-		for _, key := range c.modules {
+		for _, key := range roots {
 			visit(key)
 		}
-		if k == 0 {
-			for _, sheet := range sheets[0] {
-				linked[sheet] = true
-			}
+		return sheets
+	}
+	page = collect([]string{entry}, func(key string) bool { return made.page[made.chunkOf[key]] }, nil)
+	for k, c := range made.chunks {
+		if !made.page[k] {
+			chunks[k] = collect(c.modules, func(key string) bool { return made.chunkOf[key] == k }, page)
 		}
 	}
-	return sheets
+	return page, chunks
 }
 
 // split builds the page as chunks, by plan: see plan. Each chunk is named by
 // its content, as the other files bundle writes, and the chunks import each
 // other through the import map, by made.mapped.
 func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, entry string, meta *metaInputs, made *bundled) (bool, error) {
-	p, ok := plan(meta, entry)
+	p, ok := plan(meta, entry, made.awaits)
 	if !ok {
 		return false, nil
 	}
@@ -555,11 +575,9 @@ func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, ent
 	if err != nil {
 		return false, err
 	}
-	sheets := splitStyles(meta, p)
+	pageSheets, sheets := splitStyles(meta, p, entry)
 	for k := range p.chunks {
-		if k > 0 {
-			p.chunks[k].sheets = sheets[k]
-		}
+		p.chunks[k].sheets = sheets[k]
 	}
 	s := &splitter{plan: p, names: names, stars: stars}
 	points := make([]api.EntryPoint, len(p.chunks))
@@ -599,7 +617,7 @@ func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, ent
 			key := lazyImport.FindStringSubmatch(found)[1]
 			target, ok := p.started[key]
 			if !ok {
-				target = 0 // a module of the page's chunk
+				target = p.chunkOf[key] // a module of the page's chunks
 			}
 			return `import("` + s.specifier(target) + `").then(m=>m.$` + p.ids[key] + `)`
 		})
@@ -609,11 +627,14 @@ func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, ent
 		file := contentName(ch.stem, codes[k])
 		made.files[file] = codes[k]
 		made.mapped[s.specifier(k)] = file
-		if k == 0 {
+		switch {
+		case k == 0:
 			made.script, made.entries[entry] = file, file
+		case p.page[k]:
+			made.preload = append(made.preload, file)
 		}
 	}
-	made.styles = sheets[0]
+	made.styles = pageSheets
 	return true, nil
 }
 

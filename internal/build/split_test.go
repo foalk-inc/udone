@@ -186,6 +186,38 @@ func TestBuild_Split(t *testing.T) {
 	})
 }
 
+// An entry that awaits a route at the top, which imports the page's modules,
+// must not wait for itself: the page's modules are a chunk of their own.
+func TestBuild_Split_EntryAwaits(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":    `<!-- importmap --><script type="module" src="/src/main.ts"></script>`,
+		"src/main.ts":   `import "./setup.ts"; import { card } from "./shared.ts"; console.log("run:main"); const { page } = await import("./Lazy.ts"); card(page);`,
+		"src/setup.ts":  `console.log("run:setup");`,
+		"src/shared.ts": `console.log("run:shared"); export const card = (s: string) => s;`,
+		"src/Lazy.ts":   `import { card } from "./shared.ts"; console.log("run:lazy"); export const page = card("lazy");`,
+	})
+	out := filepath.Join(app, "dist")
+
+	require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil))
+
+	script, main := readHashed(t, out, "src/main.js")
+	lib, ok := importMap(t, out)["@udone/chunk/src/shared.js"]
+	require.True(t, ok, "the page's modules but the entry are a chunk")
+	assert.Contains(t, main, `import"@udone/chunk/src/shared.js"`)
+	assert.NotContains(t, main, "run:shared")
+	lazy := started(t, out, script, "Lazy.ts")
+	code, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(lazy)))
+	require.NoError(t, err)
+	assert.Contains(t, string(code), `from"@udone/chunk/src/shared.js"`)
+	assert.NotContains(t, string(code), "src/main.js", "it does not import the entry, which waits for it")
+	page, err := os.ReadFile(filepath.Join(out, "index.html"))
+	require.NoError(t, err)
+	assert.Contains(t, string(page), `<link rel="modulepreload" href="./`+lib+`">`, "the page loads it whatever it does")
+	assert.Equal(t, []string{"setup", "shared", "main", "lazy"}, runOrder(t, out, script, lazy))
+}
+
 func TestBuild_Split_OneFile(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
@@ -194,6 +226,11 @@ func TestBuild_Split_OneFile(t *testing.T) {
 			"src/main.ts":  `import("./Lazy.ts");`,
 			"src/Lazy.ts":  `import { b } from "./other.ts"; console.log("run:lazy", b); export const a = 1;`,
 			"src/other.ts": `import { a } from "./Lazy.ts"; console.log("run:other"); export const b = () => a;`,
+		},
+		"a module of the page but the entry awaits at the top": {
+			"src/main.ts": `import { a } from "./a.ts"; console.log(a, () => import("./Lazy.ts"));`,
+			"src/a.ts":    `export const a = await Promise.resolve(1);`,
+			"src/Lazy.ts": `import { a } from "./a.ts"; console.log("run:lazy", a);`,
 		},
 		"the page has the module": {
 			"src/main.ts": `import { a } from "./a.ts"; console.log("run:main", a, () => import("./a.ts"));`,

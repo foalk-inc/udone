@@ -134,7 +134,8 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 }
 
 // preloads declares up front the modules the page loads whatever it does: the
-// file that joins the app's entries, if they are several, and the packages',
+// file that joins the app's entries, if they are several, or the chunk the
+// entry imports, and the packages',
 // which the record lists with their hashes, so that the browser need not find
 // them one import at a time. That includes udone's own modules, the wrappers
 // of barrels, and the CommonJS files, which hostPackages made modules; those
@@ -151,6 +152,9 @@ func preloads(prefix string, scripts *bundled, made *importmap.Map, own ownModul
 	}
 	if !slices.Contains(slices.Collect(maps.Values(scripts.entries)), scripts.script) {
 		link("./"+scripts.script, "")
+	}
+	for _, file := range scripts.preload {
+		link("./"+file, "")
 	}
 	for _, specifier := range slices.Sorted(maps.Keys(made.Barrels)) {
 		link(own.url(importmap.BarrelPath(specifier)), "")
