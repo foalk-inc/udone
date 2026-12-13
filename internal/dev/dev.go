@@ -98,6 +98,13 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 			_ = ln.Close()
 		}
 	}()
+	proxy, err := newProxy(o.Declared.Udone.Proxy, os.Getenv, o.Log) // before the import map, so a typo fails at once
+	if err != nil {
+		return err
+	}
+	for _, r := range proxy {
+		o.Log.Info("proxy", "prefix", r.prefix, "to", r.origin)
+	}
 	imports := &mapping{
 		c: o.Compiler, production: o.Production, fetcher: o.Fetcher, appDir: o.AppDir, cacheDir: o.CacheDir, pkgDir: o.PkgDir,
 		lockID: o.LockID, packages: o.Packages, declared: o.Declared, tailwind: o.Tailwind, log: o.Log,
@@ -217,6 +224,10 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 				// this server to read the app's source. The Origin check on the HMR
 				// socket does not stop it, as Origin and Host then agree.
 				http.Error(w, "udone dev answers only to localhost or an IP address, not "+r.Host, http.StatusForbidden)
+				return
+			}
+			if route, ok := proxy.match(r.URL.Path); ok {
+				route.proxy.ServeHTTP(w, r)
 				return
 			}
 			mux.ServeHTTP(w, r)
