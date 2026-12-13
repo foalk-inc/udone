@@ -2,7 +2,8 @@
 //!
 //! stdin:  {"reqs": [..], "packuments": {name: packument},
 //!          "lock": "<js.lock content>" | null, "frozen": bool,
-//!          "publishedBefore": "<RFC 3339>" | null}
+//!          "publishedBefore": "<RFC 3339>" | null,
+//!          "registries": {scope: registry URL}}
 //! stdout: {"missing": [name]}                        fetch these and call again
 //!         {"packages": [..], "lock": "<content>"}    done
 
@@ -16,15 +17,17 @@ use deno_lockfile::{
 };
 use deno_npm::registry::{NpmPackageInfo, NpmRegistryApi, NpmRegistryPackageInfoLoadError};
 use deno_npm::resolution::{
-    AddPkgReqsOptions, NewestDependencyDateOptions, NpmRegistryDefaultTarballUrlProvider,
-    NpmResolutionSnapshot, NpmVersionResolver, SnapshotFromLockfileParams, snapshot_from_lockfile,
+    AddPkgReqsOptions, DefaultTarballUrlProvider, NewestDependencyDateOptions,
+    NpmRegistryDefaultTarballUrlProvider, NpmResolutionSnapshot, NpmVersionResolver,
+    SnapshotFromLockfileParams, snapshot_from_lockfile,
 };
 use deno_npm::{NpmPackageId, NpmResolutionPackage};
 use deno_semver::jsr::JsrDepPackageReq;
 use deno_semver::VersionReq;
-use deno_semver::package::PackageReq;
+use deno_semver::package::{PackageNv, PackageReq};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use url::Url;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +39,36 @@ struct Request {
     #[serde(default)]
     frozen: bool,
     published_before: Option<DateTime<Utc>>,
+    /// The registry of each scope that is not on the npm registry, such as
+    /// "@jsr": "https://npm.jsr.io/".
+    #[serde(default)]
+    registries: Registries,
+}
+
+/// Registries by scope. A package of one of them is not on the npm registry,
+/// so js.lock records where its tarball is, and takes only a tarball of that
+/// registry back.
+#[derive(Deserialize, Default)]
+struct Registries(BTreeMap<String, String>);
+
+impl Registries {
+    /// The registry of a package of that name, or None for the npm registry.
+    fn of(&self, name: &str) -> Option<&str> {
+        let (scope, _) = name.split_once('/')?;
+        self.0.get(scope).map(String::as_str)
+    }
+}
+
+impl DefaultTarballUrlProvider for Registries {
+    fn default_tarball_url(&self, nv: &PackageNv) -> String {
+        NpmRegistryDefaultTarballUrlProvider.default_tarball_url(nv)
+    }
+
+    fn is_tarball_url_allowed(&self, nv: &PackageNv, url: &Url) -> bool {
+        self.of(&nv.name)
+            .and_then(|registry| Url::parse(registry).ok())
+            .is_some_and(|registry| registry.origin() == url.origin())
+    }
 }
 
 struct Registry {
@@ -64,6 +97,7 @@ fn load_lock(
     content: &str,
     reqs: &[PackageReq],
     frozen: bool,
+    registries: &Registries,
 ) -> Result<NpmResolutionSnapshot, String> {
     let value: Value = serde_json::from_str(content).map_err(|e| format!("js.lock: {e}"))?;
     if value["version"] != "5" {
@@ -103,10 +137,23 @@ fn load_lock(
     let snapshot = snapshot_from_lockfile(SnapshotFromLockfileParams {
         link_packages: &HashMap::new(),
         lockfile: &lockfile,
-        default_tarball_url: &NpmRegistryDefaultTarballUrlProvider,
+        default_tarball_url: registries,
         dedup_equivalent_peer_variants: true,
     })
     .map_err(|e| format!("js.lock: {e}"))?;
+    // Without its tarball, a package of another registry would be looked
+    // for on the npm registry.
+    for package in &snapshot.as_serialized().packages {
+        let nv = &package.id.nv;
+        if let Some(registry) = registries.of(&nv.name) {
+            let tarball = package.dist.as_ref().map(|d| d.tarball.as_str()).unwrap_or("");
+            if !tarball.starts_with(registry) {
+                return Err(format!(
+                    "js.lock: {nv} is a package of {registry}, but its tarball is {tarball:?}; run udone tidy -u"
+                ));
+            }
+        }
+    }
     Ok(NpmResolutionSnapshot::new(snapshot))
 }
 
@@ -138,6 +185,7 @@ fn write_lock(
     snapshot: &NpmResolutionSnapshot,
     reqs: &[PackageReq],
     packages: &BTreeMap<String, &NpmResolutionPackage>,
+    registries: &Registries,
 ) -> Result<String, String> {
     let mut lockfile = Lockfile::new_empty("js.lock".into(), false);
     for req in reqs {
@@ -174,7 +222,11 @@ fn write_lock(
             optional_peers,
             os: package.system.os.clone(),
             cpu: package.system.cpu.clone(),
-            tarball: None, // the default registry only, for now
+            // The npm registry's tarball URL follows from the name and version.
+            tarball: registries
+                .of(&package.id.nv.name)
+                .and(dist["tarball"].as_str())
+                .map(Into::into),
             deprecated: package.is_deprecated,
             scripts: package.has_scripts,
             bin: package.has_bin,
@@ -224,7 +276,7 @@ pub fn resolve(input: &str) -> Result<String, String> {
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut snapshot = match &request.lock {
-        Some(content) => load_lock(content, &reqs, request.frozen)?,
+        Some(content) => load_lock(content, &reqs, request.frozen, &request.registries)?,
         None if request.frozen => return Err("js.lock is missing; run udone tidy".into()),
         None => NpmResolutionSnapshot::new(Default::default()),
     };
@@ -258,7 +310,7 @@ pub fn resolve(input: &str) -> Result<String, String> {
     }
 
     let found = reachable(&snapshot, &reqs)?;
-    let lock = write_lock(&snapshot, &reqs, &found)?;
+    let lock = write_lock(&snapshot, &reqs, &found, &request.registries)?;
     let packages: Vec<Value> = found
         .iter()
         .map(|(id, p)| {
@@ -431,6 +483,79 @@ mod tests {
                 "reqs": [req], "packuments": {}, "lock": lock, "frozen": true,
             }));
             assert!(result.is_ok(), "{req}: {}", result.unwrap_err());
+        }
+    }
+
+    const JSR: &str = "https://npm.jsr.io/";
+
+    /// A packument of npm.jsr.io, whose tarballs are at its own URLs.
+    fn jsr_packument(name: &str, version: &str) -> Value {
+        let mut doc = packument(name, &[(version, OLD)]);
+        doc["versions"][version]["dist"]["tarball"] =
+            json!(format!("{JSR}~/11/{name}/{version}.tgz"));
+        doc
+    }
+
+    #[test]
+    fn the_lock_records_the_tarball_of_another_registry() {
+        let registry = json!({
+            "@jsr/a__b": jsr_packument("@jsr/a__b", "1.0.0"),
+            "c": packument("c", &[("1.0.0", OLD)]),
+        });
+        let registries = json!({ "@jsr": JSR });
+        let first = run(json!({
+            "reqs": ["@jsr/a__b@^1.0.0", "c@^1.0.0"], "packuments": registry, "registries": registries,
+        }))
+        .unwrap();
+        let lock = first["lock"].as_str().unwrap();
+        let entries: Value = serde_json::from_str(lock).unwrap();
+        assert_eq!(entries["npm"]["@jsr/a__b@1.0.0"]["tarball"], json!(format!("{JSR}~/11/@jsr/a__b/1.0.0.tgz")));
+        assert_eq!(entries["npm"]["c@1.0.0"]["tarball"], Value::Null, "the npm registry's follows from the name");
+
+        let result = run(json!({
+            "reqs": ["@jsr/a__b@^1.0.0", "c@^1.0.0"], "packuments": {}, "lock": lock,
+            "frozen": true, "registries": registries,
+        }))
+        .unwrap();
+
+        let tarballs: Vec<&str> = result["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["dist"]["tarball"].as_str().unwrap())
+            .collect();
+        assert_eq!(tarballs, [
+            format!("{JSR}~/11/@jsr/a__b/1.0.0.tgz"),
+            "https://registry.npmjs.org/c/-/c-1.0.0.tgz".to_string(),
+        ]);
+    }
+
+    #[test]
+    fn a_lock_may_not_send_a_package_of_another_registry_elsewhere() {
+        let registry = json!({ "@jsr/a__b": jsr_packument("@jsr/a__b", "1.0.0") });
+        let registries = json!({ "@jsr": JSR });
+        let first = run(json!({
+            "reqs": ["@jsr/a__b@^1.0.0"], "packuments": registry, "registries": registries,
+        }))
+        .unwrap();
+        let lock = first["lock"].as_str().unwrap();
+        for (tarball, want) in [
+            (Value::String("https://evil.test/a__b.tgz".into()), "tarball"),
+            (Value::Null, "run udone tidy -u"),
+        ] {
+            let mut edited: Value = serde_json::from_str(lock).unwrap();
+            edited["npm"]["@jsr/a__b@1.0.0"]["tarball"] = tarball;
+            if edited["npm"]["@jsr/a__b@1.0.0"]["tarball"].is_null() {
+                edited["npm"]["@jsr/a__b@1.0.0"].as_object_mut().unwrap().remove("tarball");
+            }
+
+            let err = run(json!({
+                "reqs": ["@jsr/a__b@^1.0.0"], "packuments": {}, "lock": edited.to_string(),
+                "frozen": true, "registries": registries,
+            }))
+            .unwrap_err();
+
+            assert!(err.contains(want), "{err}");
         }
     }
 }

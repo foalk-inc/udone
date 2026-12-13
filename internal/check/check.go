@@ -46,6 +46,9 @@ type Config struct {
 	// targets.
 	Aliases map[string][]string
 	Plugins []string // the app's, which may load one package in place of another
+	// JSR maps the name the app imports each JSR package by, such as
+	// @qumo/moq, to the name of its package in PkgDir, @jsr/qumo__moq.
+	JSR map[string]string
 	// Features, when not nil, is what Check looks up the features of the web
 	// platform the app uses in.
 	Features *baseline.Data
@@ -153,6 +156,7 @@ func appFS(c Config, app, config string) (vfs.FS, error) {
 		FS:   osvfs.FS(),
 		app:  app,
 		tree: filepath.ToSlash(c.PkgDir),
+		jsr:  c.JSR,
 		files: map[string]string{
 			app + "/" + config:       tsconfig,
 			app + "/" + envTypesName: envTypes(c.Plugins),

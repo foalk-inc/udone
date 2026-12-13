@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- JSR packages: declare one as `"@qumo/moq": "jsr:^0.31.0"`, the form pnpm and Deno write, and import it by its own name, `import { connect } from "@qumo/moq"`. udone resolves and fetches it from JSR's npm registry, `npm.jsr.io`, as `@jsr/qumo__moq`, with the JSR and npm packages it depends on; `js.lock` records its tarball, so the lock says where it came from, and `js.importmap.json` keeps the name the app imports. jsDelivr does not have JSR's packages, so `dev` serves every package from the cache when the lock holds one; `build` hosts them like any other, and `udone check` and the editor find their types. Before, `tidy` failed with `404 Not Found` from the npm registry, and now says how to declare a JSR package.
 - `-offline`: make no request, using only what the cache holds, and fail naming the first thing it lacks. dev then serves every package from the cache, never from the CDN.
 - `hono` plugin: JSX compiles for Hono's `hono/jsx/dom`.
 - Your app's modules may import a package's style sheet, as `import "react-day-picker/style.css"`, the way they import their own: the import adds the sheet to the page, and `build` links it from `index.html` and hosts the fonts and images it refers to beside it. Before, `tidy` stopped with an error.

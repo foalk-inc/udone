@@ -3,8 +3,14 @@ package npm
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 )
+
+// jsrPrefix starts a declaration of a JSR package, as "jsr:^0.31.0", the form
+// pnpm and Deno write in package.json.
+const jsrPrefix = "jsr:"
 
 // Manifest is the part of package.json that udone reads.
 type Manifest struct {
@@ -22,10 +28,56 @@ func ParseManifest(content []byte) (Manifest, error) {
 		return m, fmt.Errorf("package.json: %w", err)
 	}
 	slices.Sort(m.Udone.Plugins)
+	for _, deps := range []map[string]string{m.Dependencies, m.DevDependencies} {
+		for _, name := range slices.Sorted(maps.Keys(deps)) {
+			version, ok := strings.CutPrefix(deps[name], jsrPrefix)
+			if !ok {
+				continue
+			}
+			if _, err := JSRName(name); err != nil {
+				return m, fmt.Errorf("package.json: %w", err)
+			}
+			if strings.Contains(version, "@") {
+				return m, fmt.Errorf(`package.json: %q: %q: declare a JSR package by its own name, as "%s": "jsr:^1.0.0"`, name, deps[name], name)
+			}
+		}
+	}
 	return m, nil
 }
 
-// Reqs lists every dependency as "name@range", sorted.
+// JSRName is the name npm.jsr.io publishes the JSR package name, such as
+// @qumo/moq, under: @jsr/qumo__moq.
+func JSRName(name string) (string, error) {
+	scope, rest, ok := strings.Cut(strings.TrimPrefix(name, "@"), "/")
+	if !strings.HasPrefix(name, "@") || !ok || scope == "" || rest == "" || strings.Contains(rest, "/") {
+		return "", fmt.Errorf("%q is declared as a JSR package, whose names are @scope/name", name)
+	}
+	return JSRScope + scope + "__" + rest, nil
+}
+
+// JSR maps the name the app imports each JSR package by, as package.json
+// declares it, to the name npm.jsr.io publishes it under.
+func (m Manifest) JSR() map[string]string {
+	found := map[string]string{}
+	for _, deps := range []map[string]string{m.DevDependencies, m.Dependencies} {
+		for name, version := range deps {
+			if !strings.HasPrefix(version, jsrPrefix) {
+				delete(found, name) // dependencies wins, as in Reqs
+				continue
+			}
+			if published, err := JSRName(name); err == nil {
+				found[name] = published
+			}
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	return found
+}
+
+// Reqs lists every dependency as "name@range", sorted. A JSR package is
+// named as npm.jsr.io publishes it.
 func (m Manifest) Reqs() []string {
 	merged := map[string]string{}
 	for name, version := range m.DevDependencies {
@@ -39,6 +91,11 @@ func (m Manifest) Reqs() []string {
 	}
 	reqs := make([]string, 0, len(merged))
 	for name, version := range merged {
+		if jsr, ok := strings.CutPrefix(version, jsrPrefix); ok {
+			if published, err := JSRName(name); err == nil {
+				name, version = published, jsr
+			}
+		}
 		reqs = append(reqs, name+"@"+version)
 	}
 	slices.Sort(reqs)

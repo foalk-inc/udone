@@ -345,7 +345,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	}
 	h := wasm.New(ctx, binary, filepath.Join(cacheDir, "wazero"), log)
 	defer func() { err = errors.Join(err, h.Close(context.WithoutCancel(ctx))) }()
-	client := npm.NewClient(npm.Registry, h, cfg.minAge, filepath.Join(cacheDir, "resolved"), log)
+	client := npm.NewClient(npm.Public, h, cfg.minAge, filepath.Join(cacheDir, "resolved"), log)
 
 	manifestPath := filepath.Join(appDir, "package.json")
 	content, err := os.ReadFile(manifestPath)
@@ -457,7 +457,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 		env := appenv.Env{
 			App: filepath.ToSlash(appDir), Packages: filepath.ToSlash(pkgDir), JSXImportSource: jsxSource,
-			Aliases: tsconfig.Aliases(appDir), Plugins: declared.Udone.Plugins,
+			Aliases: tsconfig.Aliases(appDir), Plugins: declared.Udone.Plugins, JSR: declared.JSR(),
 		}
 		if withWebFeatures {
 			data, err := webFeatures(ctx, client, cacheDir)
@@ -535,8 +535,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		return nil
 	case "dev":
 		pkgDir := treeDir(cacheDir, lockID)
-		if cfg.offline {
-			// Not from -cdn, where the browser would go: from the cache.
+		// Not from -cdn, where the browser would go: from the cache. The CDN
+		// has only the packages of the npm registry, not JSR's.
+		if cfg.offline || slices.ContainsFunc(packages, npm.OfJSR) {
 			if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 				return err
 			}
@@ -574,7 +575,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 		return err
 	}
-	made, err := importmap.Make(ctx, development, production, appDir, pkgDir, packages, declared.Udone.Plugins)
+	made, err := importmap.Make(ctx, development, production, appDir, pkgDir, packages, declared.JSR(), declared.Udone.Plugins)
 	if err != nil {
 		return err
 	}
