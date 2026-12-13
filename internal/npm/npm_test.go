@@ -12,6 +12,7 @@ import (
 
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/npm/npmtest"
+	"github.com/foalk-inc/udone/internal/offline"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -30,6 +31,32 @@ func TestClient_Fetch(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "export {};", string(content))
 	assert.EqualValues(t, 1, downloads.Load(), "the second tree must come from the cached archive")
+}
+
+// As udone -offline: a package in the cache unpacks, and one that is not
+// fails at once, naming what it lacks, with no request and no retry.
+func TestClient_Fetch_Offline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	cached, downloads := npmtest.Package(t, "cached", "1.0.0", map[string]string{"index.js": "export {};"})
+	missing, missingDownloads := npmtest.Package(t, "missing", "1.0.0", map[string]string{"index.js": "export const missing = 1;"})
+	client := npmtest.Client(t, "")
+	cache := t.TempDir()
+	require.NoError(t, client.Fetch(ctx, cache, filepath.Join(cache, "online"), []npm.Package{cached}))
+	online := http.DefaultTransport
+	http.DefaultTransport = offline.Transport{}
+	t.Cleanup(func() { http.DefaultTransport = online })
+
+	require.NoError(t, client.Fetch(ctx, cache, filepath.Join(cache, "a"), []npm.Package{cached}))
+	start := time.Now()
+	err := client.Fetch(ctx, cache, filepath.Join(cache, "b"), []npm.Package{missing})
+
+	assert.FileExists(t, filepath.Join(cache, "a", "cached", "index.js"))
+	assert.Equal(t, int32(1), downloads.Load())
+	assert.ErrorIs(t, err, offline.Err)
+	assert.ErrorContains(t, err, missing.Dist.Tarball)
+	assert.Zero(t, missingDownloads.Load())
+	assert.Less(t, time.Since(start), time.Second, "no retry")
 }
 
 func TestClient_Fetch_Types(t *testing.T) {

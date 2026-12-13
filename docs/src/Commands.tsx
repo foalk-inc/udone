@@ -119,6 +119,13 @@ const flags = [
       "A udone-solid.wasm to use in place of the one built in, or UDONE_WASM. For developing udone.",
   },
   { name: "-v", value: "", body: "Also log every request and fetched package." },
+  {
+    name: "-offline",
+    value: "",
+    body:
+      "Make no request: use only what the cache holds, and fail naming the first thing it lacks. tidy works while js.lock already holds every package the app imports; dev serves every package from the cache, never from -cdn; build still writes the CDN's URLs, as offline is about this machine, not the site. Run the command once online first, so that the cache holds what it needs; check also needs the packages of types, which only check fetches.",
+    since: "0.5.0",
+  },
 ] as const;
 
 export default function Commands() {
