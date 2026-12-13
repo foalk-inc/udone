@@ -3,6 +3,7 @@ package npm
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -76,7 +77,7 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 	}
 	// How deno_lockfile reads a dependency written as a name alone: the
 	// version of the package of that name, the last one by id.
-	ids := slices.Sorted(mapKeys(file.NPM))
+	ids := slices.Sorted(maps.Keys(file.NPM))
 	versionByName := map[string]string{}
 	for _, id := range ids {
 		name, version, ok := splitNameAt(id)
@@ -122,7 +123,7 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 	if !ok || printed != text {
 		return nil, nil, false
 	}
-	for _, id := range slices.Sorted(mapKeys(reached)) {
+	for _, id := range slices.Sorted(maps.Keys(reached)) {
 		p := file.NPM[id]
 		name, version, _ := splitNameAt(id)
 		version, _, _ = strings.Cut(version, "_") // the peers' part of the id
@@ -207,7 +208,7 @@ func printLock(file lockFile, reached map[string]bool) (string, bool) {
 	b.WriteString("{\n  \"version\": \"5\"")
 	if len(file.Specifiers) > 0 {
 		b.WriteString(",\n  \"specifiers\": {")
-		for i, key := range slices.Sorted(mapKeys(file.Specifiers)) {
+		for i, key := range slices.Sorted(maps.Keys(file.Specifiers)) {
 			if i > 0 {
 				b.WriteByte(',')
 			}
@@ -220,7 +221,7 @@ func printLock(file lockFile, reached map[string]bool) (string, bool) {
 	}
 	if len(reached) > 0 {
 		b.WriteString(",\n  \"npm\": {")
-		for i, id := range slices.Sorted(mapKeys(reached)) {
+		for i, id := range slices.Sorted(maps.Keys(reached)) {
 			if i > 0 {
 				b.WriteByte(',')
 			}
@@ -265,7 +266,7 @@ func printPackage(b *bytes.Buffer, p lockPackage, multiple map[string]bool) bool
 		}
 		field(name)
 		b.WriteByte('[')
-		for i, key := range slices.Sorted(mapKeys(byKey)) {
+		for i, key := range slices.Sorted(maps.Keys(byKey)) {
 			if i > 0 {
 				b.WriteByte(',')
 			}
@@ -356,16 +357,6 @@ func writeString(b *bytes.Buffer, s string) {
 		}
 	}
 	b.WriteByte('"')
-}
-
-func mapKeys[V any](m map[string]V) func(func(string) bool) {
-	return func(yield func(string) bool) {
-		for k := range m {
-			if !yield(k) {
-				return
-			}
-		}
-	}
 }
 
 // version is major.minor.patch.
