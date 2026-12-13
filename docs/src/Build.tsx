@@ -69,7 +69,7 @@ export default function Build() {
         Medians of {build.builds[0]?.runs} builds after one not counted. Both write React and React
         DOM into their output, minified.
       </p>
-      <BuildCache report={build} />
+      <BuildCache />
 
       <h3>Loading what each wrote</h3>
       <p>
@@ -92,24 +92,16 @@ export default function Build() {
   );
 }
 
-/** What the builds of one run of bench/build kept between them. */
-export function BuildCache(props: { readonly report: BuildReport }) {
+/** What the builds of bench/build keep between them. */
+export function BuildCache() {
   return (
-    <>
-      <p>
-        Both keep the packages they installed between builds: Vite its <code>node_modules</code>,
-        udone its package trees. udone also keeps in its cache what it compiled, minified and
-        resolved, so that a rebuild redoes only what changed. Vite has no such cache and builds
-        everything each time. So <em>udone</em> is timed with that cache removed before each
-        build, and <em>udone, rebuild with its cache</em> with it kept and the app unchanged.
-      </p>
-      <Show when={!props.report.builds.some((b) => b.tool === "udone")}>
-        <p>
-          This run kept udone's cache between builds, so it has only the rebuild; the next run adds
-          the build without it.
-        </p>
-      </Show>
-    </>
+    <p>
+      Both keep the packages they installed between builds: Vite its <code>node_modules</code>,
+      udone its package trees. udone also keeps in its cache what it compiled, minified and
+      resolved, so that a rebuild redoes only what changed. Vite has no such cache and builds
+      everything each time. So <em>udone</em> is timed with that cache removed before each build,
+      and <em>udone, rebuild with its cache</em> with it kept and the app unchanged.
+    </p>
   );
 }
 

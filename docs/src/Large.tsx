@@ -92,7 +92,7 @@ export default function Large() {
           }))}
         />
       </div>
-      <BuildCache report={buildLarge} />
+      <BuildCache />
       <p>
         At this size udone, even rebuilding with its cache, takes about half as long again as Vite
         to build. Its output loads in as many requests as the counter's, and shows its first
