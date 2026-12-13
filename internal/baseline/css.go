@@ -86,7 +86,7 @@ const (
 
 type token struct {
 	kind  tokenKind
-	value string // an ident's, a function's or an at-keyword's name, in lower case; a delim's text
+	value string // an ident's, a function's or an at-keyword's name, or a dimension's unit, in lower case; a delim's text
 	pos   int    // byte offset of the token's start
 }
 
@@ -117,7 +117,9 @@ func tokenize(sheet []byte) []token {
 			t.kind = tokString
 		case css.URLToken, css.BadURLToken:
 			t.kind = tokURL
-		case css.NumberToken, css.PercentageToken, css.DimensionToken, css.UnicodeRangeToken:
+		case css.DimensionToken:
+			t.kind, t.value = tokNumber, strings.ToLower(unit(data))
+		case css.NumberToken, css.PercentageToken, css.UnicodeRangeToken:
 			t.kind = tokNumber
 		case css.WhitespaceToken, css.CDOToken, css.CDCToken:
 			t.kind = tokSpace
@@ -230,6 +232,7 @@ func (p *cssParser) atRule() {
 		return
 	}
 	p.i++
+	ranged := false
 	for p.i < len(p.toks) {
 		t := p.toks[p.i]
 		switch t.kind {
@@ -238,6 +241,14 @@ func (p *cssParser) atRule() {
 			return
 		case tokRightBrace:
 			return
+		case tokNumber:
+			p.unit(t)
+		case tokDelim:
+			// (width >= 600px): one use for the query, at its first comparison
+			if name == "media" && !ranged && (t.value == "<" || t.value == ">" || t.value == "=") {
+				p.use(t, "css.at-rules.media.range_syntax")
+				ranged = true
+			}
 		case tokLeftBrace:
 			p.i++
 			if conditional[name] {
@@ -356,6 +367,8 @@ func (p *cssParser) value(property, at string) {
 			}
 		case tokFunction:
 			p.function(v)
+		case tokNumber:
+			p.unit(v)
 		}
 		p.i++
 	}
@@ -367,8 +380,11 @@ func (p *cssParser) customProperty() {
 	start := p.i
 	p.skipDeclaration()
 	for _, t := range p.toks[start:p.i] {
-		if t.kind == tokFunction {
+		switch t.kind {
+		case tokFunction:
 			p.function(t)
+		case tokNumber:
+			p.unit(t)
 		}
 	}
 }
@@ -397,6 +413,72 @@ func (p *cssParser) function(t token) {
 	if key, ok := p.data.cssFunctions[t.value]; ok {
 		p.use(t, key)
 	}
+}
+
+// unit records the unit of t, a dimension such as 100dvh, by the key that
+// browser-compat-data puts it under among the types. A unit it keys with
+// others, such as dvh among the dynamic viewport units, is under theirs.
+func (p *cssParser) unit(t token) {
+	if key, ok := units[t.value]; ok {
+		p.use(t, key)
+	}
+}
+
+// units are the keys of the units of CSS, by unit in lower case, that
+// browser-compat-data keys apart from their type: px and s are not among
+// them, as they are as old as their types.
+var units = func() map[string]string {
+	m := map[string]string{
+		"q": "css.types.length.Q", "fr": "css.types.flex",
+	}
+	for _, u := range []string{"cap", "ch", "em", "ex", "ic", "lh", "rcap", "rch", "rem", "rex", "ric", "rlh", "vb", "vh", "vi", "vmax", "vmin", "vw"} {
+		m[u] = "css.types.length." + u
+	}
+	for prefix, key := range map[string]string{
+		"dv": "viewport_percentage_units_dynamic", "lv": "viewport_percentage_units_large",
+		"sv": "viewport_percentage_units_small", "cq": "container_query_length_units",
+	} {
+		for _, u := range []string{"w", "h", "i", "b", "min", "max"} {
+			m[prefix+u] = "css.types.length." + key
+		}
+	}
+	for _, u := range []string{"deg", "grad", "rad", "turn"} {
+		m[u] = "css.types.angle." + u
+	}
+	for _, u := range []string{"dpcm", "dpi", "dppx", "x"} {
+		m[u] = "css.types.resolution." + u
+	}
+	return m
+}()
+
+// unit is the unit of a dimension token, such as "dvh" of "100dvh": what
+// follows its number, as CSS Syntax reads one.
+func unit(dimension []byte) string {
+	i := 0
+	digits := func() {
+		for i < len(dimension) && '0' <= dimension[i] && dimension[i] <= '9' {
+			i++
+		}
+	}
+	if i < len(dimension) && (dimension[i] == '+' || dimension[i] == '-') {
+		i++
+	}
+	digits()
+	if i+1 < len(dimension) && dimension[i] == '.' && '0' <= dimension[i+1] && dimension[i+1] <= '9' {
+		i++
+		digits()
+	}
+	if i < len(dimension) && (dimension[i] == 'e' || dimension[i] == 'E') {
+		j := i + 1
+		if j < len(dimension) && (dimension[j] == '+' || dimension[j] == '-') {
+			j++
+		}
+		if j < len(dimension) && '0' <= dimension[j] && dimension[j] <= '9' {
+			i = j
+			digits()
+		}
+	}
+	return string(dimension[i:])
 }
 
 // use records a use of key at t, if d knows key.

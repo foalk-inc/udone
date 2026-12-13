@@ -110,6 +110,13 @@ func mdn(key string) string {
 		return base + "Web/CSS/:" + sel
 	case strings.HasPrefix(key, "css.types."):
 		rest := strings.TrimPrefix(key, "css.types.")
+		if _, ok := unitName(rest); ok { // a unit, on the page of its type
+			if rest == "flex" {
+				return base + "Web/CSS/flex_value"
+			}
+			typ, _, _ := strings.Cut(rest, ".")
+			return base + "Web/CSS/" + typ
+		}
 		return base + "Web/CSS/" + rest[strings.LastIndexByte(rest, '.')+1:]
 	case strings.HasPrefix(key, "html.elements."):
 		el, _, _ := strings.Cut(strings.TrimPrefix(key, "html.elements."), ".")
