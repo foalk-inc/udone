@@ -431,8 +431,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		if body, err = os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(file))); err != nil {
 			return "", nil, err
 		}
-		sum := sha512.Sum384(body)
-		made.Integrity[name] = "sha384-" + base64.StdEncoding.EncodeToString(sum[:])
+		made.Integrity[name] = Integrity(body)
 		return name, body, nil
 	}
 	for specifier, f := range barrels {
@@ -982,4 +981,11 @@ func PackageName(specifier string) string {
 		return parts[0] + "/" + parts[1]
 	}
 	return parts[0]
+}
+
+// Integrity is the Subresource Integrity hash that the record keeps for a
+// package file as published: a sha384 of content.
+func Integrity(content []byte) string {
+	sum := sha512.Sum384(content)
+	return "sha384-" + base64.StdEncoding.EncodeToString(sum[:])
 }

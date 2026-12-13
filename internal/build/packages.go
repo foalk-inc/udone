@@ -2,7 +2,6 @@ package build
 
 import (
 	"crypto/sha256"
-	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -57,7 +56,7 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 		if err != nil {
 			return nil, fmt.Errorf("package file %s: %w", file, err)
 		}
-		if integrity(source) != made.Integrity[file] {
+		if importmap.Integrity(source) != made.Integrity[file] {
 			return nil, fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and build again", file, pkgDir)
 		}
 		_, commonJS := made.Requires[file]
@@ -598,9 +597,11 @@ func strict(source []byte) bool {
 	}
 }
 
-// integrity is the Subresource Integrity hash of content, as the record
-// writes it.
+// integrity is the Subresource Integrity hash of a file build writes, which
+// index.html carries for the browser to check: a sha256 of content, shorter
+// than the record's sha384 of the file as published, which importmap.Integrity
+// gives and which build checks only against the cache.
 func integrity(content []byte) string {
-	sum := sha512.Sum384(content)
-	return "sha384-" + base64.StdEncoding.EncodeToString(sum[:])
+	sum := sha256.Sum256(content)
+	return "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
 }

@@ -30,7 +30,7 @@ const checks: readonly Check[] = [
     what: "Each package file build writes",
     by: "udone, then the browser",
     against:
-      "js.importmap.json, before build minifies the file in the cache, and then a sha384 of the file build wrote, in the page's import map or on the link that preloads it",
+      "js.importmap.json, before build minifies the file in the cache, and then a hash of the file build wrote, in the page's import map or on the link that preloads it",
     when: "Each build, and each load of the built page",
   },
   {
@@ -118,6 +118,14 @@ export default function SupplyChain() {
           )}
         </For>
       </dl>
+      <p data-since="0.5.0">
+        Which hash is used where: <code>js.importmap.json</code> keeps a sha384 of each package
+        file as published, which <code>dev</code>'s import map carries and which{" "}
+        <code>build</code> checks the file in the cache against. The files <code>build</code>{" "}
+        writes, the minified package files and their style sheets, are new bytes, so it hashes
+        them itself, with sha256, which is shorter in <code>index.html</code>: the page carries
+        one hash for each, and they do not compress.
+      </p>
       <p>
         A built app loads its packages from its own origin: <code>build</code> writes them into{" "}
         <code>dist</code>, so the CDN serves only <code>dev</code>.
