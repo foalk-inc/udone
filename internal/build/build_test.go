@@ -819,6 +819,21 @@ func TestBuild_PackageStyleSheet(t *testing.T) {
 
 // A CSS module's classes are bundled in, and its sheet, with the same class
 // names, linked from the page; a module that is copied imports both.
+// An import of one of a CSS module's names says how to write it.
+func TestBuild_CSSModule_NamedImport(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":          testPage,
+		"src/main.tsx":        `import { title } from "./card.module.css"; console.log(title);`,
+		"src/card.module.css": `.title { color: green }`,
+	})
+
+	err := build(t, ctx, wasmtest.Helper(t).Production(), nil, app, filepath.Join(app, "dist"), importmap.LockID([]byte(testLock)), nil)
+
+	assert.ErrorContains(t, err, `src/main.tsx: imports "title" from src/card.module.css, but a CSS module exports only its default`)
+}
+
 func TestBuild_CSSModule(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
