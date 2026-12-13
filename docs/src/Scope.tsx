@@ -88,6 +88,11 @@ const handled: readonly Handled[] = [
     since: "0.5.0",
   },
   {
+    name: "CSS modules",
+    body: 'import styles from "./card.module.css" gives the class names, each made the file\'s own; the sheet is added to the page as any other. No plugin needed.',
+    since: "0.5.0",
+  },
+  {
     name: "Imports of images and other files",
     body: 'import logo from "./logo.svg" gives the file\'s URL, written as new URL("./logo.svg", import.meta.url).href. No plugin needed.',
   },

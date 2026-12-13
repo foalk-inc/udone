@@ -3,12 +3,15 @@ package dev
 import (
 	"context"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestServer_Change(t *testing.T) {
@@ -64,6 +67,40 @@ func TestWithHotContext(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tt.want, withHotContext("/src/a.tsx", tt.code))
+		})
+	}
+}
+
+// An edit to a CSS module swaps its sheet, unless the classes it gives
+// changed, which the module that imports it has.
+func TestServer_Change_CSSModule(t *testing.T) {
+	tests := map[string]struct {
+		served bool
+		edited string
+		want   string
+	}{
+		"same classes are swapped":   {served: true, edited: `.title { color: red }`, want: "css"},
+		"a new class reloads":        {served: true, edited: `.title {} .more {}`, want: "reload"},
+		"one the page has not had":   {edited: `.title {} .more {}`, want: "css"},
+		"composes from a file fails": {edited: `.title { composes: a from "./b.module.css"; }`, want: "error"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, "src"), 0o755))
+			file := filepath.Join(dir, "src", "card.module.css")
+			require.NoError(t, os.WriteFile(file, []byte(`.title { color: green }`), 0o644))
+			s := &server{dir: dir, app: os.DirFS(dir), log: slog.New(slog.DiscardHandler)}
+			if tt.served {
+				_, _, err := s.cssModule("src/card.module.css")
+				require.NoError(t, err)
+			}
+			require.NoError(t, os.WriteFile(file, []byte(tt.edited), 0o644))
+
+			got, _, read := s.change(t.Context(), "src/card.module.css")
+
+			assert.Equal(t, tt.want, got.Type, got.Message)
+			assert.False(t, read)
 		})
 	}
 }

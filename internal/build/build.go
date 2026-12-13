@@ -255,6 +255,15 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 		case rel == "index.html":
 			page = content
 			return nil
+		case sheet && compat.IsCSSModule(slashRel):
+			if usesTailwind {
+				return fmt.Errorf("%s: a CSS module that uses Tailwind is not supported", slashRel)
+			}
+			css, _, err := compat.CSSModule(appDir, slashRel, true)
+			if err != nil {
+				return err
+			}
+			content = []byte(css)
 		case usesTailwind:
 			if styles == nil {
 				return tailwind.NotEnabled(slashRel)
@@ -307,7 +316,15 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 		if _, ok := written[filepath.Join(outDir, filepath.FromSlash(sheet+".js"))]; ok {
 			return fmt.Errorf("%s.js is what an import of %[1]s builds to; rename it", sheet)
 		}
-		if err := writeFile(outDir, sheet+".js", compat.StyleModule("./"+path.Base(sheet), "")); err != nil {
+		code := compat.StyleModule("./"+path.Base(sheet), "")
+		if compat.IsCSSModule(sheet) {
+			_, classes, err := compat.CSSModule(appDir, sheet, false)
+			if err != nil {
+				return err
+			}
+			code = compat.CSSModuleScript(classes, path.Base(sheet))
+		}
+		if err := writeFile(outDir, sheet+".js", code); err != nil {
 			return err
 		}
 	}

@@ -40,6 +40,9 @@ const assetNamespace = "udone-asset"
 // styleNamespace holds empty modules for imported style sheets.
 const styleNamespace = "udone-style"
 
+// cssModuleNamespace holds the class names of the CSS modules the app imports.
+const cssModuleNamespace = "udone-css-module"
+
 // packageSheet starts, in styles, a style sheet of a package, by the specifier
 // the app imports it by.
 const packageSheet = "npm:"
@@ -254,8 +257,10 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			case with:
 				// The web's own kind of import, of a file copyApp copies.
 				return api.OnResolveResult{Path: pathMark + builtName(rel), External: true}, nil
-			case strings.HasSuffix(rel, ".module.css"):
-				return api.OnResolveResult{}, fmt.Errorf("%s imports %q: CSS modules are not supported", importer, args.Path)
+			case compat.IsCSSModule(rel):
+				// Its classes are bundled in; its sheet is linked from
+				// index.html.
+				return api.OnResolveResult{Path: rel, Namespace: cssModuleNamespace}, nil
 			case compat.IsAsset(rel):
 				// Bundled in as the asset's URL, which copyApp copies.
 				return api.OnResolveResult{Path: rel, Namespace: assetNamespace}, nil
@@ -273,6 +278,10 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 		b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: styleNamespace}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 			empty := "export default {};\n"
 			return api.OnLoadResult{Contents: &empty, Loader: api.LoaderJS}, nil
+		})
+		b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: cssModuleNamespace}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
+			_, classes, err := compat.CSSModule(appDir, args.Path, true)
+			return api.OnLoadResult{Contents: &classes, Loader: api.LoaderJS}, err
 		})
 		b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: assetNamespace}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 			// Its URL is the file's own, as in dev.
@@ -361,7 +370,11 @@ func bundleStyles(rawMeta, appDir string, entries []string) ([]string, error) {
 			return
 		}
 		seen[key] = true
-		if sheet, ok := strings.CutPrefix(key, styleNamespace+":"); ok {
+		sheet, ok := strings.CutPrefix(key, styleNamespace+":")
+		if !ok {
+			sheet, ok = strings.CutPrefix(key, cssModuleNamespace+":")
+		}
+		if ok {
 			if !slices.Contains(styles, sheet) {
 				styles = append(styles, sheet)
 			}
