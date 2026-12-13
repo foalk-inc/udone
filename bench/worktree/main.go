@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
-	"math"
 	"net"
 	"net/http"
 	"os"
@@ -34,6 +33,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/foalk-inc/udone/bench/internal/browser"
+	"github.com/foalk-inc/udone/bench/internal/lab"
 )
 
 func main() {
@@ -334,7 +334,8 @@ func repeatedAtOnce(ctx context.Context, cfg config, b *browser.Browser, t tool,
 		m = one
 		totals = append(totals, one.TotalMs)
 	}
-	m.Runs, m.TotalMs, m.CV, m.MaxMs = len(totals), median(totals), cv(totals), slices.Max(totals)
+	st := lab.Summarize(totals)
+	m.Runs, m.TotalMs, m.CV, m.MaxMs = len(totals), st.Median, st.CV, st.Max
 	return m, nil
 }
 
@@ -412,44 +413,21 @@ func footprint(dir, cache string) (files int, bytes int64, err error) {
 	return files, bytes, err
 }
 
-// median of v, which it leaves as it is.
-func median(v []float64) float64 {
-	s := slices.Clone(v)
-	slices.Sort(s)
-	return s[len(s)/2]
-}
-
-// cv is the standard deviation of v over its mean, in percent.
-func cv(v []float64) float64 {
-	if len(v) < 2 {
-		return 0
-	}
-	mean := 0.0
-	for _, x := range v {
-		mean += x
-	}
-	mean /= float64(len(v))
-	variance := 0.0
-	for _, x := range v {
-		variance += (x - mean) * (x - mean)
-	}
-	return 100 * math.Sqrt(variance/float64(len(v)-1)) / mean
-}
-
 func summarize(name, cache string, rs []result) summary {
 	col := func(f func(result) float64) float64 {
 		v := make([]float64, len(rs))
 		for i, r := range rs {
 			v[i] = f(r)
 		}
-		return median(v)
+		return lab.Summarize(v).Median
 	}
 	totals := make([]float64, len(rs))
 	for i, r := range rs {
 		totals[i] = r.Total
 	}
+	st := lab.Summarize(totals)
 	return summary{
-		Tool: name, Cache: cache, Runs: len(rs), CV: cv(totals), Max: slices.Max(totals),
+		Tool: name, Cache: cache, Runs: len(rs), CV: st.CV, Max: st.Max,
 		Median: result{
 			Checkout: col(func(r result) float64 { return r.Checkout }),
 			Install:  col(func(r result) float64 { return r.Install }),

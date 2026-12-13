@@ -681,3 +681,48 @@ func packageTree(tb testing.TB, app string, contents map[string]string) string {
 	require.NoError(tb, err)
 	return tree
 }
+
+// The app's import of a package's style sheet is a link in index.html, in its
+// place among the app's own, and the sheet's font is hosted beside it.
+func TestBuild_PackageStyleSheet(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	made := &importmap.Record{
+		Lock: importmap.LockID([]byte(testLock)),
+		Production: importmap.Map{
+			Imports:   map[string]string{"greet/style.css": "greet@1.0.0/style.css"},
+			Integrity: map[string]string{"greet@1.0.0/style.css": "", "greet@1.0.0/font.woff2": ""},
+			Styles:    []string{"greet/style.css"},
+		},
+	}
+	app := apptest.App(t, map[string]string{
+		"index.html":    testPage,
+		"src/main.tsx":  `import "greet/style.css"; import "./index.css"; console.log(1);`,
+		"src/index.css": `p { color: red }`,
+	})
+	_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
+	require.NoError(t, err)
+	tree := packageTree(t, app, map[string]string{
+		"greet@1.0.0/style.css":  `@font-face { font-family: g; src: url(./font.woff2) }`,
+		"greet@1.0.0/font.woff2": "font",
+	})
+	out := filepath.Join(app, "dist")
+
+	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
+
+	require.NoError(t, err)
+	dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
+	require.NoError(t, err)
+	require.Len(t, dirs, 1)
+	assert.FileExists(t, filepath.Join(dirs[0], "greet@1.0.0", "font.woff2"))
+	page, err := os.ReadFile(filepath.Join(out, "index.html"))
+	require.NoError(t, err)
+	assert.Regexp(t, `<link rel="stylesheet" href="\./@udone/npm/[0-9a-f]{8}/greet@1\.0\.0/style\.css" integrity="sha384-[^"]+" crossorigin="anonymous"><link rel="stylesheet" href="\./src/index\.[0-9a-f]{8}\.css">`, string(page))
+	assert.Regexp(t, `"greet/style\.css":"\./@udone/css/greet/style\.css\.[0-9a-f]{8}\.js"`, string(page), "a module that is copied, not bundled, imports it so")
+	scripts, err := filepath.Glob(filepath.Join(out, "src", "main.*.js"))
+	require.NoError(t, err)
+	require.Len(t, scripts, 1)
+	script, err := os.ReadFile(scripts[0])
+	require.NoError(t, err)
+	assert.NotContains(t, string(script), "style.css", "the page links it already")
+}

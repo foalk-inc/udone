@@ -84,7 +84,7 @@ const handled: readonly Handled[] = [
   },
   {
     name: "Imports of style sheets",
-    body: 'import "./index.css" adds the sheet to the page, once however many modules import it. No plugin needed.',
+    body: 'import "./index.css", or a package\'s import "react-day-picker/style.css", adds the sheet to the page, once however many modules import it. No plugin needed.',
     since: "0.5.0",
   },
   {

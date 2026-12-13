@@ -18,6 +18,7 @@ import (
 	"sync"
 
 	"github.com/evanw/esbuild/pkg/api"
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/jsx"
 )
@@ -413,6 +414,10 @@ func buildExecutableImportMap(m *importmap.Map, nodeEnv string, compiled, files 
 
 	for spec, barrel := range m.Barrels {
 		imports[spec] = dataURL(barrel.Module)
+	}
+	for _, spec := range m.Styles {
+		file, integrity, _ := m.Style(spec) // one of Styles
+		imports[spec] = dataURL(compat.StyleModule(defaultCDN+file, integrity))
 	}
 
 	for _, name := range jsFiles {

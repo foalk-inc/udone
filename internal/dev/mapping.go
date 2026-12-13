@@ -109,6 +109,12 @@ func (m *mapping) wrapper(specifier string) (string, bool) {
 	return m.made.Wrapper(specifier)
 }
 
+func (m *mapping) style(specifier string) (file, integrity string, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.made.Style(specifier)
+}
+
 func (m *mapping) barrel(specifier string) (string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

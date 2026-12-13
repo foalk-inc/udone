@@ -163,6 +163,15 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 		}
 		module(w, code)
 	})
+	mux.HandleFunc("GET /@udone/css/", func(w http.ResponseWriter, r *http.Request) {
+		specifier := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/@udone/css/"), ".js")
+		file, integrity, ok := imports.style(specifier)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		module(w, compat.StyleModule(prefix+file, integrity))
+	})
 	mux.HandleFunc("GET /@udone/cjs/", func(w http.ResponseWriter, r *http.Request) {
 		specifier := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/@udone/cjs/"), ".js")
 		code, ok := imports.wrapper(specifier)
@@ -354,7 +363,7 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 		// A file of that name is served as it is.
 		_, own := fs.Stat(s.app, name)
 		if info, err := fs.Stat(s.app, sheet); err == nil && !info.IsDir() && errors.Is(own, fs.ErrNotExist) {
-			module(w, compat.StyleModule(path.Base(sheet)))
+			module(w, compat.StyleModule("./"+path.Base(sheet), ""))
 			return
 		}
 	}
