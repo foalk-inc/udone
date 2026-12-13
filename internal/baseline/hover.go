@@ -121,6 +121,9 @@ func mdn(key string) string {
 	case strings.HasPrefix(key, "html.elements."):
 		el, _, _ := strings.Cut(strings.TrimPrefix(key, "html.elements."), ".")
 		return base + "Web/HTML/Element/" + el
+	case strings.HasPrefix(key, "html.global_attributes."):
+		attr, _, _ := strings.Cut(strings.TrimPrefix(key, "html.global_attributes."), ".")
+		return base + "Web/HTML/Global_attributes/" + attr
 	}
 	rest := strings.TrimPrefix(key, "api.")
 	if !strings.Contains(rest, ".") && rest != "" && rest != "console" && strings.ToLower(rest[:1]) == rest[:1] {

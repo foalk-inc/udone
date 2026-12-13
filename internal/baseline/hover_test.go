@@ -3,6 +3,8 @@ package baseline_test
 import (
 	"testing"
 
+	"github.com/foalk-inc/udone/internal/baseline"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -141,4 +143,21 @@ func TestHover_CSSPropertyLink(t *testing.T) {
 		t.Skip("fixture has no css.properties.display")
 	}
 	assert.Contains(t, d.Hover(s), "https://developer.mozilla.org/docs/Web/CSS/display")
+}
+
+func TestHover_HTMLLinks(t *testing.T) {
+	d, err := baseline.Parse([]byte(htmlData))
+	require.NoError(t, err)
+	tests := map[string]string{
+		"html.elements.img.loading":                 "https://developer.mozilla.org/docs/Web/HTML/Element/img",
+		"html.global_attributes.hidden.until-found": "https://developer.mozilla.org/docs/Web/HTML/Global_attributes/hidden",
+	}
+	for key, want := range tests {
+		t.Run(key, func(t *testing.T) {
+			s, ok := d.Lookup(key)
+			require.True(t, ok)
+
+			assert.Contains(t, d.Hover(s), want)
+		})
+	}
 }
