@@ -17,8 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// barrelPackage is a package whose entry re-exports count files, as I0 and on.
-func barrelPackage(t *testing.T, name string, count int, sideEffectsFree bool) npm.Package {
+// barrelPackage is a package whose entry re-exports count files, as I0 and on,
+// and ends with own, code of its own.
+func barrelPackage(t *testing.T, name string, count int, sideEffectsFree bool, own string) npm.Package {
 	t.Helper()
 	manifest := fmt.Sprintf(`{"name":%q,"version":"1.0.0","type":"module","main":"index.js","sideEffects":%t}`, name, !sideEffectsFree)
 	files := map[string]string{"package.json": manifest}
@@ -27,7 +28,7 @@ func barrelPackage(t *testing.T, name string, count int, sideEffectsFree bool) n
 		fmt.Fprintf(&entry, "export { default as I%d } from \"./i%d.js\";\n", i, i)
 		files[fmt.Sprintf("i%d.js", i)] = "export default 1;"
 	}
-	files["index.js"] = entry.String()
+	files["index.js"] = entry.String() + own
 	p, _ := npmtest.Package(t, name, "1.0.0", files)
 	return p
 }
@@ -45,11 +46,16 @@ func TestMake_Slow(t *testing.T) {
 		files      int
 		marked     bool
 		withWidget bool
+		own        string
 		main       string
 		want       []importmap.Slow
 	}{
 		"used whole": {
 			files: 120, marked: true, main: whole,
+			want: []importmap.Slow{{Specifier: "icons", Files: 121, App: "src/main.tsx"}},
+		},
+		"used whole, with code of its own": {
+			files: 120, marked: true, own: "export const make = () => [1].map(String);", main: whole,
 			want: []importmap.Slow{{Specifier: "icons", Files: 121, App: "src/main.tsx"}},
 		},
 		"a package imports it too": {
@@ -65,7 +71,7 @@ func TestMake_Slow(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 			defer cancel()
-			packages := []npm.Package{barrelPackage(t, "icons", tt.files, tt.marked)}
+			packages := []npm.Package{barrelPackage(t, "icons", tt.files, tt.marked, tt.own)}
 			if tt.withWidget {
 				packages = append(packages, widget(t))
 			}

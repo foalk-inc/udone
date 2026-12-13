@@ -54,11 +54,11 @@ func slow(pkgDir string, app *App, fromPackages map[string]string, inputs []stri
 			continue
 		}
 		// Only a barrel could have loaded in part.
-		module, _, err := reexports(pkgDir, specifier, "export * from "+quote(specifier)+";", conditions, define)
+		output, _, err := reexports(pkgDir, specifier, "export * from "+quote(specifier)+";", conditions, define)
 		if err != nil {
 			return nil, err
 		}
-		if module != "" {
+		if fromFiles(output) {
 			found = append(found, s)
 		}
 	}
