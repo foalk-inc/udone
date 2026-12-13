@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - [Moving from Vite](https://docs.udone.dev/from-vite) in the docs. `tidy` does not fetch Vite's own packages, such as `vite`, `@vitejs/plugin-react` and `vite-plugin-solid`, that an app moved from Vite still declares: it names them, for you to take out of `package.json`. In the benchmark's Vite app, `js.lock` holds 3 packages instead of 47.
+- `skills/move-to-udone`: a skill for coding agents, such as Claude Code, that moves a Vite app, or a Deno app built with Vite, to udone: how each part of `vite.config.*` and `deno.json` moves, what to do with the app's own Vite plugins, how to check the result against Vite's, and what to report rather than work around.
 - `-offline`: make no request, using only what the cache holds, and fail naming the first thing it lacks. dev then serves every package from the cache, never from the CDN.
 - `hono` plugin: JSX compiles for Hono's `hono/jsx/dom`.
 - Your app's modules may import a package's style sheet, as `import "react-day-picker/style.css"`, the way they import their own: the import adds the sheet to the page, and `build` links it from `index.html` and hosts the fonts and images it refers to beside it. Before, `tidy` stopped with an error.
