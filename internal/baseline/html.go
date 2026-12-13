@@ -50,7 +50,7 @@ func (d *Data) HTMLUses(file string, page []byte) []Use {
 			}
 		case html.AttributeToken:
 			attr := string(l.AttrKey())
-			keyStart := end - len(data) + len(data) - len(bytes.TrimLeft(data, " \t\n\r\f"))
+			keyStart := end - len(bytes.TrimLeft(data, " \t\n\r\f"))
 			value, start := l.AttrVal(), end-len(l.AttrVal())
 			if n := len(value); n >= 2 && (value[0] == '"' || value[0] == '\'') && value[n-1] == value[0] {
 				value, start, end = value[1:n-1], start+1, end-1
@@ -94,7 +94,7 @@ func hint(tag, attr string) bool {
 }
 
 // words is where the words of an attribute's value start and end, between
-// spaces, commas and semicolons, as in rel="preload prefetch" or
+// spaces, commas and semicolons, as in sandbox="allow-forms allow-scripts" or
 // allow="camera; fullscreen".
 func words(value []byte) [][2]int {
 	var spans [][2]int

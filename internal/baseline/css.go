@@ -498,14 +498,8 @@ func (p *cssParser) use(t token, key string) {
 	if !ok {
 		return
 	}
-	line, col := p.position(t.pos)
+	line, col := position(p.src, p.lines, t.pos)
 	p.uses = append(p.uses, Use{File: p.file, Line: line, Col: col, Status: s})
-}
-
-// position is the line and column of offset, from 1, the column in UTF-16
-// units as editors count.
-func (p *cssParser) position(offset int) (int, int) {
-	return position(p.src, p.lines, offset)
 }
 
 // position is the line and column of offset in src, whose lines start at
