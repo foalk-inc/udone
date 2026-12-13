@@ -111,9 +111,7 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 			return nil, nil, false
 		}
 		reached[id] = true
-		for _, target := range deps[id] {
-			queue = append(queue, target)
-		}
+		queue = append(queue, deps[id]...)
 	}
 	// The resolver writes only what the requirements reach, so a lock with
 	// more is not one it wrote, nor one printed differently.
