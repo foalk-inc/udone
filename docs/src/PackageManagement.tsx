@@ -94,6 +94,14 @@ export default function PackageManagement() {
         {" "}
         <code>dev</code> says it in the browser console too.
       </p>
+      <p data-since="0.5.0">
+        An entry with code of its own gets that module too, as lucide's does beside its 2,000 icons,
+        as long as your app imports only names the entry re-exports from its files: what the entry
+        defines itself, such as lucide's <code>createIcons</code>, loads the package as published.
+        {" "}
+        <code>build</code> writes the files the names you import need into that module, so the page
+        makes one request for them.
+      </p>
 
       <h2>When versions change</h2>
       <ul>

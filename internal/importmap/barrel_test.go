@@ -3,6 +3,7 @@ package importmap_test
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,10 +95,20 @@ func TestMake_NotABarrel(t *testing.T) {
 			manifest: marked, entry: barrelEntry,
 			main: `import { A } from "icons"; console.log(A, import("icons"));`,
 		},
-		"entry with code of its own": {
+		"a name the entry defines": {
 			manifest: marked,
 			entry:    barrelEntry + `export const own = [1].map(String);`,
 			main:     `import { A, own } from "icons"; console.log(A, own);`,
+		},
+		"the entry's own default export": {
+			manifest: marked,
+			entry:    barrelEntry + `export default function make() { return 1; }`,
+			main:     `import make, { A } from "icons"; console.log(make, A);`,
+		},
+		"a name of export * from": {
+			manifest: marked,
+			entry:    `export { default as A } from "./a.js"; export * from "./b.js"; export * from "./helper.js";`,
+			main:     `import { A, helper } from "icons"; console.log(A, helper);`,
 		},
 	}
 	for name, tt := range tests {
@@ -107,6 +118,48 @@ func TestMake_NotABarrel(t *testing.T) {
 			assert.Empty(t, made.Barrels)
 			assert.Equal(t, "icons@1.0.0/index.js", made.Imports["icons"])
 			assert.Contains(t, made.Integrity, "icons@1.0.0/b.js")
+		})
+	}
+}
+
+// An entry with code of its own, in a package marked free of side effects,
+// gets a wrapper too, as long as the app imports only names it re-exports
+// from files.
+func TestMake_Barrel_CodeOfItsOwn(t *testing.T) {
+	manifest := `{"name":"icons","version":"1.0.0","type":"module","main":"index.js","sideEffects":false}`
+	tests := map[string]struct {
+		entry, main string
+		module      []string // each line of the wrapper
+		loaded      []string // package files the page loads
+	}{
+		"names re-exported from files": {
+			entry:  "/** @license icons */\n" + barrelEntry + `import b from "./b.js"; export const own = [b].map(String); export default function make() { return own; }`,
+			main:   `import { AIcon, helper } from "icons"; console.log(AIcon, helper);`,
+			module: []string{`export{default as AIcon}from"udone:icons/a.js";`, `export{helper as helper}from"udone:icons/helper.js";`},
+			loaded: []string{"icons@1.0.0/a.js", "icons@1.0.0/helper.js"},
+		},
+		"imported, then exported": {
+			entry:  `import a from "./a.js"; import * as all from "./helper.js"; export { a as A, all }; export const own = [a].map(String);`,
+			main:   `import { A, all } from "icons"; console.log(A, all);`,
+			module: []string{`export*as all from"udone:icons/helper.js";`, `export{default as A}from"udone:icons/a.js";`},
+			loaded: []string{"icons@1.0.0/a.js", "icons@1.0.0/helper.js"},
+		},
+		"beside export * from": {
+			entry:  `export { default as A } from "./a.js"; export * from "./b.js"; export * from "./helper.js";`,
+			main:   `import { A } from "icons"; console.log(A);`,
+			module: []string{`export{default as A}from"udone:icons/a.js";`},
+			loaded: []string{"icons@1.0.0/a.js"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			made := makeIcons(t, manifest, tt.entry, tt.main)
+
+			require.Contains(t, made.Barrels, "icons")
+			assert.Equal(t, tt.module, strings.Split(made.Barrels["icons"].Module, "\n"))
+			assert.Equal(t, "icons@1.0.0/index.js", made.Imports["icons"])
+			assert.ElementsMatch(t, tt.loaded, made.Production.Preload)
+			assert.NotContains(t, made.Integrity, "icons@1.0.0/index.js", "the wrapper replaces the entry")
 		})
 	}
 }

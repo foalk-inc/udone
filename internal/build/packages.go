@@ -89,6 +89,7 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 			delete(hosted.Requires, f)
 		}
 	}
+	hosted.Barrels = maps.Clone(hosted.Barrels) // joinESModules writes files into wrappers
 	removed, err := joinESModules(codes, hosted)
 	if err != nil {
 		return nil, err

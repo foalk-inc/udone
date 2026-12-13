@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,13 +16,18 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 )
 
-// A package marked "sideEffects": false may have an entry that only
-// re-exports its other files, as lucide-react's does for more than a
-// thousand icons. A bundler drops the files the app does not use; a browser
-// loads them all before the page can run. For such a barrel the import map
-// points the specifier at a small ES module, its wrapper, that re-exports
-// only the names the app imports, from the files that define them. esbuild
-// writes it, so the files it imports are the ones a bundler would keep. The
+// A package marked "sideEffects": false may have an entry that re-exports its
+// other files, as lucide-react's does for more than a thousand icons. A
+// bundler drops the files the app does not use; a browser loads them all
+// before the page can run. For such a barrel the import map points the
+// specifier at a small ES module, its wrapper, that re-exports only the names
+// the app imports, from the files that define them. esbuild takes the entry
+// apart, so the files the wrapper imports are the ones a bundler would keep.
+// The entry may have code of its own too, as lucide's does: "sideEffects":
+// false is what makes skipping it safe, for its code has nothing to run that
+// an app importing only the names it re-exports could miss. An app that
+// imports a name the entry defines itself loads the entry, which imports
+// every file it re-exports, so the package loads as published then. The
 // package files stay as published.
 
 // barrelNamespace is esbuild's namespace for the wrappers during the walk:
@@ -38,11 +44,17 @@ const barrelFile = "udone:"
 // cover that.
 const wholeModule = "*"
 
-// importsAndExports matches esbuild's output, with whitespace minified, when
-// it holds nothing else.
-var importsAndExports = regexp.MustCompile(`^(?:(?:import(?: [\w$]+,?)?(?:\{[^{}]*\}|\*as [\w$]+)?(?: ?from)?"[^"]*"|export\{[^{}]*\});?\s*)*$`)
+var (
+	// fileImport matches, in esbuild's output with whitespace minified, an
+	// import of a package file: its clause, as X,{a as b} or *as ns, and the
+	// file. A name as a string literal is left out, so that the name loads
+	// from the entry.
+	fileImport = regexp.MustCompile(`import\s*([^"'();]*?)\s*from\s*"(` + barrelFile + `[^"]*)"`)
+	// lastExport matches the export that ends esbuild's output.
+	lastExport = regexp.MustCompile(`export\s*\{([^{}]*)\}\s*;?\s*$`)
+)
 
-// Barrel is the wrapper of a specifier whose package entry only re-exports.
+// Barrel is the wrapper of a specifier whose package entry re-exports files.
 type Barrel struct {
 	// Names are the names the app imports from the specifier.
 	Names []string `json:"names"`
@@ -60,6 +72,29 @@ func BarrelPath(specifier string) string {
 func (r *Map) BarrelModule(specifier string) (string, bool) {
 	b, ok := r.Barrels[specifier]
 	return b.Module, ok
+}
+
+// wrapperImport matches an import of a package file in a wrapper.
+var wrapperImport = regexp.MustCompile(`from\s*"(` + barrelFile + `[^"]*)"`)
+
+// Files are the specifiers by which the wrapper imports package files, which
+// the import map resolves.
+func (b Barrel) Files() []string {
+	var files []string
+	for _, m := range wrapperImport.FindAllStringSubmatch(b.Module, -1) {
+		files = append(files, m[1])
+	}
+	return files
+}
+
+// FileSpecifier is a specifier by which a wrapper can import the package file,
+// a name@version/path, for the import map to resolve.
+func FileSpecifier(file string) (string, error) {
+	tree, err := TreePath(file)
+	if err != nil {
+		return "", err
+	}
+	return barrelFile + tree, nil
 }
 
 // Stale lists, sorted, the specifiers whose wrappers miss a name the app
@@ -80,22 +115,28 @@ func (r *Map) Stale(app *App) []string {
 
 // barrel is the wrapper of specifier exporting names, and the package file it
 // replaces, a name relative to pkgDir. It is nil when the specifier's package
-// is not marked free of side effects, or its entry does more than re-export
-// files of its own package: then the package loads as it is.
+// is not marked free of side effects, or its entry defines one of the names
+// itself rather than re-export it from a file of its own package: then the
+// package loads as it is.
 func barrel(pkgDir, specifier string, names []string, conditions []string, define map[string]string) (*Barrel, string, error) {
 	if len(names) == 0 || slices.Contains(names, wholeModule) {
 		return nil, "", nil
 	}
-	module, entry, err := reexports(pkgDir, specifier, "export { "+strings.Join(names, ", ")+" } from "+quote(specifier)+";", conditions, define)
-	if err != nil || module == "" {
+	output, entry, err := reexports(pkgDir, specifier, "export { "+strings.Join(names, ", ")+" } from "+quote(specifier)+";", conditions, define)
+	if err != nil || output == "" {
 		return nil, "", err
+	}
+	module, ok := wrapper(output)
+	if !ok {
+		return nil, "", nil
 	}
 	return &Barrel{Names: names, Module: module}, entry, nil
 }
 
 // reexports bundles source, which re-exports from specifier, leaving the files
-// the specifier's entry re-exports unbundled. It returns the module and the
-// entry, a name relative to pkgDir, or "" when the specifier is not a barrel.
+// the specifier's entry imports unbundled. It returns esbuild's output and the
+// entry, a name relative to pkgDir, or "" when the specifier's package is not
+// marked free of side effects or esbuild cannot take its entry apart.
 func reexports(pkgDir, specifier, source string, conditions []string, define map[string]string) (string, string, error) {
 	pkg := filepath.Join(pkgDir, filepath.FromSlash(PackageName(specifier)))
 	manifest, err := os.ReadFile(filepath.Join(pkg, "package.json"))
@@ -123,6 +164,7 @@ func reexports(pkgDir, specifier, source string, conditions []string, define map
 		Platform: api.PlatformBrowser, Format: api.FormatESModule,
 		Conditions: conditions, Define: define,
 		MinifyWhitespace: true, // also drops the comments naming files
+		LegalComments:    api.LegalCommentsNone,
 		LogLevel:         api.LogLevelSilent,
 		Plugins: []api.Plugin{{Name: "barrel", Setup: func(b api.PluginBuild) {
 			b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
@@ -151,10 +193,8 @@ func reexports(pkgDir, specifier, source string, conditions []string, define map
 			})
 		}}},
 	})
-	// An entry that esbuild cannot take apart this way loads as it is. So
-	// does one with code of its own, which the wrapper would otherwise serve
-	// from somewhere it was not published.
-	if len(result.Errors) > 0 || len(result.OutputFiles) != 1 || !importsAndExports.Match(result.OutputFiles[0].Contents) {
+	// An entry that esbuild cannot take apart this way loads as it is.
+	if len(result.Errors) > 0 || len(result.OutputFiles) != 1 {
 		return "", "", nil
 	}
 	name, err := filepath.Rel(pkgDir, entry)
@@ -162,6 +202,101 @@ func reexports(pkgDir, specifier, source string, conditions []string, define map
 		return "", "", err
 	}
 	return string(result.OutputFiles[0].Contents), filepath.ToSlash(name), nil
+}
+
+// origin is where esbuild's output takes a name it exports from: a package
+// file, as the specifier by which a wrapper imports it, and the name the file
+// exports, or wholeModule for its namespace. The file is "" for a name the
+// entry defines itself, as code of its own or through export * from, which
+// esbuild cannot follow into a file it leaves unbundled.
+type origin struct{ file, name string }
+
+// exportsOf reads, from esbuild's output, where each name it exports comes
+// from, by the name as exported.
+func exportsOf(output string) map[string]origin {
+	bound := map[string]origin{} // by the local name
+	for _, m := range fileImport.FindAllStringSubmatch(output, -1) {
+		for local, name := range clauseBindings(m[1]) {
+			bound[local] = origin{m[2], name}
+		}
+	}
+	exports := map[string]origin{}
+	if last := lastExport.FindStringSubmatch(output); last != nil {
+		for item := range strings.SplitSeq(last[1], ",") {
+			local, exported, renamed := strings.Cut(strings.TrimSpace(item), " as ")
+			if !renamed {
+				exported = local
+			}
+			exports[exported] = bound[local]
+		}
+	}
+	return exports
+}
+
+// wrapper is the module that re-exports what esbuild's output for an entry
+// exports, each name from the package file it comes from. It reports false
+// when the entry defines a name itself, for the wrapper would have to load
+// the entry, which imports every file it re-exports.
+func wrapper(output string) (string, bool) {
+	exports := exportsOf(output)
+	byFile := map[string][]string{} // what each file exports, as name as exported
+	var lines []string
+	for _, exported := range slices.Sorted(maps.Keys(exports)) {
+		switch o := exports[exported]; {
+		case o.file == "":
+			return "", false
+		case o.name == wholeModule:
+			lines = append(lines, "export*as "+exported+" from"+quote(o.file)+";")
+		default:
+			byFile[o.file] = append(byFile[o.file], o.name+" as "+exported)
+		}
+	}
+	if len(exports) == 0 {
+		return "", false
+	}
+	for _, file := range slices.Sorted(maps.Keys(byFile)) {
+		lines = append(lines, "export{"+strings.Join(byFile[file], ",")+"}from"+quote(file)+";")
+	}
+	return strings.Join(lines, "\n"), true
+}
+
+// fromFiles reports whether esbuild's output for an entry exports a name that
+// comes from a package file, which a wrapper could import alone.
+func fromFiles(output string) bool {
+	for _, o := range exportsOf(output) {
+		if o.file != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// clauseBindings are the local names an import clause, such as X,{a as b}
+// or *as ns, binds, each to the name it imports: here default, a and
+// wholeModule.
+func clauseBindings(clause string) map[string]string {
+	bindings := map[string]string{}
+	before, list, braces := strings.Cut(clause, "{")
+	for part := range strings.SplitSeq(before, ",") {
+		part = strings.TrimSpace(part)
+		if ns, ok := strings.CutPrefix(part, "*"); ok {
+			bindings[strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ns), "as"))] = wholeModule
+		} else if part != "" {
+			bindings[part] = "default"
+		}
+	}
+	if braces {
+		for item := range strings.SplitSeq(strings.TrimSuffix(strings.TrimSpace(list), "}"), ",") {
+			name, local, renamed := strings.Cut(strings.TrimSpace(item), " as ")
+			if !renamed {
+				local = name
+			}
+			if local = strings.TrimSpace(local); local != "" {
+				bindings[local] = name
+			}
+		}
+	}
+	return bindings
 }
 
 // quote is s as a JavaScript string literal.
