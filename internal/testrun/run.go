@@ -11,6 +11,8 @@ import (
 	"io/fs"
 	"net"
 	"net/url"
+	"os"
+	"strconv"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -100,7 +102,15 @@ func Run(ctx context.Context, o Options) (err error) {
 	if _, err := regexp.Compile(o.Run); err != nil {
 		return fmt.Errorf("-run: %w", err)
 	}
-	exe, err := FindBrowser(o.Browser, runtime.GOOS)
+	remote := os.Getenv("UDONE_BROWSER")
+	var exe string
+	switch {
+	case remote != "":
+	case os.Getenv("UDONE_FETCH_SHELL") != "":
+		exe, err = fetchShell(ctx, o.logf)
+	default:
+		exe, err = FindBrowser(o.Browser, runtime.GOOS)
+	}
 	if err != nil {
 		return err
 	}
@@ -113,17 +123,26 @@ func Run(ctx context.Context, o Options) (err error) {
 		pages[file] = &page{ended: make(chan struct{})}
 	}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := testListen()
 	if err != nil {
 		return err
 	}
-	origin := "http://" + ln.Addr().String()
+	local := "http://127.0.0.1:" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+	origin := local
+	if h := os.Getenv("UDONE_TEST_HOST"); h != "" {
+		origin = "http://" + net.JoinHostPort(h, strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
+	}
+	push := os.Getenv("UDONE_PUSH") != ""
+	if push {
+		origin = pushedOrigin
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ready := make(chan struct{})
 	served := make(chan error, 1)
 	start := time.Now()
 	serveOptions := o.Dev
+	serveOptions.AllowHost = os.Getenv("UDONE_TEST_HOST")
 	serveOptions.Tests = &dev.Tests{
 		Files:  o.Files,
 		Report: func(file string, e testapi.Event) { pages[file].add(e) },
@@ -136,12 +155,24 @@ func Run(ctx context.Context, o Options) (err error) {
 	}()
 
 	// The browser starts while the server makes its import map.
-	b, err := startBrowser(ctx, exe)
+	var b *browser
+	if remote != "" {
+		b, err = connectBrowser(ctx, remote)
+		exe = remote
+	} else {
+		b, err = startBrowser(ctx, exe)
+	}
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, b.stop()) }()
 	o.logf("browser %s started in %s", filepath.Base(exe), time.Since(start).Round(time.Millisecond))
+	var version struct {
+		Product string `json:"product"`
+	}
+	if b.cdp.call(ctx, "Browser.getVersion", nil, &version) == nil {
+		o.logf("browser version %s", version.Product)
+	}
 	select {
 	case <-ready:
 		o.logf("server ready in %s", time.Since(start).Round(time.Millisecond))
@@ -166,7 +197,7 @@ func Run(ctx context.Context, o Options) (err error) {
 			}
 			go func() {
 				defer func() { <-slots }()
-				results[i] <- o.runFile(ctx, b, origin, file, pages[file])
+				results[i] <- o.runFile(ctx, b, origin, local, push, file, pages[file])
 			}()
 		}
 	}()
@@ -194,7 +225,7 @@ func Run(ctx context.Context, o Options) (err error) {
 
 // runFile runs the test file named file in a page of b, and waits until it
 // ends, times out or ctx is done.
-func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p *page) fileResult {
+func (o Options) runFile(ctx context.Context, b *browser, origin, local string, push bool, file string, p *page) fileResult {
 	start := time.Now()
 	q := url.Values{"file": {file}}
 	if o.Run != "" {
@@ -207,7 +238,13 @@ func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p
 		return r
 	default:
 	}
-	closePage, err := b.open(ctx, origin+dev.PagePath+"?"+q.Encode())
+	var closePage func()
+	var err error
+	if push {
+		closePage, err = b.openPushed(ctx, origin+dev.PagePath+"?"+q.Encode(), local, p)
+	} else {
+		closePage, err = b.open(ctx, origin+dev.PagePath+"?"+q.Encode())
+	}
 	if err != nil {
 		r.ended = "the browser did not open the page: " + err.Error()
 	} else {
@@ -228,7 +265,7 @@ func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p
 }
 
 func (o Options) logf(format string, args ...any) {
-	if o.Verbose && o.Log != nil {
+	if (o.Verbose || os.Getenv("UDONE_TIMINGS") != "") && o.Log != nil {
 		_, _ = fmt.Fprintf(o.Log, "udone test: "+format+"\n", args...) // not actionable: only timings
 	}
 }

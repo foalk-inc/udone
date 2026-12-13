@@ -107,13 +107,19 @@ function text(args) {
 // regular expression pattern, if any, and reports each as it ends. udone's
 // harness page calls it; tests do not.
 export async function runFile(file, pattern) {
-  const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const socket = new WebSocket(`${proto}//${location.host}/@udone/test/ws?file=${encodeURIComponent(file)}`);
-  await new Promise((resolve, reject) => {
-    socket.onopen = resolve;
-    socket.onerror = reject;
-  });
-  send = (m) => socket.send(JSON.stringify(m));
+  if (typeof globalThis.__udoneReport === "function") {
+    // Pushed: udone serves this page over CDP and hears back over a binding.
+    const report = globalThis.__udoneReport;
+    send = (m) => report(JSON.stringify(m));
+  } else {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(`${proto}//${location.host}/@udone/test/ws?file=${encodeURIComponent(file)}`);
+    await new Promise((resolve, reject) => {
+      socket.onopen = resolve;
+      socket.onerror = reject;
+    });
+    send = (m) => socket.send(JSON.stringify(m));
+  }
   addEventListener("error", (event) => uncaught(event.error ?? event.message));
   addEventListener("unhandledrejection", (event) => uncaught(event.reason));
   for (const level of ["log", "info", "warn", "error", "debug"]) {

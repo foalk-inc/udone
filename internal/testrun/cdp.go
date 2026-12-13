@@ -20,10 +20,15 @@ type cdp struct {
 	next    int64
 	waiting map[int64]chan cdpReply
 	err     error // why the connection ended, once it has
+	// sessions receive the events of their session, by session ID.
+	sessions map[string]func(method string, params json.RawMessage)
 }
 
 type cdpReply struct {
-	ID     int64           `json:"id"`
+	ID        int64           `json:"id"`
+	Method    string          `json:"method"`
+	Params    json.RawMessage `json:"params"`
+	SessionID string          `json:"sessionId"`
 	Result json.RawMessage `json:"result"`
 	Error  *struct {
 		Code    int    `json:"code"`
@@ -60,6 +65,12 @@ func (c *cdp) read(ctx context.Context) {
 			return
 		}
 		if r.ID == 0 {
+			c.mu.Lock()
+			h := c.sessions[r.SessionID]
+			c.mu.Unlock()
+			if h != nil && r.Method != "" {
+				go h(r.Method, r.Params)
+			}
 			continue // an event
 		}
 		c.mu.Lock()
@@ -75,6 +86,27 @@ func (c *cdp) read(ctx context.Context) {
 // call sends the command method with params and decodes its result into
 // result, which may be nil.
 func (c *cdp) call(ctx context.Context, method string, params, result any) error {
+	return c.callIn(ctx, "", method, params, result)
+}
+
+// on sends the events of session to h, until off.
+func (c *cdp) on(session string, h func(method string, params json.RawMessage)) (off func()) {
+	c.mu.Lock()
+	if c.sessions == nil {
+		c.sessions = map[string]func(string, json.RawMessage){}
+	}
+	c.sessions[session] = h
+	c.mu.Unlock()
+	return func() {
+		c.mu.Lock()
+		delete(c.sessions, session)
+		c.mu.Unlock()
+	}
+}
+
+// callIn is call in the session of an attached target, or of the browser
+// when session is empty.
+func (c *cdp) callIn(ctx context.Context, session, method string, params, result any) error {
 	ch := make(chan cdpReply, 1)
 	c.mu.Lock()
 	if c.err != nil {
@@ -89,7 +121,11 @@ func (c *cdp) call(ctx context.Context, method string, params, result any) error
 	if params == nil {
 		params = struct{}{}
 	}
-	if err := wsjson.Write(ctx, c.conn, map[string]any{"id": id, "method": method, "params": params}); err != nil {
+	msg := map[string]any{"id": id, "method": method, "params": params}
+	if session != "" {
+		msg["sessionId"] = session
+	}
+	if err := wsjson.Write(ctx, c.conn, msg); err != nil {
 		c.mu.Lock()
 		delete(c.waiting, id)
 		c.mu.Unlock()

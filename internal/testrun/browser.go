@@ -106,7 +106,7 @@ type browser struct {
 // language is English whatever the machine's, so that what a test gets of
 // Intl and navigator.language does not change from one machine to another.
 func browserArgs(dir string) []string {
-	return []string{
+	args := []string{
 		"--headless",
 		"--user-data-dir=" + dir,
 		"--remote-debugging-port=0",
@@ -121,8 +121,11 @@ func browserArgs(dir string) []string {
 		"--disable-renderer-backgrounding",
 		"--autoplay-policy=no-user-gesture-required",
 		"--lang=en-US",
-		"about:blank",
 	}
+	if os.Geteuid() == 0 { // in a container as root, as Playwright's image runs
+		args = append(args, "--no-sandbox")
+	}
+	return append(args, "about:blank")
 }
 
 // startBrowser starts the browser at exe, headless with a new profile, and

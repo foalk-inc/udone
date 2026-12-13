@@ -63,6 +63,9 @@ type Options struct {
 	Out   io.Writer // for the type errors
 	// Tests, when not nil, make this the server of udone test.
 	Tests *Tests
+	// AllowHost is one more host name answered besides localhost and IP
+	// addresses (ci-browser-options experiment).
+	AllowHost string
 }
 
 type server struct {
@@ -225,7 +228,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			o.Log.Debug("request", "method", r.Method, "path", r.URL.Path)
-			if !localHost(r.Host) {
+			if !localHost(r.Host) && !allowedHost(r.Host, o.AllowHost) {
 				// DNS rebinding: a site the user has open points its own name at
 				// this server to read the app's source. The Origin check on the HMR
 				// socket does not stop it, as Origin and Host then agree.
@@ -334,6 +337,17 @@ func typeErrors(lines []string) string {
 		fmt.Fprintf(&b, "  and %d more; udone check lists them all\n", more)
 	}
 	return b.String()
+}
+
+// allowedHost reports whether host, without its port, is allow.
+func allowedHost(host, allow string) bool {
+	if allow == "" {
+		return false
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return strings.EqualFold(host, allow)
 }
 
 // localHost reports whether a request's Host names this machine in a way no
