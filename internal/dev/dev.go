@@ -70,6 +70,7 @@ type server struct {
 	app     fs.FS    // the same app
 	plugins []string // as package.json turns them on
 	imports *mapping
+	prefix  string // where the package files are, as the import map has them
 	clients *hub
 	refresh bool          // the react-refresh plugin is on
 	checks  chan struct{} // asks for Check; one waiting request stands for any number
@@ -125,7 +126,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	}
 	defer func() { err = errors.Join(err, appRoot.Close()) }()
 	s := &server{
-		c: o.Compiler, dir: o.AppDir, app: appRoot.FS(), imports: imports,
+		c: o.Compiler, dir: o.AppDir, app: appRoot.FS(), imports: imports, prefix: prefix,
 		plugins: o.Declared.Udone.Plugins,
 		clients: &hub{log: o.Log, conns: map[*websocket.Conn]bool{}}, log: o.Log,
 		refresh: slices.Contains(o.Declared.Udone.Plugins, importmap.ReactRefreshPlugin),
@@ -400,6 +401,8 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 			s.stylesheet(w, r, name)
 			return
 		}
+		s.plainSheet(w, r, name)
+		return
 	}
 	plain := path.Ext(name) == ".js" || path.Ext(name) == ".mjs"
 	if !importmap.Compiled(path.Ext(name)) && !plain {
@@ -496,6 +499,22 @@ func (s *server) stylesheet(w http.ResponseWriter, r *http.Request, name string)
 		s.log.Error("tailwind", "err", err) // a page does not show why a style sheet failed
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	_, _ = w.Write(css) // not actionable: the page has gone
+}
+
+// plainSheet serves a style sheet the browser loads as it is written, but
+// for its @imports of packages' sheets, which it points at their files.
+func (s *server) plainSheet(w http.ResponseWriter, r *http.Request, name string) {
+	css, err := fs.ReadFile(s.app, name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	css, err = s.imports.sheet(s.app, name, css, func(file string) string { return s.prefix + file })
+	if err != nil {
+		s.log.Error("style sheet", "err", err) // a page does not show why a style sheet failed
 	}
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	_, _ = w.Write(css) // not actionable: the page has gone
