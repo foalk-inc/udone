@@ -249,6 +249,7 @@ func TestName(t *testing.T) {
 		"css.types.length.viewport_percentage_units_dynamic": "dv* units",
 		"css.types.angle.turn":                               "turn unit",
 		"css.types.flex":                                     "fr unit",
+		"css.at-rules.media.color-gamut.p3":                  "@media (color-gamut: p3)",
 		"css.at-rules.media.range_syntax":                    "@media range syntax",
 		"html.elements.dialog":                               "<dialog>",
 		"html.elements.img.loading":                          "<img loading>",
