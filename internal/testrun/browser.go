@@ -125,6 +125,7 @@ func browserArgs(dir string) []string {
 	if os.Geteuid() == 0 { // in a container as root, as Playwright's image runs
 		args = append(args, "--no-sandbox")
 	}
+	args = append(args, strings.Fields(os.Getenv("UDONE_BROWSER_ARGS"))...)
 	return append(args, "about:blank")
 }
 
