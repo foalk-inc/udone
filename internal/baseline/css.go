@@ -233,6 +233,8 @@ func (p *cssParser) atRule() {
 	}
 	p.i++
 	ranged := false
+	// In (color-gamut: p3), the feature whose value follows the colon.
+	var last, feature string
 	for p.i < len(p.toks) {
 		t := p.toks[p.i]
 		switch t.kind {
@@ -243,6 +245,10 @@ func (p *cssParser) atRule() {
 			return
 		case tokNumber:
 			p.unit(t)
+		case tokColon:
+			feature = last
+		case tokOpen, tokClose:
+			last, feature = "", ""
 		case tokDelim:
 			// (width >= 600px): one use for the query, at its first comparison
 			if name == "media" && !ranged && (t.value == "<" || t.value == ">" || t.value == "=") {
@@ -266,9 +272,14 @@ func (p *cssParser) atRule() {
 			p.inStyle = inStyle
 			return
 		case tokIdent, tokFunction:
-			if name != "container" || t.kind == tokFunction {
+			switch {
+			case t.kind == tokIdent && feature != "":
+				p.use(t, "css.at-rules."+name+"."+feature+"."+t.value) // a value of a media feature, such as p3
+				feature = ""
+			case name != "container" || t.kind == tokFunction:
 				p.use(t, "css.at-rules."+name+"."+t.value) // a media feature, layer, style() and so on
 			}
+			last = t.value
 			if t.kind == tokFunction {
 				p.function(t)
 			}

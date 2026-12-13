@@ -254,6 +254,9 @@ func cssName(key string) string {
 		}
 		return name
 	case "at-rules":
+		if feature, value, ok := strings.Cut(strings.TrimPrefix(name, "media."), "."); ok && strings.HasPrefix(name, "media.") && !strings.Contains(value, ".") {
+			return "@media (" + feature + ": " + value + ")" // a value of a media feature
+		}
 		// "@media range syntax" for css.at-rules.media.range_syntax
 		return "@" + strings.ReplaceAll(strings.Replace(name, ".", " ", 1), "_", " ")
 	case "selectors":
