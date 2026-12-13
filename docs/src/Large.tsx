@@ -94,10 +94,11 @@ export default function Large() {
       </div>
       <BuildCache />
       <p>
-        At this size udone, even rebuilding with its cache, takes about half as long again as Vite
-        to build. Its output loads in as many requests as the counter's, and shows its first
-        content after Vite's on every network: under a tenth later over HTTP/2, about a third later
-        over HTTP/1.1. The load is tracked in{" "}
+        At this size udone takes about a quarter longer than Vite to build with its cache cleared;
+        rebuilding with its cache, it takes about a third of Vite's time. Its output loads in as
+        many requests as the counter's. It shows its first content about a twentieth after Vite's
+        over HTTP/2 at 100 ms and over HTTP/1.1; at 50 ms and with no emulation the two are within
+        the noise. The load is tracked in{" "}
         <a href="https://github.com/foalk-inc/udone/issues/83">#83</a>.
       </p>
       <LoadChart report={buildLarge} />

@@ -74,10 +74,10 @@ export default function Build() {
       <h3>Loading what each wrote</h3>
       <p>
         Vite's output is one bundle; udone's is the app's code and the packages, minified but not
-        bundled, with <code>modulepreload</code> links, in more requests. For this app the bundle
-        loads faster on every network but HTTP/2 at 100 ms, where the two are within the noise. On
-        a returning visit both load almost everything from the browser's cache, and Vite's is still
-        faster.
+        bundled, with <code>modulepreload</code> links, in more requests. For this app the two are
+        within the noise over HTTP/2 at 50 ms. The bundle loads a few percent sooner over HTTP/2 at
+        100 ms and over HTTP/1.1, and about a fifth sooner with no emulation. On a returning visit
+        both load almost everything from the browser's cache, and Vite's is still faster.
       </p>
       <LoadChart report={build} />
 
