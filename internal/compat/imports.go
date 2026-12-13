@@ -200,7 +200,8 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 	// nothing of the app is there, it lists every directory from the module's
 	// up, and the dev server asks once for each module the page loads.
 	packages := !aliases && !selfReferencing(appDir, dir)
-	var changed atomic.Bool // whether an import is rewritten
+	var changed atomic.Bool    // whether an import is rewritten
+	var cssModules atomic.Bool // whether a CSS module is imported
 	result := api.Build(api.BuildOptions{
 		Stdin:         &api.StdinOptions{Contents: code, ResolveDir: dir, Sourcefile: path.Base(file), Loader: api.LoaderJS},
 		AbsWorkingDir: appDir,
@@ -249,6 +250,9 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 					changed.Store(true)
 					return api.OnResolveResult{Path: specifier, Namespace: assetNamespace}, nil
 				case ext == ".css" && len(args.With) == 0:
+					if IsCSSModule(specifier) {
+						cssModules.Store(true)
+					}
 					specifier += ".js"
 				case !slices.Contains(moduleExts, ext) && len(args.With) == 0:
 					return asWritten, fmt.Errorf("imports %q, which is not a module a browser can run", args.Path)
@@ -274,6 +278,11 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 	}
 	if len(result.Errors) > 0 {
 		return "", errors.New(result.Errors[0].Text)
+	}
+	if cssModules.Load() {
+		if err := checkCSSModuleImports(appDir, dir, path.Base(file), code, tsconfig); err != nil {
+			return "", err
+		}
 	}
 	return string(result.OutputFiles[0].Contents), nil
 }
