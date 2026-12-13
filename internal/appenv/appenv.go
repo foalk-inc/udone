@@ -24,8 +24,8 @@ type Env struct {
 	Packages string `json:"packages"`
 	// JSXImportSource is the package that gives the app's JSX its types, from
 	// its runtime plugin, or empty for none.
-	JSXImportSource string `json:"jsxImportSource,omitempty"`
-	Plugins []string `json:"plugins,omitempty"` // the app's, which may load one package in place of another
+	JSXImportSource string   `json:"jsxImportSource,omitempty"`
+	Plugins         []string `json:"plugins,omitempty"` // the app's, which may load one package in place of another
 	// WebFeatures is web-features' data.json, in the cache, when it was asked
 	// for, or empty.
 	WebFeatures string `json:"webFeatures,omitempty"`

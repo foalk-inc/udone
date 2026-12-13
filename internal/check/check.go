@@ -42,7 +42,7 @@ type Config struct {
 	// compiles to, such as "react", or "@solidjs/web" for Solid's compiler,
 	// or empty for none.
 	JSXImportSource string
-	Plugins []string // the app's, which may load one package in place of another
+	Plugins         []string // the app's, which may load one package in place of another
 	// Features, when not nil, is what Check looks up the features of the web
 	// platform the app uses in.
 	Features *baseline.Data

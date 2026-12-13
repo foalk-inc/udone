@@ -247,9 +247,9 @@ func TestImports_Rewrite_Asset(t *testing.T) {
 		want    string
 		wantErr string
 	}{
-		"default":    {code: `import logo from "./logo.svg"; console.log(logo);`, want: `new URL("./logo.svg", import.meta.url).href`},
-		"upper case": {code: `import p from "./photo.JPG"; console.log(p);`, want: `new URL("./photo.JPG", import.meta.url).href`},
-		"by name":    {code: `import { logo } from "./logo.svg"; console.log(logo);`, wantErr: "No matching export"},
+		"default":       {code: `import logo from "./logo.svg"; console.log(logo);`, want: `new URL("./logo.svg", import.meta.url).href`},
+		"upper case":    {code: `import p from "./photo.JPG"; console.log(p);`, want: `new URL("./photo.JPG", import.meta.url).href`},
+		"by name":       {code: `import { logo } from "./logo.svg"; console.log(logo);`, wantErr: "No matching export"},
 		"from the root": {code: `import logo from "/src/logo.svg"; console.log(logo);`, want: `new URL("./logo.svg", import.meta.url).href`},
 	}
 	for name, tt := range tests {
