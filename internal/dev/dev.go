@@ -65,7 +65,7 @@ type Options struct {
 
 type server struct {
 	c       compiler
-	sheets  *sheets // nil without the tailwind plugin
+	sheets  *sheets  // nil without the tailwind plugin
 	dir     string   // the app on disk
 	app     fs.FS    // the same app
 	plugins []string // as package.json turns them on
