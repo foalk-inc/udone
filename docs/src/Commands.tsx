@@ -41,7 +41,8 @@ const commands: readonly Command[] = [
   {
     name: "test",
     body:
-      'Runs the app\'s tests in a real browser, headless: the files below src named as a_test.ts, a.test.tsx or a.spec.ts. A test imports its API, import { test } from "udone:test", whose test takes what Deno.test takes: test(name, fn), test({ name, fn, ignore, only }), and t.step(name, fn) inside, all of them async if need be; so a Deno test moves by replacing Deno.test( with test( and adding the import. Assertions are the app\'s own, such as @std/assert. The tests and what they import are compiled and served as dev serves the app, so they run on the DOM, AudioContext, fetch and the rest of the browser as the page has them. Each file runs in a page of its own, with storage of its own, up to four at once. It prints how the tests went as go test does, ok or FAIL for each file and the tests that failed with their stacks and what they logged, and exits with 1 when one failed. The browser is the Chrome, Edge or Chromium installed, or -browser; udone starts it with a profile of its own, in English, and stops it and removes the profile when it ends, also on Ctrl-C. A file that imports what js.lock does not have fails alone, saying so. Needs js.lock, as dev does. For now it reads no files: a test that needs the file system stays with deno test.',
+      'Runs the app\'s tests: the files below src named as a_test.ts, a.test.tsx or a.spec.ts. A test imports its API, import { test } from "udone:test", whose test takes what Deno.test takes: test(name, fn), test({ name, fn, ignore, only, browser }), and t.step(name, fn) inside, all of them async if need be; so a Deno test moves by replacing Deno.test( with test( and adding the import. Assertions are the app\'s own, such as @std/assert. The tests and what they import are compiled and served as dev serves the app. Each test runs in udone\'s own JavaScript engine, inside udone, with no browser: the language, with timers, queueMicrotask, TextEncoder, URL and Intl\'s DateTimeFormat and NumberFormat in English, but none of the browser\'s APIs. A test that needs one, such as the DOM, AudioContext or fetch, says so with browser: true, and runs in a real browser, headless, on the browser\'s APIs as the page has them; a test that reaches one in the engine fails, naming it and that fix, and so does a file whose module uses one as it is imported, naming the module. -all-browser runs every test in the browser. Each file runs in an engine of its own, and in a page of its own with storage of its own, up to four at once. It prints how the tests went as go test does, ok or FAIL for each file and the tests that failed with their stacks and what they logged, and exits with 1 when one failed; -v also says where each test ran. The browser is the Chrome, Edge or Chromium installed, or -browser; udone starts it only when a test needs it, with a profile of its own, in English, and stops it and removes the profile when it ends, also on Ctrl-C. Without one, the tests that ask for it are skipped, saying so. A file that imports what js.lock does not have fails alone, saying so. Needs js.lock, as dev does. For now it reads no files: a test that needs the file system stays with deno test.',
+
     since: "0.5.0",
   },
   {
@@ -117,7 +118,13 @@ const flags = [
   {
     name: "-browser",
     value: "path",
-    body: "test only: the Chrome, Edge or Chromium to run the tests in, a path or a name on the PATH. Default: the one installed.",
+    body: "test only: the Chrome, Edge or Chromium to run the tests with browser: true in, a path or a name on the PATH. Default: the one installed, if any; without one, those tests are skipped.",
+    since: "0.5.0",
+  },
+  {
+    name: "-all-browser",
+    value: "",
+    body: "test only: run every test in the browser, not only those with browser: true, as before a release.",
     since: "0.5.0",
   },
   {
@@ -129,7 +136,7 @@ const flags = [
   {
     name: "-parallel",
     value: "n",
-    body: "test only: how many test files run at once, each in a page of its own. Default: up to 4.",
+    body: "test only: how many test files run in the browser at once, each in a page of its own. Default: up to 4.",
     since: "0.5.0",
   },
   {
@@ -153,7 +160,7 @@ const flags = [
     name: "-v",
     value: "",
     body:
-      "Also log every request and fetched package. With test: print each test as it runs and ends, and what it logs, as go test -v does.",
+      "Also log every request and fetched package. With test: print each test as it runs and ends, where it ran ([engine] or [browser]), and what it logs, as go test -v does.",
   },
   {
     name: "-offline",

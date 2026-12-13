@@ -19,7 +19,7 @@ type fileResult struct {
 }
 
 // report prints r as go test prints a package: in verbose, each test as
-// it runs and ends, otherwise only the tests that failed, with what they
+// it runs and ends, with where it ran, otherwise only the tests that failed, with what they
 // logged; then ok or FAIL with the file. origin, the server's URL, is cut
 // from the stacks, which leaves the file's path. It reports whether the
 // file passed.
@@ -28,6 +28,8 @@ func report(r fileResult, origin string, verbose bool) (string, bool) {
 	failed := r.ended != ""
 	ran := 0
 	done := false
+	only := false
+	skipped := 0
 	var running []string          // the tests and steps begun and not ended, innermost last
 	logs := map[string][]string{} // what each test logged, by name
 	depth := map[string]int{}     // how deep in steps each test is
@@ -39,7 +41,9 @@ func report(r fileResult, origin string, verbose bool) (string, bool) {
 		case "start":
 			depth[e.Name] = len(running)
 			running = append(running, e.Name)
-			if verbose {
+			if verbose && e.Where != "" && len(running) == 1 { // a step runs where its test does
+				line(0, "=== RUN   %s [%s]", e.Name, e.Where)
+			} else if verbose {
 				line(0, "=== RUN   %s", e.Name)
 			}
 		case "console":
@@ -90,7 +94,16 @@ func report(r fileResult, origin string, verbose bool) (string, bool) {
 			indented(&out, 1, errorText(*e.Error, origin))
 		case "only":
 			failed = true
-			line(0, `a test has "only", so the others did not run; remove it before committing`)
+			if !only { // the engine and the page each say so
+				line(0, `a test has "only", so the others did not run; remove it before committing`)
+			}
+			only = true
+		case "skip":
+			skipped++
+			if verbose {
+				line(0, "--- SKIP: %s (0.00s)", e.Name)
+				indented(&out, 1, e.Text)
+			}
 		case "done":
 			done = true
 		case "closed":
@@ -113,8 +126,13 @@ func report(r fileResult, origin string, verbose bool) (string, bool) {
 	status, note := "ok  ", ""
 	if failed {
 		status = "FAIL"
-	} else if ran == 0 {
+	} else if ran == 0 && skipped == 0 {
 		note = " [no tests to run]"
+	}
+	if skipped == 1 {
+		note += " [1 test skipped: it asks for the browser, and there is none]"
+	} else if skipped > 1 {
+		note += fmt.Sprintf(" [%d tests skipped: they ask for the browser, and there is none]", skipped)
 	}
 	line(0, "%s\t%s\t%.3fs%s", status, r.file, r.elapsed.Seconds(), note)
 	return out.String(), !failed
@@ -136,8 +154,9 @@ func errorText(e testapi.Error, origin string) string {
 func clean(stack, origin string) string {
 	var lines []string
 	for l := range strings.SplitSeq(stack, "\n") {
-		if strings.Contains(l, origin+"/@udone/"+testapi.Path) {
-			continue
+		if strings.Contains(l, origin+"/@udone/"+testapi.Path) || strings.HasSuffix(l, "(<eval>)") ||
+			strings.Contains(l, "(<eval>:") || strings.HasSuffix(l, "(native)") {
+			continue // udone's own, or the engine's
 		}
 		lines = append(lines, strings.ReplaceAll(l, origin+"/", ""))
 	}

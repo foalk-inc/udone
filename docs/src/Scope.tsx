@@ -111,7 +111,7 @@ const handled: readonly Handled[] = [
   {
     name: "Tests beside your modules",
     body:
-      "Files below src named as a_test.ts, a.test.tsx or a.spec.ts are tests, which udone test runs in a browser, or another tool, such as deno test: dev does not serve them, build leaves them out, and the app may not import them. tidy adds no package for what only they import; check checks their types with the rest.",
+      "Files below src named as a_test.ts, a.test.tsx or a.spec.ts are tests, which udone test runs in its own engine, or in a browser for those that ask, or another tool, such as deno test: dev does not serve them, build leaves them out, and the app may not import them. tidy adds no package for what only they import; check checks their types with the rest.",
     since: "0.5.0",
   },
   {

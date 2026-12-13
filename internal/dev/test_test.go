@@ -50,13 +50,14 @@ func TestServe_Tests(t *testing.T) {
 	})
 	app := apptest.App(t, map[string]string{
 		"index.html":         `<html><!-- importmap --><script type="module" src="/src/main.ts"></script></html>`,
-		"src/main.ts":        `export const main = 1;`,
+		"src/main.ts":        `export const main = 1; if (import.meta.hot) import.meta.hot.accept();`,
 		"src/a_test.ts":      `import { test } from "udone:test"; import { hello } from "greet"; import "./fake_test.ts"; test("hi", () => { hello(); });`,
 		"src/fake_test.ts":   `export const fake = 1;`,
 		"src/broken_test.ts": `import "missing";`,
 	})
 	files := []string{"src/a_test.ts", "src/broken_test.ts", "src/fake_test.ts"}
 	got := &reports{events: map[string][]testapi.Event{}}
+	compiler := &fakeCompiler{c: jsx.Compiler{}}
 	ready := make(chan struct{})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -64,7 +65,7 @@ func TestServe_Tests(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		served <- Serve(ctx, ln, Options{
-			Compiler: jsx.Compiler{}, Fetcher: npmtest.Client(t, ""), AppDir: app, CacheDir: cache, PkgDir: filepath.Join(cache, "tree"),
+			Compiler: compiler, Fetcher: npmtest.Client(t, ""), AppDir: app, CacheDir: cache, PkgDir: filepath.Join(cache, "tree"),
 			LockID: "lock-1", Packages: []npm.Package{greet}, Declared: npm.Manifest{DevDependencies: map[string]string{"greet": "^1.0.0"}},
 			Log:   slog.New(slog.DiscardHandler),
 			Tests: &Tests{Files: files, Report: got.add, Ready: func() { close(ready) }},
@@ -81,7 +82,14 @@ func TestServe_Tests(t *testing.T) {
 	assert.Equal(t, 200, status)
 	assert.Contains(t, page, `"udone:test":"/@udone/test.js"`)
 	assert.Contains(t, page, `"greet":"/@udone/npm/greet@1.0.0/index.js"`, "what only the tests import is mapped")
-	assert.Contains(t, page, `runFile("src/a_test.ts", "hi")`)
+	assert.Contains(t, page, `runFile("src/a_test.ts", "hi", false)`, "the tests that ask for the browser")
+	_, _, page = testGet(t, ctx, base+PagePath+"?file=src/a_test.ts&all")
+	assert.Contains(t, page, `runFile("src/a_test.ts", "", true)`, "every test")
+
+	status, _, head := testGet(t, ctx, base+HeadPath)
+	assert.Equal(t, 200, status)
+	assert.True(t, strings.HasPrefix(head, `<script type="importmap">`), head)
+	assert.Contains(t, page, head, "udone's engine gets the head the page has")
 
 	status, contentType, module := testGet(t, ctx, base+"/@udone/test.js")
 	assert.Equal(t, 200, status)
@@ -91,6 +99,13 @@ func TestServe_Tests(t *testing.T) {
 	status, _, code := testGet(t, ctx, base+"/src/a_test.ts")
 	assert.Equal(t, 200, status, code)
 	assert.Contains(t, code, `"./fake_test.ts"`, "a test may import a helper named as a test")
+
+	walked := compiler.compiled.Load()
+	_, _, main := testGet(t, ctx, base+"/src/main.ts")
+	_, _, again := testGet(t, ctx, base+"/src/main.ts")
+	assert.NotContains(t, main, "/@udone/client", "no HMR: import.meta.hot is undefined, as in a build")
+	assert.Equal(t, main, again)
+	assert.Equal(t, walked+1, compiler.compiled.Load(), "each module is compiled once, however many pages load it")
 
 	status, _, _ = testGet(t, ctx, base+PagePath+"?file=src/main.ts")
 	assert.Equal(t, 404, status, "only a test has a page")

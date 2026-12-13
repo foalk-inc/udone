@@ -1,6 +1,7 @@
 // Package testrun is udone test: it serves the app and its tests as udone
-// dev does, opens each test file in a page of a headless browser, and
-// prints how the tests went as go test does.
+// dev does, runs each test file in udone's own JavaScript engine, and the
+// tests that ask for the browser (browser: true) in a page of a headless
+// browser, and prints how the tests went as go test does.
 package testrun
 
 import (
@@ -29,8 +30,12 @@ type Options struct {
 	Dev     dev.Options
 	Files   []string // the test files, relative to the app, slash-separated
 	Run     string   // a regular expression the names of the tests to run match
-	Browser string   // the executable; empty: found
-	// Timeout ends a test file's page that has not finished by then.
+	Browser string   // the executable; empty: found, if any
+	// AllBrowser runs every test in the browser, not only those that ask
+	// for it.
+	AllBrowser bool
+	// Timeout ends a test file's run in the engine, or its page, that has
+	// not finished by then.
 	Timeout  time.Duration
 	Parallel int // pages at once; 0: up to 4, fewer on fewer CPUs
 	Verbose  bool
@@ -95,14 +100,16 @@ func (p *page) said() []testapi.Event {
 }
 
 // Run runs the tests of o.Files, printing how each file went to o.Out in
-// order, and returns ErrFailed if one failed.
+// order, and returns ErrFailed if one failed. Without a browser, the tests
+// that ask for one are skipped, unless o.Browser or o.AllBrowser asks for
+// it.
 func Run(ctx context.Context, o Options) (err error) {
 	if _, err := regexp.Compile(o.Run); err != nil {
 		return fmt.Errorf("-run: %w", err)
 	}
-	exe, err := FindBrowser(o.Browser, runtime.GOOS)
-	if err != nil {
-		return err
+	exe, noBrowser := FindBrowser(o.Browser, runtime.GOOS)
+	if noBrowser != nil && (o.Browser != "" || o.AllBrowser) {
+		return noBrowser
 	}
 	parallel := o.Parallel
 	if parallel <= 0 {
@@ -135,13 +142,14 @@ func Run(ctx context.Context, o Options) (err error) {
 		err = errors.Join(err, <-served)
 	}()
 
-	// The browser starts while the server makes its import map.
-	b, err := startBrowser(ctx, exe)
-	if err != nil {
-		return err
+	browsers := &lazyBrowser{ctx: ctx, exe: exe, noBrowser: noBrowser, log: o.logf}
+	defer func() { err = errors.Join(err, browsers.stop()) }()
+	if o.AllBrowser {
+		// It starts while the server makes its import map.
+		if _, err := browsers.get(); err != nil {
+			return err
+		}
 	}
-	defer func() { err = errors.Join(err, b.stop()) }()
-	o.logf("browser %s started in %s", filepath.Base(exe), time.Since(start).Round(time.Millisecond))
 	select {
 	case <-ready:
 		o.logf("server ready in %s", time.Since(start).Round(time.Millisecond))
@@ -151,25 +159,22 @@ func Run(ctx context.Context, o Options) (err error) {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	var eng *engine
+	if !o.AllBrowser {
+		if eng, err = newEngine(ctx, origin); err != nil {
+			return err
+		}
+	}
 
 	results := make([]chan fileResult, len(o.Files))
 	for i := range results {
 		results[i] = make(chan fileResult, 1)
 	}
-	slots := make(chan struct{}, parallel)
-	go func() {
-		for i, file := range o.Files {
-			select {
-			case slots <- struct{}{}:
-			case <-ctx.Done():
-				return
-			}
-			go func() {
-				defer func() { <-slots }()
-				results[i] <- o.runFile(ctx, b, origin, file, pages[file])
-			}()
-		}
-	}()
+	run := runner{o: o, origin: origin, eng: eng, browsers: browsers,
+		engines: make(chan struct{}, runtime.NumCPU()), slots: make(chan struct{}, parallel)}
+	for i, file := range o.Files {
+		go func() { results[i] <- run.file(ctx, file, pages[file]) }()
+	}
 	failed := false
 	for i := range o.Files {
 		var r fileResult
@@ -192,21 +197,108 @@ func Run(ctx context.Context, o Options) (err error) {
 	return nil
 }
 
-// runFile runs the test file named file in a page of b, and waits until it
-// ends, times out or ctx is done.
-func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p *page) fileResult {
+// runner runs test files, each in the engine, then what is left of it in
+// the browser.
+type runner struct {
+	o        Options
+	origin   string
+	eng      *engine // nil with AllBrowser
+	browsers *lazyBrowser
+	engines  chan struct{} // engines at once
+	slots    chan struct{} // pages at once
+}
+
+// acquire takes one of slots, or reports false when ctx ends first.
+func acquire(ctx context.Context, slots chan struct{}) bool {
+	select {
+	case slots <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// file runs the test file named file: in the engine, then, if it has tests
+// that ask for the browser, or with AllBrowser, in a page.
+func (r runner) file(ctx context.Context, file string, p *page) fileResult {
+	res := fileResult{file: file}
+	select {
+	case <-p.ended: // the server could not serve it
+		res.events = p.said()
+		return res
+	default:
+	}
+	var forBrowser []string
+	if r.eng != nil {
+		if !acquire(ctx, r.engines) {
+			res.ended = "stopped"
+			return res
+		}
+		start := time.Now()
+		fileCtx, cancel := context.WithTimeout(ctx, r.o.Timeout)
+		err := r.eng.run(fileCtx, file, r.o.Run, func(e testapi.Event) {
+			switch e.Type {
+			case "browser":
+				forBrowser = append(forBrowser, e.Name)
+				return
+			case "start":
+				e.Where = "engine"
+			}
+			res.events = append(res.events, browserHint(e, r.origin))
+		})
+		cancel()
+		<-r.engines
+		res.elapsed = time.Since(start)
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			res.ended = fmt.Sprintf("timed out after %s in udone's engine", r.o.Timeout)
+			return res
+		case err != nil:
+			res.ended = "udone's engine failed: " + err.Error()
+			return res
+		case len(forBrowser) == 0 || slices.ContainsFunc(res.events, func(e testapi.Event) bool { return e.Type == "load" }):
+			return res
+		}
+		if r.browsers.exe == "" {
+			for _, name := range forBrowser {
+				res.events = append(res.events, testapi.Event{Type: "skip", Name: name,
+					Text: "it asks for the browser, and there is none: " + r.browsers.noBrowser.Error()})
+			}
+			return res
+		}
+		// The page's events follow; its done ends the file.
+		res.events = slices.DeleteFunc(res.events, func(e testapi.Event) bool { return e.Type == "done" })
+	}
+	if !acquire(ctx, r.slots) {
+		res.ended = "stopped"
+		return res
+	}
+	defer func() { <-r.slots }()
+	b, err := r.browsers.get()
+	if err != nil {
+		res.ended = "the browser did not start: " + err.Error()
+		return res
+	}
+	page := r.o.runPage(ctx, b, r.origin, file, p, r.eng == nil)
+	res.events = append(res.events, page.events...)
+	res.elapsed += page.elapsed
+	res.ended = page.ended
+	return res
+}
+
+// runPage runs the test file named file in a page of b, every test with
+// all, else those that ask for the browser, and waits until it ends, times
+// out or ctx is done.
+func (o Options) runPage(ctx context.Context, b *browser, origin, file string, p *page, all bool) fileResult {
 	start := time.Now()
 	q := url.Values{"file": {file}}
 	if o.Run != "" {
 		q.Set("run", o.Run)
 	}
-	r := fileResult{file: file}
-	select {
-	case <-p.ended: // the server could not serve it
-		r.events = p.said()
-		return r
-	default:
+	if all {
+		q.Set("all", "")
 	}
+	r := fileResult{file: file}
 	closePage, err := b.open(ctx, origin+dev.PagePath+"?"+q.Encode())
 	if err != nil {
 		r.ended = "the browser did not open the page: " + err.Error()
@@ -223,8 +315,49 @@ func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p
 		closePage()
 	}
 	r.elapsed = time.Since(start)
-	r.events = p.said()
+	for _, e := range p.said() {
+		if e.Type == "start" {
+			e.Where = "browser"
+		}
+		r.events = append(r.events, e)
+	}
 	return r
+}
+
+// lazyBrowser starts the browser when a test first needs it.
+type lazyBrowser struct {
+	ctx       context.Context
+	exe       string // empty: none found
+	noBrowser error  // why none was found
+	log       func(format string, args ...any)
+
+	once sync.Once
+	b    *browser
+	err  error
+}
+
+func (l *lazyBrowser) get() (*browser, error) {
+	l.once.Do(func() {
+		if l.exe == "" {
+			l.err = l.noBrowser
+			return
+		}
+		start := time.Now()
+		l.b, l.err = startBrowser(l.ctx, l.exe)
+		if l.err == nil {
+			l.log("browser %s started in %s", filepath.Base(l.exe), time.Since(start).Round(time.Millisecond))
+		}
+	})
+	return l.b, l.err
+}
+
+// stop stops the browser, if it started.
+func (l *lazyBrowser) stop() error {
+	l.once.Do(func() { l.err = errors.New("udone test has ended") }) // none starts after
+	if l.b == nil {
+		return nil
+	}
+	return l.b.stop()
 }
 
 func (o Options) logf(format string, args ...any) {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path"
 	"slices"
+	"strconv"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -30,9 +31,15 @@ type Tests struct {
 	Ready func()
 }
 
-// PagePath is the page that runs the test file named by its query's file,
-// and only its tests whose names match the regular expression run, if any.
+// PagePath is the page that runs the test file named by its query's file:
+// only its tests whose names match the regular expression run, if any, and
+// of those only the ones with browser: true, unless all is set.
 const PagePath = "/@udone/test/page"
+
+// HeadPath answers with what the page has in its head before its own script:
+// the import map and the scripts it needs, for udone's engine to load the
+// modules as the page does.
+const HeadPath = "/@udone/test/head"
 
 // forTests makes the import map the tests need, from the packages of the
 // lock unpacked in pkgDir, which it fetches first. A test it cannot cover
@@ -76,7 +83,17 @@ func (s *server) handleTests(mux *http.ServeMux, t *Tests, prefix string) {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
-		_, _ = io.WriteString(w, testPage(head, file, r.URL.Query().Get("run"))) // not actionable: the page has gone
+		q := r.URL.Query()
+		_, _ = io.WriteString(w, testPage(head, file, q.Get("run"), q.Has("all"))) // not actionable: the page has gone
+	})
+	mux.HandleFunc("GET "+HeadPath, func(w http.ResponseWriter, _ *http.Request) {
+		head, err := s.imports.head(prefix, "/@udone/")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, head) // not actionable: udone test has gone
 	})
 	mux.HandleFunc("GET /@udone/test/ws", func(w http.ResponseWriter, r *http.Request) {
 		file := r.URL.Query().Get("file")
@@ -106,10 +123,10 @@ func (s *server) handleTests(mux *http.ServeMux, t *Tests, prefix string) {
 }
 
 // testPage is the page that runs the test file named file, with head, the
-// import map, in its head.
-func testPage(head, file, run string) string {
+// import map, in its head: all its tests, or those with browser: true.
+func testPage(head, file, run string, all bool) string {
 	return "<!doctype html>\n<html><head><meta charset=\"utf-8\"><link rel=\"icon\" href=\"data:,\"><title>" + html.EscapeString(file) + "</title>" + head +
-		`<script type="module">import { runFile } from "/@udone/` + testapi.Path + `"; runFile(` + quote(file) + `, ` + quote(run) + `);</script>` +
+		`<script type="module">import { runFile } from "/@udone/` + testapi.Path + `"; runFile(` + quote(file) + `, ` + quote(run) + `, ` + strconv.FormatBool(all) + `);</script>` +
 		"</head><body></body></html>\n"
 }
 

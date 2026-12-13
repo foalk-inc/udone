@@ -1,9 +1,11 @@
-// udone:test, the test API, and the harness that runs one test file in this
-// page and reports to udone test over a WebSocket.
+// udone:test, the test API, and the harnesses that run one test file: in a
+// browser page, reporting to udone test over a WebSocket, or in udone's own
+// engine, reporting through a function the engine gives.
 const registered = [];
 
 // test takes what Deno.test takes: (name, fn), (fn), ({ name, fn, ignore,
-// only }), (name, options, fn) and (options, fn).
+// only, browser }), (name, options, fn) and (options, fn). A test with
+// browser: true runs in the browser; the others run in udone's engine.
 export function test(a, b, c) {
   registered.push(definition(a, b, c, "test"));
 }
@@ -21,6 +23,8 @@ function definition(a, b, c, what) {
 }
 
 let send = () => {};
+// origin is where the tests run: the page's URL, or the engine's.
+let origin = "";
 // errors holds the uncaught errors of the running test, which fail it.
 let errors = null;
 
@@ -28,7 +32,7 @@ class Context {
   constructor(name, parent) {
     this.name = name;
     this.parent = parent;
-    this.origin = location.href;
+    this.origin = origin;
   }
   // step runs a step and reports whether it passed, as Deno's does.
   async step(a, b, c) {
@@ -103,26 +107,11 @@ function text(args) {
     .join(" ");
 }
 
-// runFile imports the test file file, runs its tests whose names match the
-// regular expression pattern, if any, and reports each as it ends. udone's
-// harness page calls it; tests do not.
-export async function runFile(file, pattern) {
-  const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const socket = new WebSocket(`${proto}//${location.host}/@udone/test/ws?file=${encodeURIComponent(file)}`);
-  await new Promise((resolve, reject) => {
-    socket.onopen = resolve;
-    socket.onerror = reject;
-  });
-  send = (m) => socket.send(JSON.stringify(m));
-  addEventListener("error", (event) => uncaught(event.error ?? event.message));
-  addEventListener("unhandledrejection", (event) => uncaught(event.reason));
-  for (const level of ["log", "info", "warn", "error", "debug"]) {
-    const original = console[level];
-    console[level] = (...args) => {
-      send({ type: "console", level, text: text(args) });
-      original.apply(console, args);
-    };
-  }
+// runTests imports the test file file and runs those of its tests that
+// mine says this harness runs, of those whose names match the regular
+// expression pattern, if any; the others go to other(d), if given. It
+// reports each test as it ends, then done.
+async function runTests(file, pattern, mine, other) {
   try {
     await import(`/${file}`);
   } catch (e) {
@@ -134,8 +123,50 @@ export async function runFile(file, pattern) {
   const match = pattern ? new RegExp(pattern) : null;
   for (const d of only.length > 0 ? only : registered) {
     if (match && !match.test(d.name)) continue;
-    await run(d, d.name, undefined);
+    if (mine(d)) await run(d, d.name, undefined);
+    else if (other) other(d);
   }
   if (only.length > 0) send({ type: "only" });
   send({ type: "done" });
+}
+
+// runFile runs the test file file in this page: every test with all, else
+// only those with browser: true. udone's harness page calls it; tests do
+// not.
+export async function runFile(file, pattern, all) {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const socket = new WebSocket(`${proto}//${location.host}/@udone/test/ws?file=${encodeURIComponent(file)}`);
+  await new Promise((resolve, reject) => {
+    socket.onopen = resolve;
+    socket.onerror = reject;
+  });
+  origin = location.href;
+  send = (m) => socket.send(JSON.stringify(m));
+  addEventListener("error", (event) => uncaught(event.error ?? event.message));
+  addEventListener("unhandledrejection", (event) => uncaught(event.reason));
+  captureConsole();
+  await runTests(file, pattern, (d) => all || d.browser === true);
+}
+
+// runEngine runs the tests of the test file file that do not ask for the
+// browser, in udone's engine, which gives report, a function of one JSON
+// string, and calls __udoneUncaught with what a timer throws. Each test
+// that asks for the browser is reported as one, for the browser to run.
+// udone's engine calls it; tests do not.
+export async function runEngine(file, pattern, url, report) {
+  origin = url;
+  send = (m) => report(JSON.stringify(m));
+  globalThis.__udoneUncaught = uncaught;
+  captureConsole();
+  await runTests(file, pattern, (d) => d.browser !== true, (d) => send({ type: "browser", name: d.name }));
+}
+
+function captureConsole() {
+  for (const level of ["log", "info", "warn", "error", "debug"]) {
+    const original = console[level];
+    console[level] = (...args) => {
+      send({ type: "console", level, text: text(args) });
+      original.apply(console, args);
+    };
+  }
 }

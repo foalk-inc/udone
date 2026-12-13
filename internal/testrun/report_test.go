@@ -55,6 +55,46 @@ func TestReport(t *testing.T) {
 				"ok  \tsrc/a_test.ts\t0.250s\n",
 			passed: true,
 		},
+		"verbose, with where each test ran": {
+			r: fileResult{events: []testapi.Event{
+				{Type: "start", Name: "a", Where: "engine"}, {Type: "start", Name: "a/s", Where: "engine"}, {Type: "pass", Name: "a/s"},
+				{Type: "pass", Name: "a"}, {Type: "start", Name: "b", Where: "browser"}, {Type: "pass", Name: "b"}, {Type: "done"},
+			}},
+			verbose: true,
+			want: "=== RUN   a [engine]\n=== RUN   a/s\n    --- PASS: a/s (0.00s)\n--- PASS: a (0.00s)\n=== RUN   b [browser]\n--- PASS: b (0.00s)\n" +
+				"ok  \tsrc/a_test.ts\t0.250s\n",
+			passed: true,
+		},
+		"skipped for want of a browser": {
+			r: fileResult{events: []testapi.Event{
+				{Type: "start", Name: "a", Where: "engine"}, {Type: "pass", Name: "a"},
+				{Type: "skip", Name: "b", Text: "it asks for the browser, and there is none: no Chrome"}, {Type: "skip", Name: "c"}, {Type: "done"},
+			}},
+			want:   "ok  \tsrc/a_test.ts\t0.250s [2 tests skipped: they ask for the browser, and there is none]\n",
+			passed: true,
+		},
+		"skipped, verbose": {
+			r: fileResult{events: []testapi.Event{
+				{Type: "skip", Name: "b", Text: "it asks for the browser, and there is none: no Chrome"}, {Type: "done"},
+			}},
+			verbose: true,
+			want: "--- SKIP: b (0.00s)\n    it asks for the browser, and there is none: no Chrome\n" +
+				"ok  \tsrc/a_test.ts\t0.250s [1 test skipped: it asks for the browser, and there is none]\n",
+			passed: true,
+		},
+		"only, said by the engine and the page": {
+			r: fileResult{events: []testapi.Event{{Type: "only"}, {Type: "only"}, {Type: "done"}}},
+			want: `a test has "only", so the others did not run; remove it before committing` + "\n" +
+				"FAIL\tsrc/a_test.ts\t0.250s\n",
+		},
+		"the engine's own frames left out": {
+			r: fileResult{events: []testapi.Event{
+				{Type: "start", Name: "a"}, {Type: "fail", Name: "a", Error: &testapi.Error{Message: "Error: t", Stack: "Error: t\n" +
+					"    at <anonymous> (" + testOrigin + "/src/a_test.ts:5:20)\n    at apply (native)\n    at fire (<eval>:66:49)\n    at <eval> (<eval>)"}},
+				{Type: "done"},
+			}},
+			want: "--- FAIL: a (0.00s)\n    Error: t\n        at <anonymous> (src/a_test.ts:5:20)\nFAIL\tsrc/a_test.ts\t0.250s\n",
+		},
 		"no test matched": {
 			r:      fileResult{events: []testapi.Event{{Type: "done"}}},
 			want:   "ok  \tsrc/a_test.ts\t0.250s [no tests to run]\n",

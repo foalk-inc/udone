@@ -80,6 +80,8 @@ type server struct {
 	// cssClasses holds, by name, the classes each CSS module last gave
 	// the page.
 	cssClasses sync.Map
+	// modules holds, by name, each module udone test's server has compiled.
+	modules sync.Map
 
 	envMu     sync.Mutex
 	envCached viteenv.Env
@@ -438,20 +440,40 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	code, err := string(source), nil
-	if !plain {
-		code, err = s.c.Compile(r.Context(), path.Base(name), source)
-	}
-	if err == nil {
-		code, err = s.module(name, code)
-	}
+	code, err := s.compiled(r.Context(), name, source, plain)
 	if err != nil {
 		s.log.Error("module", "file", name, "err", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-	_, _ = io.WriteString(w, withHotContext("/"+name, code)) // not actionable: the page has gone
+	if s.tests == nil { // the tests run once: import.meta.hot is undefined, as in a build
+		code = withHotContext("/"+name, code)
+	}
+	_, _ = io.WriteString(w, code) // not actionable: the page has gone
+}
+
+// compiled is the module the page gets for source, the app file named name:
+// compiled unless plain, and readied by module. udone test, whose app does
+// not change while it runs, compiles each file once, however many pages
+// load it.
+func (s *server) compiled(ctx context.Context, name string, source []byte, plain bool) (string, error) {
+	if s.tests != nil {
+		if done, ok := s.modules.Load(name); ok {
+			return done.(string), nil
+		}
+	}
+	code, err := string(source), error(nil)
+	if !plain {
+		code, err = s.c.Compile(ctx, path.Base(name), source)
+	}
+	if err == nil {
+		code, err = s.module(name, code)
+	}
+	if err == nil && s.tests != nil {
+		s.modules.Store(name, code)
+	}
+	return code, err
 }
 
 // cssModule compiles the CSS module named name, as compat.CSSModule does, and

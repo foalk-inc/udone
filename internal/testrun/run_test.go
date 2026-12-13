@@ -43,8 +43,8 @@ func TestFind_NoSrc(t *testing.T) {
 	assert.Empty(t, got)
 }
 
-// TestRun runs tests in the browser installed, and is skipped where there is
-// none.
+// TestRun runs tests in the engine, and those that ask in the browser
+// installed; it is skipped where there is none.
 func TestRun(t *testing.T) {
 	if _, err := FindBrowser("", runtime.GOOS); err != nil {
 		t.Skip(err)
@@ -62,7 +62,7 @@ test({ name: "ignored", ignore: true, fn: () => { throw new Error("ran"); } });
 test("steps", async (t) => { await t.step("one", async () => { await new Promise((r) => setTimeout(r, 5)); }); });
 `,
 		"src/dom_test.ts": `import { test } from "udone:test";
-test("a real DOM and AudioContext", async () => {
+test({ name: "a real DOM and AudioContext", browser: true }, async () => {
 	document.body.append(document.createElement("p"));
 	if (document.querySelectorAll("p").length !== 1) throw new Error("no DOM");
 	const buffer = await new OfflineAudioContext(1, 128, 48000).startRendering();
@@ -73,18 +73,32 @@ test("a real DOM and AudioContext", async () => {
 	cache := t.TempDir()
 	var out bytes.Buffer
 
-	err := Run(ctx, Options{
+	options := Options{
 		Dev: dev.Options{
 			Compiler: jsx.Compiler{}, Fetcher: npmtest.Client(t, ""), AppDir: app, CacheDir: cache, PkgDir: filepath.Join(cache, "tree"),
 			LockID: "lock-1", Packages: []npm.Package{}, Log: slog.New(slog.DiscardHandler),
 		},
-		Files: []string{"src/a_test.ts", "src/dom_test.ts"}, Timeout: time.Minute, Out: &out,
-	})
+		Files: []string{"src/a_test.ts", "src/dom_test.ts"}, Timeout: time.Minute, Out: &out, Verbose: true,
+	}
+
+	err := Run(ctx, options)
 
 	assert.ErrorIs(t, err, ErrFailed)
 	got := out.String()
+	assert.Contains(t, got, "=== RUN   adds [engine]\n")
+	assert.Contains(t, got, "=== RUN   a real DOM and AudioContext [browser]\n--- PASS")
 	assert.Contains(t, got, "--- FAIL: fails (")
-	assert.Contains(t, got, "Error: on purpose\n        at Object.fn (src/a_test.ts:")
+	assert.Contains(t, got, "Error: on purpose\n        at <anonymous> (src/a_test.ts:", "the engine's stack")
+	assert.Contains(t, got, "FAIL\tsrc/a_test.ts\t")
+	assert.Contains(t, got, "ok  \tsrc/dom_test.ts\t")
+
+	out.Reset()
+	options.AllBrowser, options.Verbose = true, false
+	err = Run(ctx, options)
+
+	assert.ErrorIs(t, err, ErrFailed)
+	got = out.String()
+	assert.Contains(t, got, "Error: on purpose\n        at Object.fn (src/a_test.ts:", "the browser's stack")
 	assert.NotContains(t, got, "adds", "a test that passes is not printed")
 	assert.NotContains(t, got, "ran")
 	assert.Contains(t, got, "FAIL\tsrc/a_test.ts\t")

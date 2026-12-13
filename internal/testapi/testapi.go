@@ -13,7 +13,8 @@ const Specifier = "udone:test"
 // /@udone/test.js.
 const Path = "test.js"
 
-// JS is the module: test, as Deno.test, and the harness's runFile.
+// JS is the module: test, as Deno.test, and the harnesses' runFile (a
+// browser page) and runEngine (udone's engine).
 //
 //go:embed test.js
 var JS []byte
@@ -27,8 +28,10 @@ var Types string
 type Event struct {
 	// Type is start, pass, fail or ignore for a test or a step; console for
 	// what the page logs; uncaught for an error no test caught; load when the
-	// file does not load; only when a test has only; done when every test has
-	// ended. udone test adds closed when the page goes before done.
+	// file does not load; only when a test has only; browser, from udone's
+	// engine, for a test it leaves to the browser; done when every test has
+	// ended. udone test adds closed when the page goes before done, and skip
+	// for a test that needs a browser when there is none.
 	Type string `json:"type"`
 	// Name is the test's, and a step's below it after a slash, as Go names
 	// subtests.
@@ -37,6 +40,9 @@ type Event struct {
 	Error *Error  `json:"error,omitempty"`
 	Level string  `json:"level,omitempty"` // of console: log, info, warn, error, debug
 	Text  string  `json:"text,omitempty"`  // of console
+	// Where is where a test ran, engine or browser: udone test sets it on
+	// start.
+	Where string `json:"-"`
 }
 
 // Error is an error a test threw, or an uncaught one.
