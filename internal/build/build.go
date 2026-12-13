@@ -92,6 +92,20 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 			return nil, err
 		}
 	}
+	var shaking sync.WaitGroup
+	var shakeErr error
+	if bundleErr == nil {
+		var appScripts [][]byte
+		for _, name := range slices.Sorted(maps.Keys(scripts.files)) {
+			appScripts = append(appScripts, []byte(scripts.files[name]))
+		}
+		shaking.Go(func() {
+			if minifying.Wait(); hostErr == nil {
+				shakeErr = hosted.shake(appScripts)
+			}
+		})
+	}
+	defer shaking.Wait()
 	cc.keep()
 	if err := clearOut(appDir, outDir); err != nil {
 		return nil, err
@@ -102,16 +116,12 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if err := scripts.write(outDir); err != nil {
 		return nil, err
 	}
-	minifying.Wait()
+	shaking.Wait()
 	if hostErr != nil {
 		return nil, hostErr
 	}
-	var appScripts [][]byte
-	for _, name := range slices.Sorted(maps.Keys(scripts.files)) {
-		appScripts = append(appScripts, []byte(scripts.files[name]))
-	}
-	if err := hosted.shake(appScripts); err != nil {
-		return nil, err
+	if shakeErr != nil {
+		return nil, shakeErr
 	}
 	if err := hosted.write(outDir); err != nil {
 		return nil, err
