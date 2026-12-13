@@ -1011,10 +1011,7 @@ code {
 
 .code {
   margin: 0;
-  padding: 1.5rem 3rem 1.5rem 1.5rem;
-  overflow-x: auto;
-  /* A long line scrolls; the fade at the edge says there is more. */
-  mask-image: var(--fade-end);
+  padding: 1.5rem;
   border-radius: var(--radius);
   background: var(--code-bg);
   box-shadow: var(--shadow);
@@ -1022,6 +1019,15 @@ code {
   font-size: 0.82rem;
   line-height: 1.75;
   color: var(--code-dim);
+}
+
+/* A long line scrolls inside the box, and fades at the edge to say there is
+   more; the box itself keeps its edge. */
+.code code {
+  display: block;
+  padding-right: 2.5rem;
+  overflow-x: auto;
+  mask-image: var(--fade-end);
 }
 
 .t-tag {
