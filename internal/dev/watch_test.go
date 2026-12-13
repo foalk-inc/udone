@@ -252,7 +252,7 @@ func runFor(tb testing.TB, s *sources, edit func()) (string, time.Duration) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.run(ctx, func(name string) { changed <- name }, nil)
+		s.run(ctx, func(name string) { changed <- name }, func() {})
 	}()
 	defer func() { cancel(); <-done }()
 

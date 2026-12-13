@@ -63,8 +63,7 @@ func (s *sources) Close() error {
 }
 
 // run calls changed with the slash name of each source that is added or
-// modified, until ctx is done. It calls polling, if not nil, whenever it
-// finds that file notifications do not do: none can be had, a directory
+// modified, until ctx is done. It calls polling whenever it finds that file notifications do not do: none can be had, a directory
 // cannot be watched, or a scan finds a change that no notification reported.
 func (s *sources) run(ctx context.Context, changed func(name string), polling func()) {
 	var events <-chan fsnotify.Event
@@ -72,13 +71,8 @@ func (s *sources) run(ctx context.Context, changed func(name string), polling fu
 	if s.notify != nil {
 		events, errs = s.notify.Events, s.notify.Errors
 	}
-	unreported := func() {
-		if polling != nil {
-			polling()
-		}
-	}
 	if s.notify == nil || s.failed {
-		unreported()
+		polling()
 	}
 	poll := time.NewTimer(s.interval())
 	defer poll.Stop()
@@ -118,11 +112,11 @@ func (s *sources) run(ctx context.Context, changed func(name string), polling fu
 		// did not report.
 		missed := false
 		s.scan(func(name string) {
-			missed = periodic && !heard && s.notify != nil
+			missed = periodic && !heard
 			changed(name)
 		})
 		if missed || s.failed {
-			unreported()
+			polling()
 		}
 		heard = false
 		poll.Reset(s.interval())
