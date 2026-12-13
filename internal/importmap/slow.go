@@ -34,8 +34,8 @@ func (s Slow) String() string {
 
 // slow lists the barrels among the app's imports that load whole and large.
 // fromPackages names, by specifier, a package that imports it. inputs are the
-// package files of the walk.
-func slow(pkgDir string, app *App, fromPackages map[string]string, inputs []string, conditions []string, define map[string]string) ([]Slow, error) {
+// package files of the walk. jsr is as for Make.
+func slow(pkgDir string, app *App, fromPackages map[string]string, inputs []string, jsr map[string]string, conditions []string, define map[string]string) ([]Slow, error) {
 	var found []Slow
 	for _, specifier := range slices.Sorted(maps.Keys(app.Imports)) {
 		s := Slow{Specifier: specifier, Package: fromPackages[specifier]}
@@ -44,7 +44,8 @@ func slow(pkgDir string, app *App, fromPackages map[string]string, inputs []stri
 				continue
 			}
 		}
-		prefix := PackageName(specifier) + "/"
+		inTree := inTree(jsr, specifier)
+		prefix := PackageName(inTree) + "/"
 		for _, file := range inputs {
 			if strings.HasPrefix(file, prefix) {
 				s.Files++
@@ -54,7 +55,7 @@ func slow(pkgDir string, app *App, fromPackages map[string]string, inputs []stri
 			continue
 		}
 		// Only a barrel could have loaded in part.
-		module, _, err := reexports(pkgDir, specifier, "export * from "+quote(specifier)+";", conditions, define)
+		module, _, err := reexports(pkgDir, inTree, "export * from "+quote(inTree)+";", conditions, define)
 		if err != nil {
 			return nil, err
 		}

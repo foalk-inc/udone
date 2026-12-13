@@ -20,6 +20,7 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/viteenv"
 )
 
@@ -134,6 +135,10 @@ func (b *bundled) covers(made *importmap.Map) bool {
 //
 // bundle writes nothing; bundled.write does.
 func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, entries []string) (*bundled, error) {
+	locals, err := localpkg.Read(appDir)
+	if err != nil {
+		return nil, err
+	}
 	made := &bundled{entries: map[string]string{}, files: map[string]string{}, imports: map[string]bool{}}
 	relEntries := make([]string, len(entries))
 	for i, entry := range entries {
@@ -162,7 +167,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		LegalComments: api.LegalCommentsNone,
 		LogLevel:      api.LogLevelSilent,
 		TsconfigRaw:   compat.Tsconfig(appDir),
-		Plugins:       []api.Plugin{appModules(ctx, c, env, appDir, relEntries, made)},
+		Plugins:       []api.Plugin{appModules(ctx, c, env, appDir, locals, relEntries, made)},
 	})
 	if len(result.Errors) > 0 {
 		return nil, bundleError(appDir, result.Errors[0])
@@ -195,11 +200,11 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 	return made, nil
 }
 
-// appModules resolves and loads the app's modules for esbuild, as the
-// browser would find them: by the exact file an import names. It notes in
-// made the packages they import, as importmap.WalkApp finds them, and whether
-// it rewrote one.
-func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string, entries []string, made *bundled) api.Plugin {
+// appModules resolves and loads the app's modules, and those of its local
+// packages, for esbuild, as the browser would find them: by the exact file
+// an import names. It notes in made the packages they import, as
+// importmap.WalkApp finds them, and whether it rewrote one.
+func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string, locals []localpkg.Package, entries []string, made *bundled) api.Plugin {
 	var mu sync.Mutex
 	return api.Plugin{Name: "app", Setup: func(b api.PluginBuild) {
 		resolve := compat.Resolver(b, appDir)
@@ -223,11 +228,14 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 				return api.OnResolveResult{}, nil
 			}
 			importer := args.Importer
-			if rel, err := filepath.Rel(appDir, importer); err == nil && filepath.IsLocal(rel) {
-				importer = filepath.ToSlash(rel)
+			_, _, fromLocal := localpkg.Holding(locals, importer)
+			if name, ok := compat.Name(appDir, locals, importer); ok {
+				importer = name
 			}
 			file, ok := resolve(args)
 			switch {
+			case !ok && fromLocal && (strings.HasPrefix(args.Path, "./") || strings.HasPrefix(args.Path, "../")):
+				return api.OnResolveResult{}, fmt.Errorf("%s %w", importer, compat.OutsidePackage(args.Path))
 			case !ok && (args.Path == "." || args.Path == ".." || strings.HasPrefix(args.Path, "./") || strings.HasPrefix(args.Path, "../")):
 				return api.OnResolveResult{}, fmt.Errorf("%s imports %q, which is not a file of the app", importer, args.Path)
 			case !ok && path.Ext(args.Path) == ".css" && len(args.With) == 0 && !strings.HasPrefix(args.Path, "/") && !strings.Contains(args.Path, ":"):
@@ -246,12 +254,13 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 				return api.OnResolveResult{Path: args.Path, External: true}, nil
 			}
 			// As dev serves the app's modules: see compat.Rewrite.
-			rel, err := filepath.Rel(appDir, file)
-			if err != nil {
-				return api.OnResolveResult{}, err
-			}
-			rel, with := filepath.ToSlash(rel), len(args.With) > 0
-			if !strings.HasPrefix(rel, "src/") {
+			rel, _ := compat.Name(appDir, locals, file) // resolve gives only those
+			_, toLocal := localpkg.File(locals, rel)
+			with := len(args.With) > 0
+			switch {
+			case toLocal && !compat.LocalModule(rel):
+				return api.OnResolveResult{}, fmt.Errorf("%s %w", importer, compat.NotLocalModule(args.Path))
+			case !toLocal && !strings.HasPrefix(rel, "src/"):
 				return api.OnResolveResult{}, fmt.Errorf("%s imports %q, which is outside src: only what is under src is served", importer, args.Path)
 			}
 			switch {
@@ -294,9 +303,9 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			if err != nil {
 				return api.OnLoadResult{}, err
 			}
-			rel, err := filepath.Rel(appDir, args.Path)
-			if err != nil {
-				return api.OnLoadResult{}, err
+			rel, ok := compat.Name(appDir, locals, args.Path)
+			if !ok {
+				return api.OnLoadResult{}, fmt.Errorf("%s is not a file of the app", args.Path)
 			}
 			code := string(source)
 			if importmap.Compiled(filepath.Ext(args.Path)) {
@@ -304,13 +313,13 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			}
 			compiled := code
 			if err == nil {
-				code, err = env.Module(filepath.ToSlash(rel), code)
+				code, err = env.Module(rel, code)
 			}
 			if err == nil {
-				code, err = ownURL(code, builtName(filepath.ToSlash(rel)))
+				code, err = ownURL(code, builtName(rel))
 			}
 			if err != nil {
-				return api.OnLoadResult{}, fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
+				return api.OnLoadResult{}, fmt.Errorf("%s: %w", rel, err)
 			}
 			if code != compiled {
 				mu.Lock()

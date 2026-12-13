@@ -45,7 +45,13 @@ type Config struct {
 	// Aliases are the app's, as dev and build resolve them, with absolute
 	// targets.
 	Aliases map[string][]string
+	// Locals are the directories of the app's local packages, absolute with
+	// slashes: their modules import packages from PkgDir too.
+	Locals  []string
 	Plugins []string // the app's, which may load one package in place of another
+	// JSR maps the name the app imports each JSR package by, such as
+	// @qumo/moq, to the name of its package in PkgDir, @jsr/qumo__moq.
+	JSR map[string]string
 	// Features, when not nil, is what Check looks up the features of the web
 	// platform the app uses in.
 	Features *baseline.Data
@@ -150,9 +156,11 @@ func appFS(c Config, app, config string) (vfs.FS, error) {
 		return nil, err
 	}
 	return bundled.WrapFS(&overlay{
-		FS:   osvfs.FS(),
-		app:  app,
-		tree: filepath.ToSlash(c.PkgDir),
+		FS:     osvfs.FS(),
+		app:    app,
+		tree:   filepath.ToSlash(c.PkgDir),
+		locals: c.Locals,
+		jsr:    c.JSR,
 		files: map[string]string{
 			app + "/" + config:       tsconfig,
 			app + "/" + envTypesName: envTypes(c.Plugins),
@@ -273,7 +281,7 @@ func format(app string, diags []*ast.Diagnostic) []string {
 			continue
 		}
 		name := relAppPath(app, d.File().FileName())
-		if name == "node_modules" || strings.HasPrefix(name, "node_modules/") {
+		if name == "node_modules" || strings.HasPrefix(name, "node_modules/") || strings.Contains(name, "/node_modules/") {
 			continue
 		}
 		line, character := scanner.GetECMALineAndUTF16CharacterOfPosition(d.File(), d.Pos())
@@ -288,6 +296,10 @@ func relAppPath(app, file string) string {
 	}
 	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && len(file) > len(app) && file[len(app)] == '/' && strings.EqualFold(file[:len(app)], app) {
 		return file[len(app)+1:]
+	}
+	// A local package's, beside the app.
+	if rel, err := filepath.Rel(filepath.FromSlash(app), filepath.FromSlash(file)); err == nil {
+		return filepath.ToSlash(rel)
 	}
 	return file
 }

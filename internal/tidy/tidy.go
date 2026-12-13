@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
 )
 
@@ -39,10 +40,13 @@ type Result struct {
 // Rejects what only looks like a package, such as the aliases "@/x" and "~/x".
 var npmName = regexp.MustCompile(`^(@[a-z0-9-][a-z0-9._-]*/)?[a-z0-9-][A-Za-z0-9._-]*$`)
 
-// Tidy makes "dependencies" in package.json match what src imports. A package
-// that js.lock already holds is declared at that version, and another one at
-// the newest version r allows. devDependencies are left alone. content and
-// lock are package.json and js.lock as they are.
+// Tidy makes "dependencies" in package.json match what src imports, and the
+// local packages it reaches. A package that js.lock already holds is
+// declared at that version, and another one at the newest version r allows,
+// within the range a local package that imports it gives, of JSR when that
+// range is "jsr:". devDependencies
+// are left alone, and so are local packages, which only the app's author
+// can declare. content and lock are package.json and js.lock as they are.
 func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, lock []byte) (Result, error) {
 	unchanged := Result{Manifest: content, Lock: lock}
 	m, err := npm.ParseManifest(content)
@@ -58,6 +62,20 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 		walked, err = importmap.WalkApp(ctx, c, appDir, files)
 		if err != nil {
 			return Result{}, err
+		}
+	}
+	locals, err := localpkg.Read(appDir)
+	if err != nil {
+		return Result{}, err
+	}
+	// The local packages' modules count too, those the app reaches.
+	for name := range walked.Files {
+		if file, ok := localpkg.File(locals, name); ok {
+			content, err := os.ReadFile(file)
+			if err != nil {
+				return Result{}, err
+			}
+			text += "\n" + string(content)
 		}
 	}
 	used := map[string]bool{}
@@ -82,7 +100,7 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 	result := unchanged
 	for _, name := range slices.Sorted(maps.Keys(m.Dependencies)) {
 		// Type-only imports vanish when compiled, so a mention also counts.
-		if !used[name] && !mentions(text, name) {
+		if !used[name] && !mentions(text, name) && !localpkg.Local(m.Dependencies[name]) {
 			delete(deps, name)
 			result.Removed = append(result.Removed, name)
 		}
@@ -100,24 +118,28 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 	if len(added) > 0 {
 		// The resolver prefers a version the lock already holds, so "*" keeps it.
 		updated := m
-		updated.Dependencies = deps
-		reqs := updated.Reqs()
+		updated.Dependencies = maps.Clone(deps)
 		for _, name := range added {
-			reqs = append(reqs, name+"@*")
+			updated.Dependencies[name] = wanted(locals, name)
 		}
-		packages, resolved, err := r.Resolve(ctx, reqs, lock, false)
+		packages, resolved, err := r.Resolve(ctx, updated.Reqs(), lock, false)
 		if err != nil {
 			return Result{}, err
 		}
 		result.Lock = resolved
 		versions := versionsByName(packages)
+		jsr := updated.JSR()
 		for _, name := range added {
-			version, ok := versions[name]
+			published, declared := name, "^"
+			if inRegistry, ok := jsr[name]; ok {
+				published, declared = inRegistry, "jsr:^"
+			}
+			version, ok := versions[published]
 			if !ok {
 				return Result{}, fmt.Errorf("%s: no version resolved", name)
 			}
-			deps[name] = "^" + version
-			result.Added = append(result.Added, name+"@^"+version)
+			deps[name] = declared + version
+			result.Added = append(result.Added, name+"@"+declared+version)
 		}
 	}
 
@@ -126,6 +148,19 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 		return Result{}, err
 	}
 	return result, nil
+}
+
+// wanted is the range to resolve name in: the first that a local package
+// gives it, or else any. The resolver prefers a version the lock already
+// holds. A local package's "jsr:" range makes name a JSR package of the app
+// too, since the app's package.json is what resolves it.
+func wanted(locals []localpkg.Package, name string) string {
+	for _, p := range locals {
+		if version, ok := p.Ranges[name]; ok {
+			return version
+		}
+	}
+	return "*"
 }
 
 // Fetch allows one version per name, so there is nothing to choose between.

@@ -22,6 +22,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/viteenv"
@@ -65,10 +66,11 @@ type Options struct {
 
 type server struct {
 	c       compiler
-	sheets  *sheets  // nil without the tailwind plugin
-	dir     string   // the app on disk
-	app     fs.FS    // the same app
-	plugins []string // as package.json turns them on
+	sheets  *sheets            // nil without the tailwind plugin
+	dir     string             // the app on disk
+	locals  []localpkg.Package // its local packages
+	app     fs.FS              // the same app, with its local packages, as appFS has them
+	plugins []string           // as package.json turns them on
 	imports *mapping
 	clients *hub
 	refresh bool          // the react-refresh plugin is on
@@ -124,8 +126,22 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, appRoot.Close()) }()
+	// Read once: a change to package.json needs a restart.
+	locals, err := localpkg.Read(o.AppDir)
+	if err != nil {
+		return err
+	}
+	files := appFS{app: appRoot.FS(), locals: map[string]fs.FS{}}
+	for _, p := range locals {
+		root, openErr := os.OpenRoot(p.Dir)
+		if openErr != nil {
+			return fmt.Errorf("local package %s: %w", p.Name, openErr)
+		}
+		defer func() { err = errors.Join(err, root.Close()) }()
+		files.locals[p.Name] = root.FS()
+	}
 	s := &server{
-		c: o.Compiler, dir: o.AppDir, app: appRoot.FS(), imports: imports,
+		c: o.Compiler, dir: o.AppDir, locals: locals, app: files, imports: imports,
 		plugins: o.Declared.Udone.Plugins,
 		clients: &hub{log: o.Log, conns: map[*websocket.Conn]bool{}}, log: o.Log,
 		refresh: slices.Contains(o.Declared.Udone.Plugins, importmap.ReactRefreshPlugin),
@@ -199,6 +215,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 		page(w, r)
 	})
 	mux.HandleFunc("GET /src/", s.source)
+	mux.HandleFunc("GET /"+localpkg.Prefix, s.source)
 
 	o.Log.Info("ready", "url", "http://"+ln.Addr().String()+"/")
 	g, ctx := errgroup.WithContext(ctx)
@@ -357,12 +374,17 @@ func (s *server) page(prefix string) http.HandlerFunc {
 	}
 }
 
-// source serves files below src, compiling TSX, TS and JSX.
+// source serves files below src, and the modules of the local packages,
+// compiling TSX, TS and JSX.
 func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 	if path.Ext(name) == "" {
 		http.Error(w, "import "+quote("/"+name)+" with its file name, extension included", http.StatusNotFound)
+		return
+	}
+	if isLocal(name) && !compat.LocalModule(name) {
+		http.Error(w, quote("/"+name)+" is not a module: only a local package's modules are served for now", http.StatusNotFound)
 		return
 	}
 	if sheet, ok := strings.CutSuffix(name, ".js"); ok && path.Ext(sheet) == ".css" {

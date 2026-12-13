@@ -37,7 +37,7 @@ func TestMake_Compat(t *testing.T) {
 	app, pkgDir := bundlerApp(t)
 	c := jsx.Compiler{ImportSource: "react"}
 
-	made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
+	made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, nil, []string{tailwind.Plugin})
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Imports, "an alias is not a package, and what a style sheet imports is not either")
@@ -49,7 +49,7 @@ func TestMake_NeedPlugins(t *testing.T) {
 	app, pkgDir := bundlerApp(t)
 	c := jsx.Compiler{ImportSource: "react"}
 
-	_, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{CommonJSPlugin})
+	_, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, nil, []string{CommonJSPlugin})
 
 	require.Error(t, err)
 	assert.Equal(t, `the app needs plugins it does not have on:
@@ -63,7 +63,7 @@ func TestMake_UnknownPlugin(t *testing.T) {
 	app, pkgDir := bundlerApp(t)
 	c := jsx.Compiler{ImportSource: "react"}
 
-	_, err := Make(t.Context(), c, c, app, pkgDir, nil, []string{"tailwindcss"})
+	_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil, []string{"tailwindcss"})
 
 	assert.ErrorContains(t, err, `unknown plugin "tailwindcss" in udone.plugins; the plugins are:`)
 	assert.ErrorContains(t, err, "\n  tailwind       compile Tailwind CSS 4")
@@ -86,7 +86,7 @@ func TestMake_PackageStyleSheet(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "main.ts"), []byte(`import "greet/style.css";`), 0o644))
 	c := jsx.Compiler{ImportSource: "react"}
 
-	made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
+	made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, nil, []string{tailwind.Plugin})
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"greet/style.css"}, made.Styles)
@@ -135,7 +135,7 @@ func TestMake_PackageStyleSheet_Unsupported(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(app, "src", "main.ts"), []byte(tt.main), 0o644))
 			c := jsx.Compiler{ImportSource: "react"}
 
-			_, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
+			_, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, nil, []string{tailwind.Plugin})
 
 			assert.ErrorContains(t, err, tt.want)
 		})
@@ -152,7 +152,7 @@ func TestMake_NeedPlugins_LinkedSheet(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "style.css"), []byte(`@import "tailwindcss";`), 0o644))
 	c := jsx.Compiler{ImportSource: "react"}
 
-	_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil)
+	_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil, nil)
 
 	assert.ErrorContains(t, err, "tailwind       src/style.css uses Tailwind")
 }
@@ -164,10 +164,10 @@ func TestMake_NeedPlugins_ViteEnv(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "main.tsx"), []byte(`const api: string = import.meta.env.VITE_API; console.log(api);`), 0o644))
 	c := jsx.Compiler{ImportSource: "react"}
 
-	_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil)
+	_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil, nil)
 	assert.ErrorContains(t, err, "vite-env       src/main.tsx reads import.meta.env, to read import.meta.env as Vite defines it")
 
-	_, err = Make(t.Context(), c, c, app, pkgDir, nil, []string{viteenv.Plugin})
+	_, err = Make(t.Context(), c, c, app, pkgDir, nil, nil, []string{viteenv.Plugin})
 	assert.NoError(t, err)
 }
 
@@ -180,7 +180,7 @@ func TestMake_Asset(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "logo.svg"), []byte(`<svg/>`), 0o644))
 	c := jsx.Compiler{ImportSource: "react"}
 
-	_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil)
+	_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil, nil)
 
 	assert.NoError(t, err)
 }
