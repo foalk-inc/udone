@@ -36,10 +36,7 @@ export default function SiteFooter() {
         <span class="logo">
           <Logo />
         </span>
-        <p>
-          Open source under the MIT license. This site, the docs, the playground and the demos
-          are built with udone.
-        </p>
+        <p>MIT licensed. This site is built with udone.</p>
       </div>
       <For each={columns}>
         {(column) => (

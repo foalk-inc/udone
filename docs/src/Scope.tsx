@@ -138,8 +138,9 @@ const notHandled: readonly NotHandled[] = [
   },
   {
     name: "Server-side rendering",
-    body: "Not yet.",
-    link: { href: `${repo}/discussions/35`, label: "Plan" },
+    body:
+      "udone holds no JavaScript runtime on the server. Your server, in any language, serves the built files and its API; a page that needs its first HTML filled in gets it from the server's own templates.",
+    link: { href: `${repo}/discussions/248`, label: "ADR 0014" },
   },
   {
     name: "Two versions of one package",

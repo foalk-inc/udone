@@ -413,7 +413,7 @@ func bundleError(appDir string, m api.Message) error {
 	if err, ok := m.Detail.(error); ok && m.PluginName != "" {
 		return err
 	}
-	text := m.Text
+	text := compat.CSSModuleError(m.Text)
 	if m.Location == nil {
 		return errors.New(text)
 	}

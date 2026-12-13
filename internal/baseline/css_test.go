@@ -56,7 +56,11 @@ const cssData = `{
     "css.at-rules.media.width": {"kind": "feature", "name": "css.at-rules.media.width", "status": {"by_compat_key": {"css.at-rules.media.width": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "css.at-rules.media.range_syntax": {"kind": "feature", "name": "css.at-rules.media.range_syntax", "status": {"by_compat_key": {"css.at-rules.media.range_syntax": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "css.properties.height": {"kind": "feature", "name": "css.properties.height", "status": {"by_compat_key": {"css.properties.height": {"baseline": "high", "support": {"chrome": "1"}}}}},
-    "css.properties.rotate": {"kind": "feature", "name": "css.properties.rotate", "status": {"by_compat_key": {"css.properties.rotate": {"baseline": "high", "support": {"chrome": "1"}}}}}
+    "css.properties.rotate": {"kind": "feature", "name": "css.properties.rotate", "status": {"by_compat_key": {"css.properties.rotate": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "css.at-rules.media.color-gamut": {"kind": "feature", "name": "css.at-rules.media.color-gamut", "status": {"by_compat_key": {"css.at-rules.media.color-gamut": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "css.at-rules.media.color-gamut.p3": {"kind": "feature", "name": "css.at-rules.media.color-gamut.p3", "status": {"by_compat_key": {"css.at-rules.media.color-gamut.p3": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "css.at-rules.media.display-mode": {"kind": "feature", "name": "css.at-rules.media.display-mode", "status": {"by_compat_key": {"css.at-rules.media.display-mode": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "css.at-rules.media.display-mode.picture-in-picture": {"kind": "feature", "name": "css.at-rules.media.display-mode.picture-in-picture", "status": {"by_compat_key": {"css.at-rules.media.display-mode.picture-in-picture": {"baseline": "high", "support": {"chrome": "1"}}}}}
   }
 }`
 
@@ -101,6 +105,10 @@ func TestCSSUses(t *testing.T) {
 		"a media query's range syntax, once, and its units": {
 			css:  "@media (400px <= width <= 50rem) and (2dppx <= resolution) { .a { color: red } }",
 			want: []string{"1:1 css.at-rules.media", "1:15 css.at-rules.media.range_syntax", "1:18 css.at-rules.media.width", "1:27 css.types.length.rem", "1:39 css.types.resolution.dppx", "1:67 css.properties.color"},
+		},
+		"a value of a media feature, by the feature's key": {
+			css:  "@media (color-gamut: p3) and (display-mode: picture-in-picture), (prefers-color-scheme: dark) { .a { color: red } }",
+			want: []string{"1:1 css.at-rules.media", "1:9 css.at-rules.media.color-gamut", "1:22 css.at-rules.media.color-gamut.p3", "1:31 css.at-rules.media.display-mode", "1:45 css.at-rules.media.display-mode.picture-in-picture", "1:67 css.at-rules.media.prefers-color-scheme", "1:102 css.properties.color"},
 		},
 		"a media feature with a colon is no range": {
 			css:  "@media (min-width: 40rem) { .a { color: red } }",

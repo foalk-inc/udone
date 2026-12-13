@@ -178,9 +178,9 @@ export default function Benchmarks() {
         />
       </div>
       <p class="bench-note">
-        Medians on a GitHub Actions runner ({bench.machine}), {bench.date}.{" "}
-        <a href={page}>All benchmark graphs, including browser playgrounds</a> ·{" "}
-        <a href={workflow}>Raw numbers and workflow on GitHub</a>
+        Medians from <code>git worktree add</code> to the first page, on a GitHub Actions runner
+        ({bench.machine}), {bench.date}. <a href={page}>All benchmarks</a> ·{" "}
+        <a href={workflow}>Raw numbers</a>
       </p>
     </>
   );

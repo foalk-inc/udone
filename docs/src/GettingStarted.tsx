@@ -24,7 +24,7 @@ const neovim = `vim.lsp.config("udonels", {
   cmd = function(dispatchers, config)
     return vim.lsp.rpc.start({ "udonels", config.root_dir }, dispatchers)
   end,
-  filetypes = { "typescript", "typescriptreact", "javascript", "javascriptreact" },
+  filetypes = { "typescript", "typescriptreact", "javascript", "javascriptreact", "css", "html" },
   root_markers = { "js.lock" },
 })
 vim.lsp.enable("udonels")`;
@@ -127,8 +127,9 @@ export default function GettingStarted() {
         <code>import styles from "./card.module.css"</code>, then{" "}
         <code>{"<p className={styles.title}>"}</code>. Each name becomes the file's own, as{" "}
         <code>card_1a2b3c4d_title</code>, the same in <code>dev</code> and in a build, so two files never
-        clash. Import it by default, as above; <code>composes</code> from another file, and Tailwind in a
-        CSS module, are not supported.
+        clash. Import it by default, as above: an import of one name, as{" "}
+        <code>{'import { title } from "./card.module.css"'}</code>, is an error that says so.{" "}
+        <code>composes</code> from another file, and Tailwind in a CSS module, are not supported.
       </p>
 
       <h2 data-since="0.5.0">Type errors</h2>
@@ -159,7 +160,10 @@ export default function GettingStarted() {
         <code>document.startViewTransition</code>, also shows its Baseline, as caniuse.com does:
         how widely it is available and the first version of each browser that supports it. So
         does hovering over the CSS of a JSX <code>style</code>, such as{" "}
-        <code>containerType</code> in <code>style={"{{"}containerType: "inline-size"{"}}"}</code>. A
+        <code>containerType</code> in <code>style={"{{"}containerType: "inline-size"{"}}"}</code>,
+        and over the CSS of a style sheet, or of <code>index.html</code>'s <code>{"<style>"}</code>{" "}
+        and <code>style</code> attributes, when the editor starts <code>udonels</code> for those
+        files too. A
         completion notes it too, beside the name, when the feature is not yet widely available:{" "}
         <code>startViewTransition</code> comes with <code>Baseline 2025</code>, a feature not in
         every browser with <code>Limited availability</code>. udone downloads <code>udonels</code> beside itself the first
@@ -171,6 +175,13 @@ export default function GettingStarted() {
       <div data-since="0.5.0">
         <CodeBlock code={neovim} label="init.lua" />
       </div>
+      <p data-since="0.5.0">
+        At the top of <code>index.html</code>, a code lens says which browsers run the whole app,
+        as <code>udone check -browsers</code> counts them: <code>Runs in Chrome 111, Edge 111,
+        Firefox 128, Safari 16.4</code>. An editor that shows code lenses shows it as text, and
+        asks for it again when you open or edit the page; in Neovim, call{" "}
+        <code>vim.lsp.codelens.refresh()</code>.
+      </p>
       <p data-since="0.5.0">
         A <code>tsconfig.json</code> is yours to keep or not: udone reads its{" "}
         <code>paths</code>, your aliases, and nothing else.
