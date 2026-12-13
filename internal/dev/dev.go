@@ -42,9 +42,9 @@ type Options struct {
 	// Production compiles for production, only to find what a production
 	// build imports for js.importmap.json.
 	Production compiler
-	// Styles compiles the style sheets that import Tailwind, with the
+	// Styles runs Tailwind on the style sheets that import it, with the
 	// executable Tailwind pins. Both are nil without the tailwind plugin.
-	Styles   styleCompiler
+	Styles   styleWatcher
 	Tailwind *tailwind.Pin
 	Fetcher  fetcher
 	AppDir   string
@@ -63,13 +63,9 @@ type Options struct {
 	Out   io.Writer // for the type errors
 }
 
-type styleCompiler interface {
-	Compile(ctx context.Context, file string, minify bool) ([]byte, error)
-}
-
 type server struct {
 	c       compiler
-	styles  styleCompiler
+	sheets  *sheets // nil without the tailwind plugin
 	dir     string   // the app on disk
 	app     fs.FS    // the same app
 	plugins []string // as package.json turns them on
@@ -126,7 +122,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	}
 	defer func() { err = errors.Join(err, appRoot.Close()) }()
 	s := &server{
-		c: o.Compiler, styles: o.Styles, dir: o.AppDir, app: appRoot.FS(), imports: imports,
+		c: o.Compiler, dir: o.AppDir, app: appRoot.FS(), imports: imports,
 		plugins: o.Declared.Udone.Plugins,
 		clients: &hub{log: o.Log, conns: map[*websocket.Conn]bool{}}, log: o.Log,
 		refresh: slices.Contains(o.Declared.Udone.Plugins, importmap.ReactRefreshPlugin),
@@ -203,6 +199,13 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 
 	o.Log.Info("ready", "url", "http://"+ln.Addr().String()+"/")
 	g, ctx := errgroup.WithContext(ctx)
+	if o.Styles != nil {
+		s.sheets = &sheets{ctx: ctx, watcher: o.Styles, log: o.Log, running: map[string]*sheet{}, changed: func(name string) {
+			s.log.Info("hmr: css", "id", "/"+name)
+			s.clients.send(ctx, message{Type: "css", ID: "/" + name})
+		}}
+		defer s.sheets.wait()
+	}
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			o.Log.Debug("request", "method", r.Method, "path", r.URL.Path)
@@ -439,11 +442,11 @@ func (s *server) env() (viteenv.Env, error) {
 func (s *server) stylesheet(w http.ResponseWriter, r *http.Request, name string) {
 	var css []byte
 	err := tailwind.NotEnabled(name)
-	if s.styles != nil {
-		css, err = s.styles.Compile(r.Context(), name, false)
+	if s.sheets != nil {
+		css, err = s.sheets.css(r.Context(), name)
 	}
 	if r.Context().Err() != nil {
-		return // the page was left, which stops Tailwind
+		return // the page was left
 	}
 	if err != nil {
 		s.log.Error("tailwind", "err", err) // a page does not show why a style sheet failed

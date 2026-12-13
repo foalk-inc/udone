@@ -101,8 +101,24 @@ func (s *server) watch(ctx context.Context) {
 		}
 	}()
 	broken := false // the last refresh failed, so the page may be stale
+	polling := func() {
+		if s.sheets != nil {
+			s.sheets.usePolling()
+		}
+	}
 	src.run(ctx, func(name string) {
 		m, code, read := s.change(ctx, name)
+		if path.Ext(name) == ".css" && s.sheets != nil {
+			s.sheets.keep(func(name string) bool {
+				uses, err := tailwind.UsesFile(s.app, name)
+				return err == nil && uses
+			})
+			// Tailwind sees the change too, and the page is told when its CSS
+			// is ready; told now, the page would load the CSS before it.
+			if tracked, err := tailwind.TrackedSheets(s.app); err == nil && tracked[name] {
+				return
+			}
+		}
 		if path.Ext(name) != ".css" && m.Type != "error" {
 			var updated bool
 			var err error
@@ -125,30 +141,7 @@ func (s *server) watch(ctx context.Context) {
 		if path.Ext(name) != ".css" {
 			ask(s.checks)
 		}
-		// Tailwind's CSS holds the classes the sources use, so any change
-		// to them can change it. A reload fetches it anyway.
-		if s.styles != nil && (m.Type == "update" || m.Type == "css") {
-			for _, id := range s.tailwindSheets() {
-				if id != m.ID {
-					s.clients.send(ctx, message{Type: "css", ID: id})
-				}
-			}
-		}
-	})
-}
-
-// tailwindSheets lists the style sheets under src that Tailwind compiles, as
-// the page names them.
-func (s *server) tailwindSheets() []string {
-	names, err := tailwind.Sheets(s.app)
-	if err != nil {
-		s.log.Debug("tailwind", "err", err) // the next change tries again
-	}
-	ids := make([]string, len(names))
-	for i, name := range names {
-		ids[i] = "/" + name
-	}
-	return ids
+	}, polling)
 }
 
 // change is the message for the pages after the source named name changed,

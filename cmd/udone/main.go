@@ -405,25 +405,35 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
-	// Left nil, not a nil pointer, without the plugin.
+	// Left nil, not a nil pointer, without the plugin: build compiles the
+	// styles, and dev watches them.
 	var styles interface {
 		Compile(ctx context.Context, file string, minify bool) ([]byte, error)
+	}
+	var watched interface {
+		Watch(ctx context.Context, file string, poll bool, built func(css []byte), failed func(error)) error
 	}
 	if pin != nil && (cfg.command == "dev" || cfg.command == "build") { // the others compile no styles
 		pkgDir := treeDir(cacheDir, lockID)
 		if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 			return err
 		}
-		opened, err := tailwind.Open(ctx, tailwind.Options{
+		o := tailwind.Options{
 			Pin: pin, Releases: tailwind.Releases, AppDir: appDir, CacheDir: cacheDir, PkgDir: pkgDir, LockID: lockID,
 			Downloading: func(version string) {
 				fmt.Fprintf(os.Stderr, "downloading Tailwind %s (about 100 MB, once)\n", version)
 			},
-		})
-		if err != nil {
-			return err
 		}
-		styles = opened
+		if cfg.command == "dev" {
+			// The page and its modules load meanwhile; only the style sheets wait.
+			watched = tailwind.OpenInBackground(ctx, o)
+		} else {
+			opened, err := tailwind.Open(ctx, o)
+			if err != nil {
+				return err
+			}
+			styles = opened
+		}
 	}
 
 	// appEnv fetches the app's packages, and web-features when withWebFeatures,
@@ -539,7 +549,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			}
 		}
 		return dev.Serve(ctx, ln, dev.Options{
-			Compiler: development, Production: production, Styles: styles, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir, PkgDir: pkgDir,
+			Compiler: development, Production: production, Styles: watched, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir, PkgDir: pkgDir,
 			LockID: lockID, Packages: packages, Declared: declared, CDN: cfg.cdn, Log: log,
 			Check: checkTypes, Out: os.Stdout,
 		})

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -273,4 +274,46 @@ func (g gone) ReadFile(name string) ([]byte, error) {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
 	}
 	return g.MapFS.ReadFile(name)
+}
+
+func TestFollow(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "out.css")
+	require.NoError(t, os.WriteFile(output, []byte(".flex{display:flex}"), 0o644))
+	// What Tailwind 4.3.5 printed in watch mode: the first build, a build of
+	// a broken sheet, and one after it was fixed.
+	stderr := strings.Join([]string{
+		"\x1b[3m\x1b[1m\x1b[34m≈\x1b[39m\x1b[22m\x1b[23m tailwindcss \x1b[34mv4.3.5\x1b[39m",
+		"",
+		"Done in 89ms",
+		"Error:",
+		"┌",
+		"│ Error: Cannot apply unknown utility class `nonexistent-class`",
+		"└",
+		"Done in 7s",
+		"Done in 66ms",
+	}, "\n")
+	var got []string
+	built := func(css []byte) { got = append(got, "built "+string(css)) }
+	failed := func(err error) { got = append(got, "failed "+err.Error()) }
+
+	err := follow(strings.NewReader(stderr), "src/app.css", output, built, failed)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"built .flex{display:flex}",
+		"failed tailwindcss src/app.css: Error: Cannot apply unknown utility class `nonexistent-class`",
+		"built .flex{display:flex}",
+	}, got)
+}
+
+func TestFollow_FirstBuildFails(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "out.css") // never written
+	var errs []error
+
+	err := follow(strings.NewReader("│ Error: ENOENT: no such file or directory\nDone in 6s\n"), "src/app.css", output,
+		func([]byte) { t.Error("built, with no CSS") }, func(err error) { errs = append(errs, err) })
+
+	require.NoError(t, err)
+	require.Len(t, errs, 1)
+	assert.ErrorContains(t, errs[0], "ENOENT")
 }
