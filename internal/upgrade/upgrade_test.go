@@ -121,9 +121,9 @@ func TestRun_Refused(t *testing.T) {
 }
 
 func TestRelease(t *testing.T) {
-	assert.Equal(t, "https://github.com/foalk-inc/udone/releases/latest/download", upgrade.Release(""))
-	assert.Equal(t, "https://github.com/foalk-inc/udone/releases/download/v0.2.0", upgrade.Release("0.2.0"))
-	assert.Equal(t, "https://github.com/foalk-inc/udone/releases/download/v0.2.0", upgrade.Release("v0.2.0"))
+	assert.Equal(t, "https://github.com/udone-dev/udone/releases/latest/download", upgrade.Release(""))
+	assert.Equal(t, "https://github.com/udone-dev/udone/releases/download/v0.2.0", upgrade.Release("0.2.0"))
+	assert.Equal(t, "https://github.com/udone-dev/udone/releases/download/v0.2.0", upgrade.Release("v0.2.0"))
 }
 
 func TestDownload_Install(t *testing.T) {

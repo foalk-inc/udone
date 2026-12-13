@@ -23,7 +23,7 @@ import (
 )
 
 // Repo is where udone's releases are.
-const Repo = "foalk-inc/udone"
+const Repo = "udone-dev/udone"
 
 // Release is where the files of version, such as 0.2.0, are downloaded from.
 // An empty version is the latest release.

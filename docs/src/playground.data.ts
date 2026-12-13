@@ -36,7 +36,7 @@ export const playground: PlaygroundReport = {
   "runs": 5,
   "edits": 5,
   "timestamp": "2026-12-13T04:12:17Z",
-  "runUrl": "https://github.com/foalk-inc/udone/actions/runs/49062510167",
+  "runUrl": "https://github.com/udone-dev/udone/actions/runs/49062510167",
   "engines": [
     {
       "name": "udone",

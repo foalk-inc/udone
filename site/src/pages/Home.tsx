@@ -11,7 +11,7 @@ import DemoFrame from "../features/demo/DemoFrame.tsx";
 import Benchmarks from "../features/bench/Benchmarks.tsx";
 import Footprint from "../features/bench/Footprint.tsx";
 
-const repo = "https://github.com/foalk-inc/udone";
+const repo = "https://github.com/udone-dev/udone";
 const docs = "https://docs.udone.dev";
 
 const session: readonly Line[] = [

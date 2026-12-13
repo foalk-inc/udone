@@ -6,7 +6,7 @@ import { build, type BuildReport, type Metric, type PageLoad } from "./build.dat
 const reproduce = `go build -o udone ./cmd/udone
 go run ./bench/build -udone ./udone -wasm udone-solid.wasm -json report.json`;
 
-const rawData = "https://github.com/foalk-inc/udone/blob/main/docs/src/build.data.ts";
+const rawData = "https://github.com/udone-dev/udone/blob/main/docs/src/build.data.ts";
 
 /** The label of a row of builds: "udone-cached" is a rebuild that kept udone's cache. */
 export function buildLabel(tool: string): string {

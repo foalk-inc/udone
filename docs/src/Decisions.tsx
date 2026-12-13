@@ -1,6 +1,6 @@
 import { For } from "solid-js";
 
-const discussions = "https://github.com/foalk-inc/udone/discussions";
+const discussions = "https://github.com/udone-dev/udone/discussions";
 
 const records = [
   {

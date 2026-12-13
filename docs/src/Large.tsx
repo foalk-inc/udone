@@ -8,7 +8,7 @@ const reproduce = `go build -o udone ./cmd/udone
 go run ./bench/large -udone ./udone -wasm udone-solid.wasm -json dev.json
 go run ./bench/build -udone ./udone -wasm udone-solid.wasm -modules 1000 -json build.json`;
 
-const rawData = "https://github.com/foalk-inc/udone/blob/main/docs/src/large.data.ts";
+const rawData = "https://github.com/udone-dev/udone/blob/main/docs/src/large.data.ts";
 
 function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(2)} s`;
@@ -99,7 +99,7 @@ export default function Large() {
         many requests as the counter's. It shows its first content about a twentieth after Vite's
         over HTTP/2 at 100 ms and over HTTP/1.1; at 50 ms and with no emulation the two are within
         the noise. The load is tracked in{" "}
-        <a href="https://github.com/foalk-inc/udone/issues/83">#83</a>.
+        <a href="https://github.com/udone-dev/udone/issues/83">#83</a>.
       </p>
       <LoadChart report={buildLarge} />
 

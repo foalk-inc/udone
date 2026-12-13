@@ -44,7 +44,7 @@ export default function GettingStarted() {
       <CodeBlock code={installWindows} label="PowerShell command" />
       <p>
         The installer downloads the binary for your system from the{" "}
-        <a href="https://github.com/foalk-inc/udone/releases">GitHub release</a>, checks it against
+        <a href="https://github.com/udone-dev/udone/releases">GitHub release</a>, checks it against
         the release's <code>SHA256SUMS</code>, and puts it in{" "}
         <code>~/.udone/bin</code>, adding that to your <code>PATH</code>. Set{" "}
         <code>UDONE_VERSION</code> to install a given version, such as <code>0.1.0</code>. The
