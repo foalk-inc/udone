@@ -199,8 +199,12 @@ func serve(t *testing.T, conf check.Config) *client {
 
 // open opens the document at uri, with text, as an editor does.
 func (c *client) open(uri, text string) {
+	language := "typescript"
+	if strings.HasSuffix(uri, ".tsx") {
+		language = "typescriptreact"
+	}
 	c.send(map[string]any{"method": "textDocument/didOpen", "params": map[string]any{
-		"textDocument": map[string]any{"uri": uri, "languageId": "typescript", "version": 1, "text": text},
+		"textDocument": map[string]any{"uri": uri, "languageId": language, "version": 1, "text": text},
 	}})
 }
 
@@ -235,4 +239,48 @@ func TestServe_Completion(t *testing.T) {
 	assert.Equal(t, "Baseline 2025", descriptions["startViewTransition"])
 	assert.Equal(t, "Limited availability", descriptions["adoptNode"])
 	assert.NotContains(t, descriptions, "createElement", "a feature widely available is left as it is")
+}
+
+func TestServe_StyleHover(t *testing.T) {
+	tree := apptest.App(t, map[string]string{
+		"ui/package.json": `{"name":"ui","exports":{"./jsx-runtime":{"types":"./jsx-runtime.d.ts"},"./jsx-dev-runtime":{"types":"./jsx-runtime.d.ts"}}}`,
+		"ui/jsx-runtime.d.ts": `export namespace JSX { interface IntrinsicElements { div: { style?: { containerType?: string } } } type Element = unknown }
+export declare function jsx(type: unknown, props: unknown): JSX.Element;
+export declare function jsxs(type: unknown, props: unknown): JSX.Element;`,
+	})
+	main := `export const a = <div style={{ containerType: "inline-size" }} />;` + "\n"
+	app := apptest.App(t, map[string]string{"src/main.tsx": main})
+	c := serve(t, check.Config{AppDir: app, PkgDir: tree, JSXImportSource: "ui", Features: features(t)})
+	file := uri(filepath.Join(app, "src", "main.tsx"))
+	c.open(file, main)
+	tests := map[string]struct {
+		at         string
+		typescript string // what TypeScript's own hover holds, or empty for none
+		want       string // the feature's name in the Baseline
+	}{
+		"a property, after TypeScript's hover":                {at: "containerType", typescript: "containerType", want: "container-type"},
+		"a keyword of a value, where TypeScript has no hover": {at: "inline-size", want: "inline-size"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			position := map[string]int{"line": 0, "character": strings.Index(main, tt.at) + 1}
+
+			id := c.request("textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": file}, "position": position})
+
+			m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+			var hover struct{ Contents struct{ Kind, Value string } }
+			require.NoError(t, json.Unmarshal(m.Result, &hover), string(m.Result))
+			assert.Equal(t, "markdown", hover.Contents.Kind)
+			typescript, baseline, ok := strings.Cut(hover.Contents.Value, "\n\n---\n\n")
+			if tt.typescript == "" {
+				assert.False(t, ok, hover.Contents.Value)
+				baseline = typescript
+			} else {
+				require.True(t, ok, hover.Contents.Value)
+				assert.Contains(t, typescript, tt.typescript)
+			}
+			assert.Contains(t, baseline, tt.want)
+			assert.Contains(t, baseline, "| Chrome |")
+		})
+	}
 }
