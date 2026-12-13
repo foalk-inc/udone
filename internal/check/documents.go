@@ -23,6 +23,9 @@ type documents struct {
 	// tailwind reports whether the sheet of a name relative to the app is
 	// Tailwind's to compile, whose own at-rules are no use of CSS.
 	tailwind func(name string) bool
+	// requirements are the earliest version of each browser that runs the
+	// whole app, as check -browsers finds them.
+	requirements func(context.Context) ([]baseline.Requirement, error)
 
 	mu   sync.Mutex
 	text map[lsproto.DocumentUri]string
@@ -62,6 +65,12 @@ func (d *documents) handle(ctx context.Context, req *lsproto.RequestMessage) (an
 			return nil, false
 		}
 		return d.hover(ctx, uri, params.Position), true
+	case lsproto.MethodTextDocumentCodeLens:
+		if d.features == nil || relAppPath(d.app, uri.FileName()) != "index.html" {
+			return []*lsproto.CodeLens{}, true
+		}
+		// Apart from the server's loop: it reads the whole app.
+		return func() any { return d.browsersLens(ctx) }, true
 	case lsproto.MethodTextDocumentDiagnostic:
 		// None: TypeScript has none to give for such a document either.
 		return lsproto.RelatedFullDocumentDiagnosticReportOrUnchangedDocumentDiagnosticReport{
@@ -124,6 +133,32 @@ func (d *documents) hover(ctx context.Context, uri lsproto.DocumentUri, position
 		}
 	}
 	return lsproto.HoverOrNull{}
+}
+
+// browsersLens is a code lens at the top of the app's page that says which
+// browsers run the app, such as "Runs in Chrome 111, Edge 111, Firefox 128,
+// Safari 16.4", or why it cannot say. It has no command, so an editor shows
+// it as text alone.
+func (d *documents) browsersLens(ctx context.Context) []*lsproto.CodeLens {
+	return []*lsproto.CodeLens{{Command: &lsproto.Command{Title: d.browsersTitle(ctx)}}}
+}
+
+// browsersTitle is the text of browsersLens.
+func (d *documents) browsersTitle(ctx context.Context) string {
+	reqs, err := d.requirements(ctx)
+	if err != nil {
+		return "Browsers unknown: " + err.Error()
+	}
+	runs, not := baseline.Summary(reqs)
+	switch {
+	case runs == "" && not == "":
+		return "Runs in any browser"
+	case runs == "":
+		return "Runs in none of " + not
+	case not == "":
+		return "Runs in " + runs
+	}
+	return "Runs in " + runs + "; not in " + not
 }
 
 // nameEnd is where the name of a feature of CSS that starts at start in text

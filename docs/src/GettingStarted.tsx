@@ -176,6 +176,13 @@ export default function GettingStarted() {
         <CodeBlock code={neovim} label="init.lua" />
       </div>
       <p data-since="0.5.0">
+        At the top of <code>index.html</code>, a code lens says which browsers run the whole app,
+        as <code>udone check -browsers</code> counts them: <code>Runs in Chrome 111, Edge 111,
+        Firefox 128, Safari 16.4</code>. An editor that shows code lenses shows it as text, and
+        asks for it again when you open or edit the page; in Neovim, call{" "}
+        <code>vim.lsp.codelens.refresh()</code>.
+      </p>
+      <p data-since="0.5.0">
         A <code>tsconfig.json</code> is yours to keep or not: udone reads its{" "}
         <code>paths</code>, your aliases, and nothing else.
       </p>
