@@ -134,8 +134,9 @@ type splitPlan struct {
 	// page holds the page's chunks: the first, and the one with the modules
 	// the entry imports, if the entry awaits at the top.
 	page map[int]bool
-	// started is, for each module an import() reaches, the chunk that
-	// import() loads: the page's, or the one that runs the module's.
+	// started is, for each lazy module an import() starts, the chunk the
+	// import() loads: the one that holds the module, or one that only
+	// starts it.
 	started map[string]int
 	// loads lists, for each lazy module an import() starts, the chunks
 	// whose modules it runs, in order.
@@ -148,11 +149,14 @@ type splitPlan struct {
 // entry, both relative to the app. It reports false when the page needs only
 // its one chunk: nothing is reached only through import(), or such modules
 // import each other in a circle, which chunks that keep the order cannot
-// hold.
+// hold, or a module of the page other than entry awaits at the top, which a
+// chunk that imports the page's modules would wait for. awaits holds the
+// modules that await at the top.
 //
 // The page's chunk has every module the entry reaches through static
 // imports: they all run before any import() can, so they stay one file, and
-// it runs them as it did before. Each module only an import() reaches, a lazy
+// it runs them as it did before; if the entry awaits at the top, all but the
+// entry are a second file, which the entry imports first. Each module only an import() reaches, a lazy
 // one, belongs to the import()s whose modules reach it, its users. Lazy
 // modules with the same users that run next to each other, in the same order,
 // whichever of their users runs, make one chunk: so a chunk's modules all run
@@ -393,8 +397,8 @@ type splitter struct {
 	mu       sync.Mutex
 	packages map[int][]string // what each chunk imports through the import map, but for other chunks
 	plan     *splitPlan
-	names map[string][]string // what each exported module exports itself
-	stars map[string][]string // what each exported module exports all of
+	names    map[string][]string // what each exported module exports itself
+	stars    map[string][]string // what each exported module exports all of
 }
 
 // entryCode is the module chunk k is built from: it imports the chunks that

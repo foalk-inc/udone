@@ -28,6 +28,12 @@ const handled: readonly Handled[] = [
   },
   { name: "CSS under src", body: "Minified by build." },
   {
+    name: "import() in your app",
+    body:
+      "build splits the app there: what only an import() reaches, with its packages and style sheets, loads when the import() runs, not with the first page. The modules run in the order they would unbundled.",
+    since: "0.5.0",
+  },
+  {
     name: "Imports of packages",
     body:
       "An import map in index.html points each name at a file of the locked version, with its hash. build also preloads those files.",
