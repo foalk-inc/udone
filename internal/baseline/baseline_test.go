@@ -178,6 +178,33 @@ func TestRequirements(t *testing.T) {
 	assert.Nil(t, none[0].By, "nothing used, nothing needed")
 }
 
+func TestRequirements_Finishes(t *testing.T) {
+	tests := map[string]struct {
+		key     string
+		counted bool
+	}{
+		"a finishing value":                     {key: "css.properties.text-wrap.pretty"},
+		"a keyword of a finishing property":     {key: "css.properties.cursor.pointer"},
+		"a finishing property":                  {key: "css.properties.text-wrap-style"},
+		"a value that lays the page out":        {key: "css.properties.text-wrap.nowrap", counted: true},
+		"a property named like a finishing one": {key: "css.properties.cursors", counted: true},
+		"not CSS":                               {key: "api.Navigation.navigate", counted: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			d := load(t)
+			u := baseline.Use{File: "src/app.css", Line: 1, Col: 1, Status: baseline.Status{Key: tt.key, Support: map[string]string{"chrome": "117"}}}
+
+			reqs, err := d.Requirements([]baseline.Use{u})
+			violations := d.Violations(baseline.Target{Level: baseline.Widely}, []baseline.Use{u})
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.counted, reqs[3].By != nil, "whether Firefox, which supports it not, needs it")
+			assert.Equal(t, tt.counted, len(violations) == 1, "whether it is beyond the baseline")
+		})
+	}
+}
+
 func TestData_Needs(t *testing.T) {
 	d := load(t)
 

@@ -445,7 +445,7 @@ func (d *Data) Needs(by string, keys ...string) ([]Use, error) {
 func (d *Data) Violations(t Target, uses []Use) []string {
 	var lines []string
 	for _, u := range uses {
-		if t.Allows(u.Status) {
+		if t.Allows(u.Status) || finish(u.Key) {
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("%s: %s is %s, beyond the baseline of %s: %s",
@@ -469,6 +469,44 @@ func (d *Data) support(s Status) string {
 	return strings.Join(parts, ", ")
 }
 
+// finishes are the keys of CSS that only finish how a page looks or feels,
+// with what they hold, such as cursor's keywords: a browser that does not
+// know one skips it, and lays the page out and runs it as before.
+var finishes = map[string]bool{
+	"css.properties.accent-color":              true,
+	"css.properties.caret-color":               true,
+	"css.properties.caret-shape":               true,
+	"css.properties.cursor":                    true,
+	"css.properties.hyphenate-character":       true,
+	"css.properties.hyphens":                   true,
+	"css.properties.scroll-behavior":           true,
+	"css.properties.scrollbar-color":           true,
+	"css.properties.scrollbar-width":           true,
+	"css.properties.text-decoration-thickness": true,
+	"css.properties.text-rendering":            true,
+	"css.properties.text-underline-offset":     true,
+	"css.properties.text-wrap-style":           true,
+	"css.properties.text-wrap.balance":         true,
+	"css.properties.text-wrap.pretty":          true,
+	"css.properties.text-wrap.stable":          true,
+}
+
+// finish reports whether key only finishes how a page looks or feels, as
+// text-wrap: pretty or cursor: pointer do, so that it counts neither toward
+// the browsers that run the app nor against a Baseline.
+func finish(key string) bool {
+	for {
+		if finishes[key] {
+			return true
+		}
+		i := strings.LastIndexByte(key, '.')
+		if i < 0 {
+			return false
+		}
+		key = key[:i]
+	}
+}
+
 // Requirement is the earliest version of a browser that supports every
 // feature an app uses.
 type Requirement struct {
@@ -485,6 +523,9 @@ func (d *Data) Requirements(uses []Use) ([]Requirement, error) {
 		r := Requirement{Browser: b}
 		var newest []int
 		for i, u := range uses {
+			if finish(u.Key) {
+				continue
+			}
 			v, ok := u.Support[b.ID]
 			if !ok {
 				r.Version, r.By = "", &uses[i]
