@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - With the `commonjs` plugin, an ES module of a package may import a CommonJS file of its own by a relative path, as eventemitter3's `index.mjs` imports `"./index.js"`, so recharts, and shadcn/ui's charts with it, now work. `dev` sends the file's URL to a wrapper, as for a CommonJS package, and `build` makes the file export what that wrapper would. `tidy` used to stop on such an import.
+- The Windows installer (`irm https://udone.dev/install.ps1 | iex`) leaves your PowerShell session as it found it: it used to set `$ErrorActionPreference` to `Stop` there, and leave its own variables behind. In Windows PowerShell, it also no longer draws the download's progress, which slowed the download down.
+- The installer for macOS and Linux (`curl -fsSL https://udone.dev/install.sh | sh`) runs nothing if the download is cut short. It used to run whatever part of the script had arrived.
 - `tidy` prints what it added to and removed from `package.json` only once it has written it. When it failed, it used to print them too, though `package.json` was left as it was.
 - The `tailwind` plugin compiles a style sheet that reaches Tailwind only through a sheet of your own, such as `@import "./theme.css"` where `theme.css` imports `tailwindcss`. Before, `dev` and `build` served it as written, so the page got Tailwind's directives and none of its classes.
 - `udone check`, and the type check of `udone dev`, fetch the packages of types, such as `@types/react`, themselves. Before, they reported React's types as missing on a fresh cache.

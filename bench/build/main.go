@@ -110,15 +110,23 @@ func run(ctx context.Context, cfg config) (report, error) {
 	site := filepath.Join(work, "site")
 	tools := []struct {
 		name string
-		cmd  func(out string) *exec.Cmd
+		cmd  func(out string) (*exec.Cmd, error)
 	}{
-		{"vite", func(out string) *exec.Cmd {
+		{"vite", func(out string) (*exec.Cmd, error) {
 			cmd := exec.CommandContext(ctx, "node", lab.Vite, "build", "--base", "./", "--outDir", out, "--emptyOutDir", "--logLevel", "warn")
 			cmd.Dir = viteApp
-			return cmd
+			return cmd, nil
 		}},
-		{"udone", func(out string) *exec.Cmd {
-			return exec.CommandContext(ctx, cfg.bin, "build", "-wasm", cfg.wasm, "-cache", cache, "-out", out, udoneApp)
+		{"udone", func(out string) (*exec.Cmd, error) {
+			// Vite keeps nothing from one build to the next, so neither does
+			// udone: each build compiles and minifies everything again. The
+			// packages stay, as node_modules does for Vite.
+			for _, dir := range []string{"compiled", "minified"} {
+				if err := os.RemoveAll(filepath.Join(cache, dir)); err != nil {
+					return nil, err
+				}
+			}
+			return exec.CommandContext(ctx, cfg.bin, "build", "-wasm", cfg.wasm, "-cache", cache, "-out", out, udoneApp), nil
 		}},
 	}
 	for _, t := range tools {
@@ -126,7 +134,10 @@ func run(ctx context.Context, cfg config) (report, error) {
 		var times []float64
 		// One build first, not counted: it warms the disk cache and, for Vite, Node's.
 		for i := range cfg.builds + 1 {
-			cmd := t.cmd(out)
+			cmd, err := t.cmd(out)
+			if err != nil {
+				return rep, err
+			}
 			begin := time.Now()
 			if b, err := cmd.CombinedOutput(); err != nil {
 				return rep, fmt.Errorf("%s build: %w\n%s", t.name, err, b)
