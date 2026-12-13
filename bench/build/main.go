@@ -6,6 +6,11 @@
 // installed with npm before anything is timed. Both outputs hold everything
 // the page loads, served by the same server.
 //
+// Vite keeps nothing between builds but node_modules, so "udone" builds with
+// only its package trees kept, the equivalent: what it compiled, minified and
+// resolved is removed before each build. "udone-cached" keeps all of it, a
+// rebuild of an app that has not changed.
+//
 //	go build -o udone ./cmd/udone
 //	go run ./bench/build -udone ./udone -wasm udone-solid.wasm
 package main
@@ -108,24 +113,32 @@ func run(ctx context.Context, cfg config) (report, error) {
 	}
 	rep.Modules = cfg.modules
 	site := filepath.Join(work, "site")
+	udone := func(out string) *exec.Cmd {
+		return exec.CommandContext(ctx, cfg.bin, "build", "-wasm", cfg.wasm, "-cache", cache, "-out", out, udoneApp)
+	}
 	tools := []struct {
 		name string
+		cold bool // the build caches are removed before each build
 		cmd  func(out string) *exec.Cmd
 	}{
-		{"vite", func(out string) *exec.Cmd {
+		{"vite", false, func(out string) *exec.Cmd {
 			cmd := exec.CommandContext(ctx, "node", lab.Vite, "build", "--base", "./", "--outDir", out, "--emptyOutDir", "--logLevel", "warn")
 			cmd.Dir = viteApp
 			return cmd
 		}},
-		{"udone", func(out string) *exec.Cmd {
-			return exec.CommandContext(ctx, cfg.bin, "build", "-wasm", cfg.wasm, "-cache", cache, "-out", out, udoneApp)
-		}},
+		{"udone", true, udone},
+		{"udone-cached", false, udone},
 	}
 	for _, t := range tools {
 		out := filepath.Join(site, t.name)
 		var times []float64
 		// One build first, not counted: it warms the disk cache and, for Vite, Node's.
 		for i := range cfg.builds + 1 {
+			if t.cold {
+				if err := clearBuildCaches(cache); err != nil {
+					return rep, err
+				}
+			}
 			cmd := t.cmd(out)
 			begin := time.Now()
 			if b, err := cmd.CombinedOutput(); err != nil {
@@ -180,6 +193,19 @@ func run(ctx context.Context, cfg config) (report, error) {
 	return rep, nil
 }
 
+// clearBuildCaches removes from the cache what only builds keep there: the
+// modules compiled, the package files minified and the lock resolved. The
+// package trees stay, as Vite's node_modules does, and so does the compiled
+// compiler (wazero), which is udone's own install rather than the app's.
+func clearBuildCaches(cache string) error {
+	for _, dir := range []string{"compiled", "minified", "resolved"} {
+		if err := os.RemoveAll(filepath.Join(cache, dir)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // size is the files below dir and their bytes.
 func size(dir string) (files int, bytes int64, err error) {
 	err = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
@@ -200,9 +226,9 @@ func size(dir string) (files int, bytes int64, err error) {
 // String is the table the command prints.
 func (r report) String() string {
 	var w strings.Builder
-	fmt.Fprintf(&w, "\n%s, %s\n\n%-6s %5s %10s %6s %6s %9s\n", r.Machine, r.Date, "build", "runs", "median", "cv", "files", "kB")
+	fmt.Fprintf(&w, "\n%s, %s\n\n%-12s %5s %10s %6s %6s %9s\n", r.Machine, r.Date, "build", "runs", "median", "cv", "files", "kB")
 	for _, b := range r.Builds {
-		fmt.Fprintf(&w, "%-6s %5d %8.0fms %5.1f%% %6d %9.1f\n", b.Tool, b.Runs, b.MedianMs, b.CV, b.Files, float64(b.Bytes)/1000)
+		fmt.Fprintf(&w, "%-12s %5d %8.0fms %5.1f%% %6d %9.1f\n", b.Tool, b.Runs, b.MedianMs, b.CV, b.Files, float64(b.Bytes)/1000)
 	}
 	for _, p := range r.PageLoads {
 		fmt.Fprintf(&w, "\n%s", p)

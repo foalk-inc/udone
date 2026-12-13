@@ -1,4 +1,4 @@
-import { LoadChart } from "./Build.tsx";
+import { BuildCache, buildLabel, LoadChart } from "./Build.tsx";
 import CodeBlock from "./components/CodeBlock.tsx";
 import { BarChart, GroupedBarChart } from "./components/BarChart.tsx";
 import { buildLarge } from "./build.data.ts";
@@ -75,9 +75,9 @@ export default function Large() {
           title="Build time"
           cue="Shorter is better"
           items={buildLarge.builds.map((b) => ({
-            label: b.tool === "vite" ? "Vite" : b.tool,
+            label: buildLabel(b.tool),
             value: b.medianMs,
-            highlight: b.tool === "udone",
+            highlight: b.tool !== "vite",
             detail: seconds(b.medianMs),
           }))}
         />
@@ -85,17 +85,19 @@ export default function Large() {
           title="Files written"
           cue="Fewer is better"
           items={buildLarge.builds.map((b) => ({
-            label: b.tool === "vite" ? "Vite" : b.tool,
+            label: buildLabel(b.tool),
             value: b.files,
-            highlight: b.tool === "udone",
+            highlight: b.tool !== "vite",
             detail: `${b.files} files`,
           }))}
         />
       </div>
+      <BuildCache report={buildLarge} />
       <p>
-        At this size udone takes about half as long again as Vite to build. Its output loads in as
-        many requests as the counter's, and shows its first content after Vite's on every network:
-        under a tenth later over HTTP/2, about a third later over HTTP/1.1. The load is tracked in{" "}
+        At this size udone, even rebuilding with its cache, takes about half as long again as Vite
+        to build. Its output loads in as many requests as the counter's, and shows its first
+        content after Vite's on every network: under a tenth later over HTTP/2, about a third later
+        over HTTP/1.1. The load is tracked in{" "}
         <a href="https://github.com/foalk-inc/udone/issues/83">#83</a>.
       </p>
       <LoadChart report={buildLarge} />
