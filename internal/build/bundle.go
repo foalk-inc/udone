@@ -265,6 +265,9 @@ func appModules(ctx context.Context, c compiler, loads bool, env viteenv.Env, ap
 			if !strings.HasPrefix(rel, "src/") {
 				return api.OnResolveResult{}, fmt.Errorf("%s imports %q, which is outside src: only what is under src is served", importer, args.Path)
 			}
+			if compat.IsTest(rel) {
+				return api.OnResolveResult{}, fmt.Errorf("%s imports %q, which is a test: tests are not built", importer, args.Path)
+			}
 			switch {
 			case with:
 				// The web's own kind of import, of a file copyApp copies.

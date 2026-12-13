@@ -81,15 +81,17 @@ func TestBuild(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
 	app := testBuildApp(t, map[string]string{
-		"index.html":            testPage,
-		"package.json":          `{}`,
-		"js.lock":               testLock,
-		".gitignore":            "dist",
-		"favicon.svg":           "<svg/>",
-		"src/main.tsx":          `import { hello } from "greet"; import Counter from "./parts/Counter.tsx"; console.log(hello, Counter);`,
-		"src/parts/Counter.tsx": `export default function Counter() { return <p>1</p>; }`,
-		"src/style.css":         `p { color: red; }`,
-		"vendor/vendor.css":     `a { color: blue; }`,
+		"index.html":                 testPage,
+		"package.json":               `{}`,
+		"js.lock":                    testLock,
+		".gitignore":                 "dist",
+		"favicon.svg":                "<svg/>",
+		"src/main.tsx":               `import { hello } from "greet"; import Counter from "./parts/Counter.tsx"; console.log(hello, Counter);`,
+		"src/parts/Counter.tsx":      `export default function Counter() { return <p>1</p>; }`,
+		"src/parts/Counter_test.tsx": `import { assert } from "@std/assert"; import Counter from "./Counter.tsx"; assert(Counter);`,
+		"src/parts/Counter.test.js":  `import { test } from "vitest"; test("counts", () => {});`,
+		"src/style.css":              `p { color: red; }`,
+		"vendor/vendor.css":          `a { color: blue; }`,
 	})
 	out := filepath.Join(app, "dist")
 
@@ -111,7 +113,7 @@ func TestBuild(t *testing.T) {
 	packages := "udone/npm/" + filepath.Base(dirs[0]) + "/"
 	greet, solid := packages+"greet/1.0.0/index.js", packages+"solidjs/web/2.0.5/dist/web.js"
 	assert.ElementsMatch(t, []string{"index.html", "favicon.svg", script, "src/style.css", hashedStyle, "vendor/vendor.css", greet, solid}, built,
-		"the app's modules are bundled into the entry's file, and the packages are there too")
+		"the app's modules are bundled into the entry's file, and the packages are there too; the tests are not")
 	assert.Contains(t, main, `from"greet"`, "package imports stay bare for the import map, and the output is minified")
 	assert.NotContains(t, main, "Counter.js", "the app's own modules are in the file")
 	assert.NotContains(t, main, "import.meta.hot", "production code has no hot module code")
@@ -222,6 +224,40 @@ func TestBuild_Preload(t *testing.T) {
 
 // The page's entries share modules, which must run once, so they are
 // bundled together, and each entry's file loads that.
+func TestBuild_ImportsTest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	tests := map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"from a module": {
+			files: map[string]string{
+				"index.html":    `<!-- importmap --><script type="module" src="/src/main.tsx"></script>`,
+				"src/main.tsx":  `import { a } from "./a.test.ts"; console.log(a);`,
+				"src/a.test.ts": `export const a = 1;`,
+			},
+			want: `src/main.tsx imports "./a.test.ts", which is a test`,
+		},
+		"from the page": {
+			files: map[string]string{
+				"index.html":    `<!-- importmap --><script type="module" src="/src/a_test.ts"></script>`,
+				"src/a_test.ts": ``,
+			},
+			want: `index.html loads "/src/a_test.ts", which is a test`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := testBuildApp(t, tt.files)
+
+			err := build(t, ctx, wasmtest.Helper(t).Production(), nil, app, filepath.Join(app, "dist"), importmap.LockID([]byte(testLock)), nil)
+
+			assert.ErrorContains(t, err, tt.want)
+		})
+	}
+}
+
 func TestBuild_Entries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()

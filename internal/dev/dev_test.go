@@ -44,6 +44,7 @@ func testServe(tb testing.TB, ctx context.Context) (string, context.CancelFunc, 
 		"src/card.module.css": `.title { color: green }`,
 		"src/util.ts":         `export const double = (n: number): number => n * 2;`,
 		"src/plain.js":        `export const plain = 1;`,
+		"src/util_test.ts":    `import { assertEquals } from "@std/assert";`,
 	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(tb, err)
@@ -152,6 +153,7 @@ func TestServe(t *testing.T) {
 		},
 		"missing CSS module": {path: "/src/nope.module.css", wantStatus: http.StatusNotFound},
 		"missing module":     {path: "/src/nope.tsx", wantStatus: http.StatusNotFound},
+		"test":               {path: "/src/util_test.ts", wantStatus: http.StatusNotFound, wantBody: "is a test"},
 		"client":             {path: "/@udone/client", wantStatus: http.StatusOK, wantType: "text/javascript"},
 		"page sends a package's style sheet to its module": {
 			path: "/", wantStatus: http.StatusOK, wantType: "text/html", wantBody: `"greet/style.css":"/@udone/css/greet/style.css.js"`,

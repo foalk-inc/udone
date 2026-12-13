@@ -293,3 +293,34 @@ func TestHiddenAppPath(t *testing.T) {
 		})
 	}
 }
+
+func TestIsTest(t *testing.T) {
+	tests := map[string]bool{
+		"src/a_test.ts":          true,
+		"src/ui/a.test.tsx":      true,
+		"src/a.spec.js":          true,
+		"src/a.test.mjs":         true,
+		"src/a.ts":               false,
+		"src/test.ts":            false,
+		"src/latest.ts":          false,
+		"src/a.test.d.ts":        false, // types
+		"src/a.test.css":         false, // not a module
+		"src/__snapshots__/a.ts": false,
+		"a_test.ts":              false, // outside src
+		"scripts/a.test.js":      false,
+	}
+	for name, want := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, want, IsTest(name))
+		})
+	}
+}
+
+func TestImports_Rewrite_Test(t *testing.T) {
+	app := testApp(t)
+	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "a_test.ts"), nil, 0o644))
+
+	_, err := Rewrite(app, "src/main.tsx", `import "./a_test.ts";`, false)
+
+	assert.ErrorContains(t, err, `imports "./a_test.ts", which is a test`)
+}

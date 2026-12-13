@@ -419,6 +419,10 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "import "+quote("/"+name)+" with its file name, extension included", http.StatusNotFound)
 		return
 	}
+	if compat.IsTest(name) {
+		http.Error(w, quote("/"+name)+" is a test: tests are not served", http.StatusNotFound)
+		return
+	}
 	if sheet, ok := strings.CutSuffix(name, ".js"); ok && path.Ext(sheet) == ".css" {
 		// A file of that name is served as it is.
 		_, own := fs.Stat(s.app, name)
