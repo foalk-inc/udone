@@ -87,6 +87,9 @@ type server struct {
 	// itself and the patterns of files it names (reach.Module), as served
 	// last.
 	named sync.Map
+	// warnedLinks holds each link of index.html to a file the page will not
+	// have (reach.MissingLinks) that dev has warned of, by what it said.
+	warnedLinks sync.Map
 
 	envMu     sync.Mutex
 	envCached viteenv.Env
@@ -362,6 +365,7 @@ func (s *server) page(prefix string) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.warnLinks(page)
 		head, err := s.imports.head(prefix, "/@udone/")
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -379,6 +383,17 @@ func (s *server) page(prefix string) http.HandlerFunc {
 		}
 		tag += `<script type="module" src="/@udone/client"></script>`
 		_, _ = io.WriteString(w, strings.Replace(string(page), "<!-- importmap -->", tag, 1)) // not actionable: the page has gone
+	}
+}
+
+// warnLinks warns, once each, of the links by which page, index.html, loads
+// a file that the page will not have (reach.MissingLinks): build stops for
+// some of them, and warns of the others.
+func (s *server) warnLinks(page []byte) {
+	for _, m := range reach.MissingLinks(s.app, page) {
+		if _, warned := s.warnedLinks.LoadOrStore(m.String(), true); !warned {
+			s.log.Warn(m.String())
+		}
 	}
 }
 

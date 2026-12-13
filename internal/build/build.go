@@ -72,6 +72,10 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if err != nil {
 		return nil, nil, err
 	}
+	links, err := pageLinks(appDir)
+	if err != nil {
+		return nil, nil, err
+	}
 	// The packages are minified meanwhile: they need nothing of the bundle,
 	// which leaves cores idle. Their errors come after the bundle's, as
 	// they would if they were minified after it.
@@ -132,7 +136,30 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if err != nil {
 		return nil, nil, err
 	}
-	return env.Unset(), leftOut, nil
+	return append(links, env.Unset()...), leftOut, nil
+}
+
+// pageLinks checks the links by which index.html loads files of the app
+// against what build writes (reach.MissingLinks). A file the app has where
+// udone does not serve it from, as under Vite's public/, is an error; one it
+// does not have is a warning, as the host may serve it.
+func pageLinks(appDir string) (warnings []string, err error) {
+	page, err := os.ReadFile(filepath.Join(appDir, "index.html"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var misplaced []error
+	for _, m := range reach.MissingLinks(os.DirFS(appDir), page) {
+		if m.Misplaced {
+			misplaced = append(misplaced, errors.New(m.String()))
+			continue
+		}
+		warnings = append(warnings, m.String())
+	}
+	return warnings, errors.Join(misplaced...)
 }
 
 // preloads declares up front the modules the page loads whatever it does: the

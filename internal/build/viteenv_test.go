@@ -23,6 +23,7 @@ func TestBuild_ViteEnv(t *testing.T) {
 		".env.production": "VITE_API=https://prod.example\n",
 		"src/main.tsx":    `import "greet"; new Worker(new URL("./plain.js", import.meta.url)); console.log(import.meta.env.VITE_API, import.meta.env.PROD, import.meta.env.VITE_MISSING ?? "none");`,
 		"src/plain.js":    `console.log(import.meta.env.MODE);`,
+		"src/style.css":   `p { color: red }`, // testPage links it
 	}
 	run := func(t *testing.T, plugins []string) (string, []string, error) {
 		app := testBuildApp(t, files)

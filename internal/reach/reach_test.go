@@ -2,6 +2,7 @@ package reach
 
 import (
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -191,6 +192,97 @@ func TestModule(t *testing.T) {
 
 			assert.Equal(t, tt.wantFiles, files)
 			assert.Equal(t, tt.wantPatterns, patterns)
+		})
+	}
+}
+
+func TestLoads(t *testing.T) {
+	tests := map[string]struct {
+		page string
+		want []Link
+	}{
+		"script, style sheet and icon": {
+			page: `<link rel="stylesheet" href="/styles.css"><link rel="icon" href="./favicon.svg"><script type="module" src="/src/main.tsx"></script>`,
+			want: []Link{{URL: "/styles.css", File: "styles.css"}, {URL: "./favicon.svg", File: "favicon.svg"}, {URL: "/src/main.tsx", File: "src/main.tsx"}},
+		},
+		"manifest and image": {
+			page: `<LINK REL="manifest" HREF="/manifest.webmanifest"><img src="/img/a.png?v=2" alt="">`,
+			want: []Link{{URL: "/manifest.webmanifest", File: "manifest.webmanifest"}, {URL: "/img/a.png?v=2", File: "img/a.png"}},
+		},
+		"a rel of several words": {
+			page: `<link rel="shortcut icon" href="/favicon.ico">`,
+			want: []Link{{URL: "/favicon.ico", File: "favicon.ico"}},
+		},
+		"routes and pages are not files": {
+			page: `<a href="/about">about</a><link rel="canonical" href="/home"><link rel="alternate" href="/feed">`,
+		},
+		"other sites and data": {
+			page: `<script src="https://cdn.test/x.js"></script><script src="//cdn.test/y.js"></script><img src="data:image/png;base64,AA==">`,
+		},
+		"another element's src": {
+			page: `<iframe src="/embed"></iframe>`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, Loads([]byte(tt.page)))
+		})
+	}
+}
+
+func TestMissingLinks(t *testing.T) {
+	app := fstest.MapFS{
+		"favicon.svg":                 {Data: []byte(`<svg/>`)},
+		"favicon.ico":                 {Data: []byte(`ico`)},
+		"src/main.tsx":                {Data: []byte(`console.log(1);`)},
+		"package.json":                {Data: []byte(`{}`)},
+		"public/manifest.webmanifest": {Data: []byte(`{}`)},
+		"public/icons/192.png":        {Data: []byte(`png`)},
+		"icons/512.png":               {Data: []byte(`png`)},
+	}
+	tests := map[string]struct {
+		page string
+		want []string // what each says, with M before it for one that is misplaced
+	}{
+		"all there": {
+			page: `<link rel="icon" href="/favicon.svg"><link rel="icon" href="/favicon.ico"><link rel="icon" href="/icons/512.png"><script type="module" src="/src/main.tsx"></script>`,
+		},
+		"not in the app": {
+			page: `<link rel="stylesheet" href="/styles.css">`,
+			want: []string{"index.html links /styles.css, which the app does not have: add styles.css, or fix the link; if your host serves it, there is nothing to do"},
+		},
+		"in Vite's public/": {
+			page: `<link rel="manifest" href="/manifest.webmanifest">`,
+			want: []string{"M index.html links /manifest.webmanifest, which is at public/manifest.webmanifest: udone has no public/ directory and serves each file from where it is, so move it to manifest.webmanifest, beside index.html"},
+		},
+		"below Vite's public/": {
+			page: `<link rel="icon" href="/icons/192.png">`,
+			want: []string{"M index.html links /icons/192.png, which is at public/icons/192.png: udone has no public/ directory and serves each file from where it is, so move it to icons/192.png"},
+		},
+		"what udone reads": {
+			page: `<link rel="manifest" href="/package.json">`,
+			want: []string{"M index.html links /package.json, which build leaves out and dev does not serve, as udone and the tools before it read it to build the app: link a copy under another name"},
+		},
+		"a directory": {
+			page: `<link rel="stylesheet" href="/src">`,
+			want: []string{"index.html links /src, which the app does not have: add src, or fix the link; if your host serves it, there is nothing to do"},
+		},
+		"once each": {
+			page: `<link rel="stylesheet" href="/styles.css"><link rel="preload" href="/styles.css" as="style">`,
+			want: []string{"index.html links /styles.css, which the app does not have: add styles.css, or fix the link; if your host serves it, there is nothing to do"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			for _, m := range MissingLinks(app, []byte(tt.page)) {
+				s := m.String()
+				if m.Misplaced {
+					s = "M " + s
+				}
+				got = append(got, s)
+			}
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }

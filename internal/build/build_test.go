@@ -988,3 +988,51 @@ func TestBuild_Referenced(t *testing.T) {
 		})
 	}
 }
+
+// A link of index.html to a file the app has where udone does not serve it
+// from stops the build; to one it does not have, which the host may serve,
+// is a warning.
+func TestBuild_PageLinks(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	const script = `<!-- importmap --><script type="module" src="/src/main.tsx"></script>`
+	tests := map[string]struct {
+		files        map[string]string // besides js.lock, package.json and src/main.tsx
+		wantWarnings []string
+		wantErr      string
+	}{
+		"all there": {
+			files: map[string]string{"index.html": `<link rel="icon" href="/favicon.svg">` + script, "favicon.svg": `<svg/>`},
+		},
+		"not in the app": {
+			files:        map[string]string{"index.html": `<link rel="stylesheet" href="/styles.css">` + script},
+			wantWarnings: []string{"index.html links /styles.css, which the app does not have: add styles.css, or fix the link; if your host serves it, there is nothing to do"},
+		},
+		"in Vite's public/": {
+			files:   map[string]string{"index.html": `<link rel="manifest" href="/manifest.webmanifest">` + script, "public/manifest.webmanifest": `{}`},
+			wantErr: "index.html links /manifest.webmanifest, which is at public/manifest.webmanifest: udone has no public/ directory and serves each file from where it is, so move it to manifest.webmanifest, beside index.html",
+		},
+		"what udone reads": {
+			files:   map[string]string{"index.html": `<link rel="manifest" href="/package.json">` + script},
+			wantErr: "index.html links /package.json, which build leaves out",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{"package.json": `{}`, "js.lock": testLock, "src/main.tsx": `console.log(1);`}
+			maps.Copy(files, tt.files)
+			app := testBuildApp(t, files)
+			out := filepath.Join(app, "dist")
+
+			warnings, _, err := Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, packageTree(t, app, nil), "", importmap.LockID([]byte(testLock)), nil)
+
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.NoDirExists(t, out, "a build that stops writes nothing")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantWarnings, warnings)
+		})
+	}
+}

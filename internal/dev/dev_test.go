@@ -360,3 +360,21 @@ func TestTypeErrors(t *testing.T) {
 		})
 	}
 }
+
+// A link of index.html to a file the page will not have is a warning, once
+// for as long as dev runs, however often the page loads.
+func TestServer_WarnLinks(t *testing.T) {
+	var logged strings.Builder
+	s := &server{
+		app: fstest.MapFS{"public/manifest.webmanifest": {Data: []byte(`{}`)}, "favicon.svg": {Data: []byte(`<svg/>`)}},
+		log: slog.New(slog.NewTextHandler(&logged, nil)),
+	}
+	page := []byte(`<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/styles.css">`)
+
+	s.warnLinks(page)
+	s.warnLinks(page)
+
+	assert.Equal(t, 2, strings.Count(logged.String(), "level=WARN"), logged.String())
+	assert.Equal(t, 1, strings.Count(logged.String(), "index.html links /manifest.webmanifest, which is at public/manifest.webmanifest"), logged.String())
+	assert.Equal(t, 1, strings.Count(logged.String(), "index.html links /styles.css, which the app does not have"), logged.String())
+}

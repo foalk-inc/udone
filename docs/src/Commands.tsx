@@ -232,6 +232,16 @@ export default function Commands() {
           or name it with <code>new URL()</code>. <code>dev</code> serves the same files, and
           answers the rest with a 404 that says why.
         </p>
+        <p>
+          <code>build</code> checks what <code>index.html</code> loads, by a script's or an
+          image's <code>src</code> or a <code>&lt;link&gt;</code>'s <code>href</code>, such as a
+          style sheet, an icon or a web app manifest. It stops for a file that the app has where
+          the page will not find it, naming the link and where the file is: under Vite's{" "}
+          <code>public/</code>, as <code>public/manifest.webmanifest</code> for{" "}
+          <code>/manifest.webmanifest</code>, which goes beside <code>index.html</code>; or a file
+          udone reads, as <code>package.json</code>. It warns of a file the app does not have, as
+          your host may serve it. <code>dev</code> warns of both, once each.
+        </p>
       </div>
 
       <h2>Not implemented yet</h2>
