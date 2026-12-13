@@ -3,6 +3,8 @@ package build
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html"
@@ -51,12 +53,16 @@ type styleCompiler interface {
 //
 // It returns what the user should know of the build that did not stop it.
 func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir, pkgDir, cacheDir, lockID string, plugins []string) (warnings []string, err error) {
-	minifiedDir, compiledDir := "", ""
+	minifiedDir, pack := "", ""
 	if cacheDir != "" {
-		minifiedDir, compiledDir = filepath.Join(cacheDir, "minified"), filepath.Join(cacheDir, "compiled")
+		// The pack of one app, by its directory: builds of two apps at once
+		// write two.
+		sum := sha256.Sum256([]byte(appDir))
+		minifiedDir, pack = filepath.Join(cacheDir, "minified"), filepath.Join(cacheDir, "compiled", hex.EncodeToString(sum[:8])+".pack")
 	}
 	version := esbuildVersion()
-	c = &cachedCompiler{c: c, dir: compiledDir, esbuild: version}
+	cc := &cachedCompiler{c: c, pack: pack, esbuild: version}
+	c = cc
 	made, entries, err := builtRecord(appDir, lockID, plugins)
 	if err != nil {
 		return nil, err
@@ -76,6 +82,7 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 			return nil, err
 		}
 	}
+	cc.keep()
 	if err := clearOut(appDir, outDir); err != nil {
 		return nil, err
 	}
