@@ -78,7 +78,7 @@ const records = [
   {
     number: 13,
     discussion: 247,
-    title: "Conventions taken on their merits; no aliases, no public/",
+    title: "Conventions taken on their merits; @/ is src/, no other aliases, no public/",
     body: "udone takes up a convention when it is the only way, or a good way on its own, not because Vite does it. Imports are relative, from src through @/, which needs nothing declared, or from the app's root (/src/...); no other aliases, and no tsconfig.json read. Assets live beside what uses them or in a package that exports them; fixed-URL files sit beside index.html.",
   },
   {
