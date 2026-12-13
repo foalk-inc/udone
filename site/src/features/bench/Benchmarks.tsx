@@ -8,7 +8,7 @@ function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(2)} s`;
 }
 
-function disk(bytes: number): string {
+export function disk(bytes: number): string {
   return bytes < 1e6
     ? `${Math.round(bytes / 1000)} kB`
     : `${(bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0)} MB`;
