@@ -60,6 +60,30 @@ func TestProduction_Compile(t *testing.T) {
 	assert.NotContains(t, production, "Counter", "the output must be minified")
 }
 
+func TestProduction_CacheKey(t *testing.T) {
+	binary := []byte("module")
+	key := wasm.New(t.Context(), binary, "", slog.New(slog.DiscardHandler)).Production().CacheKey()
+	tests := map[string]struct {
+		binary []byte
+		same   bool
+	}{
+		"same module":    {binary: []byte("module"), same: true},
+		"another module": {binary: []byte("module2")},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			other := wasm.New(t.Context(), tt.binary, "", slog.New(slog.DiscardHandler)).Production().CacheKey()
+
+			assert.NotEmpty(t, other)
+			if tt.same {
+				assert.Equal(t, key, other)
+			} else {
+				assert.NotEqual(t, key, other)
+			}
+		})
+	}
+}
+
 func TestHelper_Compile_Cancelled(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
