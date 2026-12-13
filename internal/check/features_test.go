@@ -268,6 +268,46 @@ export declare function jsxs(type: unknown, props: unknown): JSX.Element;`,
 	}
 }
 
+func TestFeatureAt_Style(t *testing.T) {
+	const main = "export const a = <div style={{ containerType: \"inline-size\", \"color\": \"light-dark(#000, #fff)\", zIndex: 1 }} title=\"display: grid\" />;"
+	tests := map[string]struct {
+		at   string // the text at whose start, plus offset, the editor hovers
+		off  int
+		want string // the key, or empty for none
+	}{
+		"a property, as React names it": {at: "containerType", off: 4, want: "css.properties.container-type"},
+		"just after a property":         {at: ": \"inline", want: "css.properties.container-type"},
+		"a keyword of its value":        {at: "inline-size", off: 7, want: "css.properties.container-type.inline-size"},
+		"a property named by a string":  {at: "color\"", want: "css.properties.color"},
+		"a function of a value":         {at: "light-dark", off: 3, want: "css.types.color.light-dark"},
+		"an argument of the function":   {at: "#fff", off: 1},
+		"a property no feature names":   {at: "zIndex", off: 1},
+		"another attribute":             {at: "display: grid", off: 1},
+	}
+	tree := apptest.App(t, map[string]string{
+		"ui/package.json": `{"name":"ui","exports":{"./jsx-runtime":{"types":"./jsx-runtime.d.ts"},"./jsx-dev-runtime":{"types":"./jsx-runtime.d.ts"}}}`,
+		"ui/jsx-runtime.d.ts": `export namespace JSX { interface IntrinsicElements { div: { style?: string | Record<string, string | number>; title?: string } } type Element = unknown }
+export declare function jsx(type: unknown, props: unknown): JSX.Element;
+export declare function jsxs(type: unknown, props: unknown): JSX.Element;`,
+	})
+	app := apptest.App(t, map[string]string{"src/main.tsx": main})
+	program, errs, err := check.NewProgram(check.Config{AppDir: app, PkgDir: tree, JSXImportSource: "ui"})
+	require.NoError(t, err)
+	require.Empty(t, errs)
+	file := program.GetSourceFile(filepath.ToSlash(filepath.Join(app, "src", "main.tsx")))
+	require.NotNil(t, file)
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			pos := strings.Index(main, tt.at) + tt.off
+
+			got, ok := check.FeatureAt(t.Context(), program, file, pos, features(t))
+
+			assert.Equal(t, tt.want != "", ok)
+			assert.Equal(t, tt.want, got.Key)
+		})
+	}
+}
+
 func TestCheck_Needs(t *testing.T) {
 	tests := map[string]struct {
 		plugins []string

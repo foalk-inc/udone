@@ -10,6 +10,7 @@ import (
 	"github.com/foalk-inc/udone/internal/tsgo/astnav"
 	"github.com/foalk-inc/udone/internal/tsgo/checker"
 	"github.com/foalk-inc/udone/internal/tsgo/compiler"
+	"github.com/foalk-inc/udone/internal/tsgo/core"
 	"github.com/foalk-inc/udone/internal/tsgo/scanner"
 )
 
@@ -52,10 +53,14 @@ func features(ctx context.Context, program *compiler.Program, app string, d *bas
 }
 
 // FeatureAt returns the status of the feature of the web platform that the
-// identifier at pos in file uses, if any, for an editor to show on hover.
+// identifier at pos in file uses, or the CSS of a JSX style attribute at pos
+// names, if any, for an editor to show on hover.
 // program is the app's, as Check or a language server builds it; pos is a
 // byte offset into file's text.
 func FeatureAt(ctx context.Context, program *compiler.Program, file *ast.SourceFile, pos int, d *baseline.Data) (baseline.Status, bool) {
+	if s, ok := styleAt(file, pos, d); ok {
+		return s, true
+	}
 	id := astnav.GetTouchingPropertyName(file, pos)
 	if id == nil || !ast.IsIdentifier(id) {
 		return baseline.Status{}, false
@@ -63,6 +68,44 @@ func FeatureAt(ctx context.Context, program *compiler.Program, file *ast.SourceF
 	c, done := program.GetTypeCheckerForFile(ctx, file)
 	defer done()
 	return finder{program: program, checker: c, data: d}.status(id)
+}
+
+// styleAt returns the status of the feature of CSS at pos in a JSX style
+// attribute of file, such as containerType or "inline-size" in
+// style={{containerType: "inline-size"}}: the use of jsxStyleUses whose
+// name pos touches, its start or just after its end, as for an identifier.
+func styleAt(file *ast.SourceFile, pos int, d *baseline.Data) (baseline.Status, bool) {
+	attr := astnav.GetTokenAtPosition(file, pos)
+	for attr != nil && !ast.IsJsxAttribute(attr) {
+		if ast.IsJsxOpeningLikeElement(attr) || ast.IsSourceFile(attr) {
+			return baseline.Status{}, false
+		}
+		attr = attr.Parent
+	}
+	if attr == nil {
+		return baseline.Status{}, false
+	}
+	text := file.Text()
+	for _, u := range jsxStyleUses(d, "", file, []byte(text), attr) {
+		start := scanner.GetECMAPositionOfLineAndUTF16Character(file, u.Line-1, core.UTF16Offset(u.Col-1))
+		if start < len(text) && (text[start] == '"' || text[start] == '\'' || text[start] == '`') {
+			start++ // a property named by a string: "container-type"
+		}
+		end := start
+		for end < len(text) && isNameByte(text[end]) {
+			end++
+		}
+		if start <= pos && pos <= end {
+			return u.Status, true
+		}
+	}
+	return baseline.Status{}, false
+}
+
+// isNameByte reports whether c may be part of a name of CSS, such as
+// "inline-size", or of a property of a style object, such as containerType.
+func isNameByte(c byte) bool {
+	return c == '-' || c == '_' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 }
 
 type finder struct {

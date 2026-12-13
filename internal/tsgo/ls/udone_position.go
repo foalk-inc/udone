@@ -1,7 +1,7 @@
 package ls
 
 // udone: for a hover option of the language server. Not typescript-go's:
-// internal/tsgo/patches/hover.patch adds it, and sync applies that patch to
+// internal/tsgo/patches/1-hover.patch adds it, and sync applies that patch to
 // each copy.
 
 import (
