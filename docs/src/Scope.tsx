@@ -109,6 +109,12 @@ const handled: readonly Handled[] = [
     body: 'import logo from "./logo.svg" gives the file\'s URL, written as new URL("./logo.svg", import.meta.url).href. No plugin needed.',
   },
   {
+    name: "Tests beside your modules",
+    body:
+      "Files below src named as a_test.ts, a.test.tsx or a.spec.ts are tests, which another tool runs, such as deno test: dev does not serve them, build leaves them out, and the app may not import them. tidy adds no package for what only they import; check checks their types with the rest.",
+    since: "0.5.0",
+  },
+  {
     name: "import.meta.env (vite-env plugin)",
     body: "The VITE_ variables of .env files and the environment are written into your modules, as Vite does.",
   },

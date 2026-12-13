@@ -821,6 +821,16 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 	for file := range meta.Inputs {
 		inputs[file] = true
 	}
+	for _, file := range slices.Sorted(maps.Keys(inputs)) {
+		if compat.IsTest(file) {
+			continue
+		}
+		for _, imp := range meta.Inputs[file].Imports {
+			if !imp.External && compat.IsTest(imp.Path) {
+				return nil, fmt.Errorf("%s imports %q, which is a test: tests are not part of the app", file, imp.Original)
+			}
+		}
+	}
 	app := &App{Imports: found, Files: inputs}
 	app.Names, app.Whole = importedNames(result.OutputFiles, inputs, found)
 	return app, nil
