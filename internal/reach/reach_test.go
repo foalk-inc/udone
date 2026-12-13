@@ -1,0 +1,196 @@
+package reach
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestWellKnown(t *testing.T) {
+	tests := map[string]struct {
+		rel  string
+		want bool
+	}{
+		"favicon.ico":                      {rel: "favicon.ico", want: true},
+		"robots.txt":                       {rel: "robots.txt", want: true},
+		"the host's headers":               {rel: "_headers", want: true},
+		"404.html":                         {rel: "404.html", want: true},
+		"below .well-known":                {rel: ".well-known/assetlinks.json", want: true},
+		"deeper below .well-known":         {rel: ".well-known/acme-challenge/token", want: true},
+		"a dot file below .well-known":     {rel: ".well-known/.secret", want: false},
+		".well-known itself":               {rel: ".well-known", want: false},
+		"favicon.ico below the root":       {rel: "src/favicon.ico", want: false},
+		"a manifest, which the page links": {rel: "manifest.webmanifest", want: false},
+		"README.md":                        {rel: "README.md", want: false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, WellKnown(tt.rel))
+		})
+	}
+}
+
+func TestResolve(t *testing.T) {
+	tests := map[string]struct {
+		rel, url string
+		want     string
+		wantOK   bool
+	}{
+		"from the root":          {rel: "index.html", url: "/favicon.svg", want: "favicon.svg", wantOK: true},
+		"relative":               {rel: "src/style.css", url: "./font.woff2", want: "src/font.woff2", wantOK: true},
+		"without ./":             {rel: "src/style.css", url: "font.woff2", want: "src/font.woff2", wantOK: true},
+		"up":                     {rel: "src/a/style.css", url: "../img/x.png", want: "src/img/x.png", wantOK: true},
+		"a query and a fragment": {rel: "index.html", url: "/icons.svg?v=2#home", want: "icons.svg", wantOK: true},
+		"escaped":                {rel: "index.html", url: "/my%20logo.svg", want: "my logo.svg", wantOK: true},
+		"outside the app":        {rel: "src/style.css", url: "../../x.png", wantOK: false},
+		"a fragment of the page": {rel: "index.html", url: "#top", wantOK: false},
+		"data:":                  {rel: "src/style.css", url: "data:image/png;base64,AA==", wantOK: false},
+		"another host":           {rel: "index.html", url: "//cdn.example/x.js", wantOK: false},
+		"with a scheme":          {rel: "index.html", url: "https://example.test/x.js", wantOK: false},
+		"the root":               {rel: "index.html", url: "/", wantOK: false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, ok := Resolve(tt.rel, tt.url)
+
+			assert.Equal(t, tt.wantOK, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestHTML(t *testing.T) {
+	tests := map[string]struct {
+		page string
+		want []string
+	}{
+		"links and scripts": {
+			page: `<link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="./src/style.css"><script type="module" src="/src/main.tsx"></script>`,
+			want: []string{"favicon.svg", "src/style.css", "src/main.tsx"},
+		},
+		"images": {
+			page: `<img src="/a.svg" srcset="/b.png 1x, /c.png 2x"><video poster='/d.jpg'></video><svg><use href="/e.svg#i"/></svg>`,
+			want: []string{"a.svg", "b.png", "c.png", "d.jpg", "e.svg"},
+		},
+		"styles": {
+			page: `<style>body { background: url(/bg.png) }</style><div style="background: url('/tile.png')"></div>`,
+			want: []string{"bg.png", "tile.png"},
+		},
+		"an image for crawlers, by an absolute URL": {
+			page: `<meta property="og:image" content="https://example.test/og.png"><meta name="viewport" content="width=device-width">`,
+			want: []string{"og.png"},
+		},
+		"what names no file": {
+			page: `<a href="https://example.test/">x</a><a href="#top">top</a><img src="data:image/gif;base64,AA==">`,
+			want: []string{""}, // the root of example.test
+		},
+		"character references": {
+			page: `<img src="/a&amp;b.svg">`,
+			want: []string{"a&b.svg"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := HTML("index.html", []byte(tt.page))
+
+			assert.ElementsMatch(t, nonEmpty(tt.want), got)
+		})
+	}
+}
+
+func nonEmpty(files []string) []string {
+	var out []string
+	for _, f := range files {
+		if f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func TestCSS(t *testing.T) {
+	sheet := `@import "./base.css"; @import url(theme.css);
+@font-face { src: url("./fonts/a.woff2") format("woff2"), url(https://cdn.example/b.woff2) }
+.a { background: url( 'img/x.png' ) } .b { background: url(data:image/png;base64,AA==) }
+/* url(./commented.png) */ .c { content: "./not-a-url.png" }`
+
+	got := CSS("src/style.css", []byte(sheet))
+
+	assert.Equal(t, []string{"src/base.css", "src/theme.css", "src/fonts/a.woff2", "src/img/x.png"}, got)
+}
+
+func TestOf(t *testing.T) {
+	tests := map[string]struct {
+		rel     string
+		content string
+		want    []string
+	}{
+		"a manifest": {
+			rel:     "manifest.webmanifest",
+			content: `{"name":"x","start_url":"/","icons":[{"src":"icons/192.png"},{"src":"/icons/512.png"}],"shortcuts":[{"icons":[{"src":"s.png"}]}]}`,
+			want:    []string{"icons/192.png", "icons/512.png", "s.png"},
+		},
+		"manifest.json": {
+			rel:     "app/manifest.json",
+			content: `{"icons":[{"src":"icon.png"}]}`,
+			want:    []string{"app/icon.png"},
+		},
+		"robots.txt's sitemaps": {
+			rel:     "robots.txt",
+			content: "User-agent: *\nDisallow:\nSitemap: https://example.test/sitemap.xml\n",
+			want:    []string{"sitemap.xml"},
+		},
+		"another file": {
+			rel:     "data.json",
+			content: `{"src":"x.png"}`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.ElementsMatch(t, tt.want, Of(tt.rel, []byte(tt.content)))
+		})
+	}
+}
+
+func TestModule(t *testing.T) {
+	tests := map[string]struct {
+		code         string
+		wantFiles    []string
+		wantPatterns []string
+	}{
+		"new URL": {
+			code:      `const a = new URL("./logo.svg", import.meta.url); const b = new URL('../img/b.png',import.meta.url).href;`,
+			wantFiles: []string{"src/parts/logo.svg", "src/img/b.png"},
+		},
+		"import.meta.resolve": {
+			code:      `import.meta.resolve("./data.json"); import.meta.resolve("greet");`,
+			wantFiles: []string{"src/parts/data.json"},
+		},
+		"imports with a type": {
+			code:      `import data from "./data.json" with { type: "json" }; const more = await import("../more.json", { with: { type: "json" } }); import "./plain.js";`,
+			wantFiles: []string{"src/parts/data.json", "src/more.json"},
+		},
+		"a template": {
+			code:         "new URL(`./tags/${name}-${kind}.svg`, import.meta.url)",
+			wantPatterns: []string{"src/parts/tags/*-*.svg"},
+		},
+		"a template with a character a pattern reads": {
+			code:         "new URL(`./[x]/${name}.svg`, import.meta.url)",
+			wantPatterns: []string{`src/parts/\[x]/*.svg`},
+		},
+		"a template that starts with a value": {
+			code: "new URL(`${base}/x.svg`, import.meta.url)",
+		},
+		"against another base": {
+			code: `new URL("./x.svg", location.href); new URL("https://example.test/x.svg", import.meta.url);`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			files, patterns := Module("src/parts/a.js", tt.code)
+
+			assert.Equal(t, tt.wantFiles, files)
+			assert.Equal(t, tt.wantPatterns, patterns)
+		})
+	}
+}

@@ -1,0 +1,345 @@
+// Package reach finds the files of an app that its page refers to, which
+// build writes and dev serves: what index.html, the style sheets and the
+// modules name, and the well-known files that a browser, a crawler or a host
+// asks for by a fixed URL. Paths are slash-separated and relative to the app.
+package reach
+
+import (
+	"bytes"
+	"encoding/json"
+	stdhtml "html"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/tdewolff/parse/v2"
+	"github.com/tdewolff/parse/v2/css"
+	"github.com/tdewolff/parse/v2/html"
+)
+
+// wellKnownDir holds the files of RFC 8615, such as security.txt and
+// assetlinks.json, which are served though their directory's name starts
+// with a dot.
+const wellKnownDir = ".well-known"
+
+// wellKnown are the files beside index.html that something asks for by a
+// fixed URL, though the page need not name them:
+//
+//   - a browser: favicon.ico, the icon the HTML standard says to fetch when a
+//     page names none, and Safari's apple-touch-icon.png and
+//     apple-touch-icon-precomposed.png, which it fetches the same way;
+//   - a crawler: robots.txt (RFC 9309), and ads.txt and app-ads.txt (IAB Tech
+//     Lab);
+//   - the host: _headers and _redirects (Cloudflare Pages and Netlify),
+//     _routes.json (Cloudflare Pages), 404.html, which those and GitHub Pages
+//     serve for a path that has no file, and CNAME (GitHub Pages).
+//
+// A web app manifest is not one of them: a browser finds it by the page's
+// <link rel="manifest">, which build follows, to the manifest's icons too.
+var wellKnown = []string{
+	"favicon.ico", "apple-touch-icon.png", "apple-touch-icon-precomposed.png",
+	"robots.txt", "ads.txt", "app-ads.txt",
+	"_headers", "_redirects", "_routes.json", "404.html", "CNAME",
+}
+
+// WellKnown reports whether the file at rel is one that something asks for
+// by a fixed URL: one of wellKnown, or a file below .well-known.
+func WellKnown(rel string) bool {
+	if slices.Contains(wellKnown, rel) {
+		return true
+	}
+	rest, ok := strings.CutPrefix(rel, wellKnownDir+"/")
+	if !ok {
+		return false
+	}
+	for part := range strings.SplitSeq(rest, "/") {
+		if part == "" || strings.HasPrefix(part, ".") {
+			return false
+		}
+	}
+	return true
+}
+
+// Followed reports whether Of reads the file at rel for what it refers to.
+func Followed(rel string) bool {
+	switch strings.ToLower(path.Ext(rel)) {
+	case ".html", ".htm", ".css", ".webmanifest":
+		return true
+	}
+	return path.Base(rel) == "manifest.json" || rel == "robots.txt"
+}
+
+// Of returns the files that the file at rel, holding content, refers to: an
+// HTML page's, a style sheet's, a web app manifest's (.webmanifest or
+// manifest.json) and robots.txt's sitemaps. Other files refer to none.
+func Of(rel string, content []byte) []string {
+	switch {
+	case !Followed(rel):
+		return nil
+	case rel == "robots.txt":
+		return sitemaps(content)
+	case path.Ext(rel) == ".css":
+		return CSS(rel, content)
+	case strings.HasPrefix(strings.ToLower(path.Ext(rel)), ".htm"):
+		return HTML(rel, content)
+	}
+	return manifest(rel, content)
+}
+
+// urlAttributes are the attributes of HTML that hold a URL, or with srcset,
+// a list of URLs, each with a size.
+var urlAttributes = []string{"src", "href", "xlink:href", "poster", "data", "srcset", "imagesrcset", "content"}
+
+// HTML returns the files that the page at rel refers to: the URLs in its
+// elements' attributes, such as src, href and srcset, and in its <style>
+// elements and style attributes. A <meta> that names an image, as og:image
+// must, does so by an absolute URL, so an absolute URL names the file at its
+// path, whatever the host.
+func HTML(rel string, page []byte) []string {
+	var found []string
+	add := func(u string) {
+		if parsed, err := url.Parse(strings.TrimSpace(u)); err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") {
+			u = parsed.EscapedPath()
+		}
+		if file, ok := Resolve(rel, u); ok {
+			found = append(found, file)
+		}
+	}
+	// A copy: the lexer writes into what it reads.
+	l := html.NewLexer(parse.NewInputBytes(bytes.Clone(page)))
+	inStyle := false
+	for {
+		tt, data := l.Next()
+		switch tt {
+		case html.ErrorToken:
+			return found
+		case html.StartTagToken:
+			inStyle = bytes.EqualFold(l.Text(), []byte("style"))
+		case html.EndTagToken:
+			inStyle = false
+		case html.SVGToken, html.MathToken:
+			// The lexer gives the whole element: read what is inside it,
+			// past its <.
+			found = append(found, HTML(rel, data[1:])...)
+		case html.TextToken:
+			if inStyle {
+				found = append(found, CSS(rel, data)...)
+			}
+		case html.AttributeToken:
+			key, value := strings.ToLower(string(l.AttrKey())), unquoteAttr(l.AttrVal())
+			switch {
+			case key == "style":
+				found = append(found, CSS(rel, []byte(value))...)
+			case !slices.Contains(urlAttributes, key):
+			case strings.HasSuffix(key, "srcset"):
+				for candidate := range strings.SplitSeq(value, ",") {
+					if fields := strings.Fields(candidate); len(fields) > 0 {
+						add(fields[0])
+					}
+				}
+			case key == "content":
+				// Most of <meta>'s contents are not URLs: only what reads as one.
+				if v := strings.TrimSpace(value); strings.HasPrefix(v, "/") || strings.HasPrefix(v, "./") || strings.HasPrefix(v, "../") || strings.HasPrefix(v, "http://") || strings.HasPrefix(v, "https://") {
+					add(v)
+				}
+			default:
+				add(value)
+			}
+		}
+	}
+}
+
+// unquoteAttr is an attribute's value without its quotes, with its
+// character references decoded, as &amp; for &.
+func unquoteAttr(value []byte) string {
+	if n := len(value); n >= 2 && (value[0] == '"' || value[0] == '\'') && value[n-1] == value[0] {
+		value = value[1 : n-1]
+	}
+	return stdhtml.UnescapeString(string(value))
+}
+
+// CSS returns the files that the style sheet at rel refers to: by url(),
+// src() and @import.
+func CSS(rel string, sheet []byte) []string {
+	var found []string
+	add := func(u string) {
+		if file, ok := Resolve(rel, u); ok {
+			found = append(found, file)
+		}
+	}
+	// A copy: the lexer may write into what it reads.
+	l := css.NewLexer(parse.NewInputBytes(bytes.Clone(sheet)))
+	var last css.TokenType // the last token read that is not white space or a comment
+	var lastData string
+	for {
+		tt, data := l.Next()
+		switch tt {
+		case css.ErrorToken:
+			return found
+		case css.WhitespaceToken, css.CommentToken:
+			continue
+		case css.URLToken:
+			add(urlToken(string(data)))
+		case css.StringToken:
+			if (last == css.FunctionToken && (lastData == "url(" || lastData == "src(")) || (last == css.AtKeywordToken && lastData == "@import") {
+				add(cssString(string(data)))
+			}
+		}
+		last, lastData = tt, strings.ToLower(string(data))
+	}
+}
+
+// urlToken is the URL of a url() token that is not a quoted string.
+func urlToken(token string) string {
+	inner := strings.TrimSpace(token[strings.IndexByte(token, '(')+1 : len(token)-1])
+	if inner != "" && (inner[0] == '"' || inner[0] == '\'') {
+		return cssString(inner)
+	}
+	return inner
+}
+
+// cssString is the value of a CSS string token, without its quotes.
+func cssString(token string) string {
+	if n := len(token); n >= 2 && token[n-1] == token[0] {
+		return token[1 : n-1]
+	}
+	return strings.Trim(token, `"'`)
+}
+
+// manifest returns the files that the web app manifest at rel refers to: the
+// src of its icons, screenshots and shortcuts' icons, which resolve against
+// the manifest's URL.
+func manifest(rel string, content []byte) []string {
+	var doc any
+	if json.Unmarshal(content, &doc) != nil {
+		return nil // a manifest that does not parse is the browser's to report
+	}
+	var found []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			for key, value := range v {
+				if s, ok := value.(string); ok && key == "src" {
+					if file, ok := Resolve(rel, s); ok {
+						found = append(found, file)
+					}
+					continue
+				}
+				walk(value)
+			}
+		case []any:
+			for _, value := range v {
+				walk(value)
+			}
+		}
+	}
+	walk(doc)
+	slices.Sort(found)
+	return found
+}
+
+// sitemaps returns the files that robots.txt names as sitemaps, by absolute
+// URLs, as RFC 9309 has it.
+func sitemaps(content []byte) []string {
+	var found []string
+	for line := range strings.SplitSeq(string(content), "\n") {
+		key, value, ok := strings.Cut(line, ":")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), "sitemap") {
+			continue
+		}
+		u, err := url.Parse(strings.TrimSpace(value))
+		if err != nil {
+			continue
+		}
+		if file, ok := Resolve("robots.txt", u.EscapedPath()); ok {
+			found = append(found, file)
+		}
+	}
+	return found
+}
+
+// quoted matches a string in double or single quotes, in two groups.
+const quoted = `(?:"([^"\\\n]*)"|'([^'\\\n]*)')`
+
+// moduleURL matches what names a file relative to a module: new URL() with
+// import.meta.url, with a string or a template; import.meta.resolve(); and
+// an import with a type, as of JSON, static or not.
+var moduleURL = regexp.MustCompile(`new\s+URL\(\s*(?:"([^"\\\n]*)"|'([^'\\\n]*)'|` + "`([^`\\\\]*)`" + `)\s*,\s*import\.meta\.url\s*\)` +
+	`|import\.meta\.resolve\(\s*` + quoted + `\s*\)` +
+	`|\b(?:from|import)\s*` + quoted + `\s*(?:with|assert)\s*\{` +
+	`|\bimport\(\s*` + quoted + `\s*,\s*\{\s*(?:with|assert)\b`)
+
+// templateValue matches what a template inserts.
+var templateValue = regexp.MustCompile(`\$\{[^}]*\}`)
+
+// Module returns the files that the module at rel names relative to itself,
+// by new URL("./x.svg", import.meta.url), import.meta.resolve("./x.json") or
+// an import with a type, as a browser resolves them against the module's
+// URL. A template, as
+// new URL(`./tags/${name}.svg`, import.meta.url), names the files its
+// pattern matches, as path.Match reads it: patterns holds those, each value
+// a *, which matches within one directory, as Vite has it.
+func Module(rel, code string) (files, patterns []string) {
+	for _, m := range moduleURL.FindAllStringSubmatch(code, -1) {
+		switch {
+		case m[3] != "" && strings.Contains(m[3], "${"):
+			if !strings.HasPrefix(m[3], "./") && !strings.HasPrefix(m[3], "../") {
+				continue // where the files are depends on the values
+			}
+			parts := templateValue.Split(m[3], -1)
+			for i, part := range parts {
+				parts[i] = escapeMatch(part)
+			}
+			if pattern, ok := Resolve(rel, strings.Join(parts, "*")); ok {
+				patterns = append(patterns, pattern)
+			}
+		default:
+			u := strings.Join(m[1:], "") // the one group that matched
+			if !strings.HasPrefix(u, "./") && !strings.HasPrefix(u, "../") {
+				continue // a package's, or a URL
+			}
+			if file, ok := Resolve(rel, u); ok {
+				files = append(files, file)
+			}
+		}
+	}
+	return files, patterns
+}
+
+// escapeMatch escapes what path.Match would read as a pattern in s.
+func escapeMatch(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(s)
+}
+
+// scheme matches the start of a URL that names its scheme, as data: does.
+var scheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
+
+// Resolve is the file of the app that the URL u names from the file at rel,
+// if it names one: a path relative to rel, or to the app if it starts with
+// /. A URL with a scheme or a host, such as data: or //cdn.example, names
+// none, and neither does one outside the app or a fragment of the page.
+func Resolve(rel, u string) (string, bool) {
+	u = strings.TrimSpace(u)
+	if i := strings.IndexAny(u, "?#"); i >= 0 {
+		u = u[:i]
+	}
+	if u == "" || strings.HasPrefix(u, "//") || scheme.MatchString(u) {
+		return "", false
+	}
+	if unescaped, err := url.PathUnescape(u); err == nil {
+		u = unescaped
+	}
+	var file string
+	if root, ok := strings.CutPrefix(u, "/"); ok {
+		file = path.Clean(root)
+	} else {
+		file = path.Join(path.Dir(rel), u)
+	}
+	if file == "." || file == ".." || strings.HasPrefix(file, "../") || strings.HasPrefix(file, "/") {
+		return "", false
+	}
+	return file, true
+}

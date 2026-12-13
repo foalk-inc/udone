@@ -108,18 +108,12 @@ func TestBuild(t *testing.T) {
 	require.Len(t, dirs, 1, "the packages are in one directory")
 	packages := "@udone/npm/" + filepath.Base(dirs[0]) + "/"
 	greet, solid := packages+"greet@1.0.0/index.js", packages+"@solidjs/web@2.0.5/dist/web.js"
-	assert.ElementsMatch(t, []string{"index.html", "favicon.svg", script, "src/style.css", hashedStyle, "vendor/vendor.css", greet, solid}, built,
-		"the app's modules are bundled into the entry's file, and the packages are there too")
+	assert.ElementsMatch(t, []string{"index.html", script, hashedStyle, greet, solid}, built,
+		"the app's modules are bundled into the entry's file, and the packages are there too; what the page does not refer to is not")
 	assert.Contains(t, main, `from"greet"`, "package imports stay bare for the import map, and the output is minified")
 	assert.NotContains(t, main, "Counter.js", "the app's own modules are in the file")
 	assert.NotContains(t, main, "import.meta.hot", "production code has no hot module code")
-	style, err := os.ReadFile(filepath.Join(out, "src", "style.css"))
-	require.NoError(t, err)
-	assert.Equal(t, "p{color:red}\n", string(style))
-	assert.Equal(t, string(style), hashedStyleCode, "the style sheet is also under a name that carries its hash")
-	vendor, err := os.ReadFile(filepath.Join(out, "vendor", "vendor.css"))
-	require.NoError(t, err)
-	assert.Equal(t, "a { color: blue; }", string(vendor), "CSS outside src is copied as it is")
+	assert.Equal(t, "p{color:red}\n", hashedStyleCode, "the style sheet, minified, is under a name that carries its hash")
 
 	greetCode, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(greet)))
 	require.NoError(t, err)
@@ -155,9 +149,7 @@ func TestBuild_Languages(t *testing.T) {
 	assert.Contains(t, main, `from"@solidjs/web"`, "JSX must be compiled by Solid")
 	assert.Contains(t, main, `console.log("plain")`, "plain JavaScript is bundled too")
 	assert.NotRegexp(t, `["']\.\.?/`, main, "no module is left to import")
-	plain, err := os.ReadFile(filepath.Join(out, "src", "plain.js"))
-	require.NoError(t, err)
-	assert.Equal(t, `console.log("plain");`, string(plain), "plain JavaScript is copied as it is, for a URL may name it")
+	assert.NoFileExists(t, filepath.Join(out, "src", "plain.js"), "no URL names it, so it is in the bundle alone")
 	page, err := os.ReadFile(filepath.Join(out, "index.html"))
 	require.NoError(t, err)
 	assert.Contains(t, string(page), `src="./`+script+`"`)
@@ -337,7 +329,8 @@ func TestBuild_SameOutput(t *testing.T) {
 	defer cancel()
 	app := testBuildApp(t, map[string]string{
 		"index.html":   testPage,
-		"src/main.tsx": `import "greet";`,
+		"src/main.tsx": `import "greet"; import "./other.ts";`,
+		"src/other.ts": `console.log(new URL("./main.js", import.meta.url));`,
 		"src/main.js":  `console.log("plain");`,
 	})
 
@@ -384,7 +377,7 @@ exports.hello = helper.greeting + require("./util.js").mark;`,
 	})
 	out := filepath.Join(app, "dist")
 
-	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
+	_, _, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
 
 	require.NoError(t, err)
 	loaders, err := filepath.Glob(filepath.Join(out, "@udone", "cjs.*.js"))
@@ -459,7 +452,7 @@ func TestBuild_CommonJSRelative(t *testing.T) {
 	})
 	out := filepath.Join(app, "dist")
 
-	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
+	_, _, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
 
 	require.NoError(t, err)
 	dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
@@ -514,7 +507,7 @@ func TestBuild_ESModules(t *testing.T) {
 	})
 	out := filepath.Join(app, "dist")
 
-	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
+	_, _, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
 
 	require.NoError(t, err)
 	dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
@@ -563,7 +556,7 @@ func TestBuild_Packages(t *testing.T) {
 	tree := packageTree(t, app, nil)
 	apptest.Write(t, filepath.Join(tree, "greet", "index.js"), `export const file = "changed";`)
 
-	_, err := Build(ctx, wasmtest.Helper(t).Production(), nil, app, filepath.Join(app, "dist"), tree, "", importmap.LockID([]byte(testLock)), nil)
+	_, _, err := Build(ctx, wasmtest.Helper(t).Production(), nil, app, filepath.Join(app, "dist"), tree, "", importmap.LockID([]byte(testLock)), nil)
 
 	assert.ErrorContains(t, err, "greet@1.0.0/index.js in the cache does not match js.importmap.json",
 		"a package file must be the one the record names before it is minified")
@@ -738,7 +731,7 @@ func TestClearOut_OtherVolume(t *testing.T) {
 // record.
 func build(tb testing.TB, ctx context.Context, c compiler, styles styleCompiler, appDir, outDir, lockID string, plugins []string) error {
 	tb.Helper()
-	_, err := Build(ctx, c, styles, appDir, outDir, packageTree(tb, appDir, nil), "", lockID, plugins)
+	_, _, err := Build(ctx, c, styles, appDir, outDir, packageTree(tb, appDir, nil), "", lockID, plugins)
 	return err
 }
 
@@ -798,7 +791,7 @@ func TestBuild_PackageStyleSheet(t *testing.T) {
 	})
 	out := filepath.Join(app, "dist")
 
-	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
+	_, _, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
 
 	require.NoError(t, err)
 	dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
@@ -839,7 +832,7 @@ func TestBuild_CSSModule(t *testing.T) {
 	defer cancel()
 	app := testBuildApp(t, map[string]string{
 		"index.html":          testPage,
-		"src/main.tsx":        `import styles from "./card.module.css"; import "./plain.js"; console.log(styles.title);`,
+		"src/main.tsx":        `import styles from "./card.module.css"; new Worker(new URL("./plain.js", import.meta.url), { type: "module" }); console.log(styles.title);`,
 		"src/plain.js":        `import styles from "./card.module.css"; console.log(styles.title);`,
 		"src/card.module.css": `.title { color: green }`,
 	})
@@ -869,4 +862,129 @@ func TestBuild_CSSModule(t *testing.T) {
 	compiled, err := os.ReadFile(filepath.Join(out, "src", "card.module.css"))
 	require.NoError(t, err)
 	assert.Contains(t, string(compiled), name, "what the copied module links has the same names")
+}
+
+// The output holds index.html, what the page refers to, and the files
+// asked for by a fixed URL; nothing else of the app.
+func TestBuild_Referenced(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	const script = `<!-- importmap --><script type="module" src="/src/main.tsx"></script>`
+	tests := map[string]struct {
+		files       map[string]string // besides js.lock and package.json
+		want        []string          // written, but for the packages, a hash as #
+		wantLeftOut []string
+	}{
+		"what nothing refers to": {
+			files: map[string]string{
+				"index.html":       script,
+				"src/main.tsx":     `console.log(1);`,
+				"src/main.test.ts": `console.log("test");`,
+				"src/unused.svg":   `<svg/>`,
+				"README.md":        "# app",
+				"deno.json":        `{}`,
+				"deps/x.ts":        `export {};`,
+				"vite.config.ts":   `export default {};`,
+				".env":             "A=1",
+			},
+			want:        []string{"index.html", "src/main.#.js"},
+			wantLeftOut: []string{"README.md", "deno.json", "deps/"},
+		},
+		"what index.html refers to": {
+			files: map[string]string{
+				"index.html": `<link rel="icon" href="/favicon.svg"><link rel="manifest" href="/app.webmanifest">` +
+					`<meta property="og:image" content="https://example.test/og.png">` + script +
+					`<img src="/img/splash.svg"><a href="/about">about</a>`,
+				"src/main.tsx":    `console.log(1);`,
+				"favicon.svg":     `<svg/>`,
+				"app.webmanifest": `{"icons":[{"src":"icons/192.png"}]}`,
+				"icons/192.png":   "png",
+				"icons/512.png":   "png",
+				"og.png":          "png",
+				"img/splash.svg":  `<svg/>`,
+			},
+			want:        []string{"index.html", "src/main.#.js", "favicon.svg", "app.webmanifest", "icons/192.png", "og.png", "img/splash.svg"},
+			wantLeftOut: nil,
+		},
+		"the files asked for by a fixed URL": {
+			files: map[string]string{
+				"index.html":               script,
+				"src/main.tsx":             `console.log(1);`,
+				"favicon.ico":              "ico",
+				"robots.txt":               "Sitemap: https://example.test/sitemap.xml\n",
+				"sitemap.xml":              "<urlset/>",
+				"_headers":                 "/*\n  X-Frame-Options: DENY\n",
+				"404.html":                 `<link rel="stylesheet" href="/404.css">`,
+				"404.css":                  "p { color: red }",
+				".well-known/security.txt": "Contact: mailto:a@example.test",
+				".well-known/.hidden":      "x",
+				"manifest.webmanifest":     `{}`,
+			},
+			want: []string{"index.html", "src/main.#.js", "favicon.ico", "robots.txt", "sitemap.xml", "_headers", "404.html", "404.css",
+				".well-known/security.txt"},
+			wantLeftOut: []string{"manifest.webmanifest"},
+		},
+		"what a module names": {
+			files: map[string]string{
+				"index.html":         script,
+				"src/main.tsx":       "import icon from \"./icon.png\"; const name = \"a\"; console.log(icon, new URL(\"./logo.svg\", import.meta.url), new URL(`./tags/${name}.svg`, import.meta.url));",
+				"src/icon.png":       "png",
+				"src/logo.svg":       `<svg/>`,
+				"src/tags/a.svg":     `<svg/>`,
+				"src/tags/b.svg":     `<svg/>`,
+				"src/tags/notes.txt": "x",
+				"src/other.svg":      `<svg/>`,
+			},
+			want: []string{"index.html", "src/main.#.js", "src/icon.png", "src/logo.svg", "src/tags/a.svg", "src/tags/b.svg"},
+		},
+		"what a style sheet names": {
+			files: map[string]string{
+				"index.html":        `<link rel="stylesheet" href="/src/style.css">` + script,
+				"src/main.tsx":      `console.log(1);`,
+				"src/style.css":     `@import "./base.css"; body { background: url(./bg.png) }`,
+				"src/base.css":      `@font-face { font-family: f; src: url("./fonts/f.woff2") }`,
+				"src/bg.png":        "png",
+				"src/fonts/f.woff2": "font",
+				"src/fonts/g.woff2": "font",
+			},
+			want: []string{"index.html", "src/main.#.js", "src/style.#.css", "src/base.css", "src/bg.png", "src/fonts/f.woff2"},
+		},
+		"a module named by URL, and what it imports": {
+			files: map[string]string{
+				"index.html":      script,
+				"src/main.tsx":    `new Worker(new URL("./worker.js", import.meta.url), { type: "module" });`,
+				"src/worker.js":   `import data from "./data.json" with { type: "json" }; import "./w.css"; console.log(data);`,
+				"src/data.json":   `{}`,
+				"src/w.css":       `p { color: red }`,
+				"src/unused.json": `{}`,
+			},
+			want: []string{"index.html", "src/main.#.js", "src/worker.js", "src/data.json", "src/w.css.js", "src/w.css"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{"package.json": `{}`, "js.lock": testLock}
+			maps.Copy(files, tt.files)
+			app := testBuildApp(t, files)
+			out := filepath.Join(app, "dist")
+
+			_, leftOut, err := Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, packageTree(t, app, nil), "", importmap.LockID([]byte(testLock)), nil)
+
+			require.NoError(t, err)
+			hash := regexp.MustCompile(`\.[0-9a-f]{8}\.`)
+			var built []string
+			require.NoError(t, filepath.WalkDir(out, func(name string, entry os.DirEntry, err error) error {
+				if err != nil || entry.IsDir() {
+					return err
+				}
+				rel, err := filepath.Rel(out, name)
+				if rel = filepath.ToSlash(rel); !strings.HasPrefix(rel, "@udone/") {
+					built = append(built, hash.ReplaceAllString(rel, ".#."))
+				}
+				return err
+			}))
+			assert.ElementsMatch(t, tt.want, built)
+			assert.Equal(t, tt.wantLeftOut, leftOut)
+		})
+	}
 }

@@ -34,13 +34,18 @@ func testServe(tb testing.TB, ctx context.Context) (string, context.CancelFunc, 
 		"style.css":    `p { color: blue }`,
 	})
 	app := apptest.App(tb, map[string]string{
-		"index.html":          `<html><!-- importmap --><script type="module" src="/src/main.tsx"></script><script type="module" src="/src/styled.ts"></script></html>`,
-		"src/styled.ts":       `import "greet/style.css";`,
-		"src/main.tsx":        importsGreet,
-		"src/a.css":           `p { color: red }`,
-		"src/card.module.css": `.title { color: green }`,
-		"src/util.ts":         `export const double = (n: number): number => n * 2;`,
-		"src/plain.js":        `export const plain = 1;`,
+		"index.html": `<html><link rel="stylesheet" href="/src/a.css"><link rel="stylesheet" href="/src/card.module.css"><!-- importmap -->` +
+			`<script type="module" src="/src/main.tsx"></script><script type="module" src="/src/styled.ts"></script></html>`,
+		"src/styled.ts":            `import "greet/style.css";`,
+		"src/main.tsx":             importsGreet,
+		"src/a.css":                `p { color: red }`,
+		"src/card.module.css":      `.title { color: green }`,
+		"src/util.ts":              `export const double = (n: number): number => n * 2;`,
+		"src/plain.js":             `export const plain = 1;`,
+		"src/unused.css":           `p { color: blue }`,
+		"README.md":                "# app",
+		"robots.txt":               "User-agent: *",
+		".well-known/security.txt": "Contact: mailto:a@example.test",
 	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(tb, err)
@@ -159,6 +164,14 @@ func TestServe(t *testing.T) {
 		},
 		"module of a style sheet the app does not import": {path: "/@udone/css/greet/other.css.js", wantStatus: http.StatusNotFound},
 		"outside src": {path: "/package.json", wantStatus: http.StatusNotFound},
+		"what the page does not refer to": {
+			path: "/README.md", wantStatus: http.StatusNotFound, wantType: "text/plain", wantBody: "nothing the page loaded refers to it, so build leaves it out",
+		},
+		"a style sheet the page does not refer to": {
+			path: "/src/unused.css", wantStatus: http.StatusNotFound, wantType: "text/plain", wantBody: "build leaves it out",
+		},
+		"a well-known file":        {path: "/robots.txt", wantStatus: http.StatusOK, wantBody: "User-agent"},
+		"a file below .well-known": {path: "/.well-known/security.txt", wantStatus: http.StatusOK, wantBody: "Contact:"},
 		"route of the app is the page": {
 			path: "/docs/commands", wantStatus: http.StatusOK, wantType: "text/html", wantBody: `"greet":`,
 		},
