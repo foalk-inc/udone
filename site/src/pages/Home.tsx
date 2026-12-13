@@ -81,7 +81,7 @@ const safety: readonly Feature[] = [
     icon: "box",
     title: "Every file checked",
     body:
-      "npm's sha512 on download, and a sha384 the browser checks before running it.",
+      "npm's sha512 on download, and a hash the browser checks before running it.",
   },
   {
     icon: "globe",
