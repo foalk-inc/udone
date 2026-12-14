@@ -128,6 +128,7 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 		// The resolver prefers a version the lock already holds, so "*" keeps it.
 		updated := m
 		updated.Dependencies = deps
+		updated.DevDependencies = devDeps
 		reqs := updated.Reqs()
 		for _, name := range added {
 			reqs = append(reqs, name+"@*")

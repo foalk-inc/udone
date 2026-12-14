@@ -119,6 +119,34 @@ func TestTidy_Tests(t *testing.T) {
 	assert.Equal(t, map[string]string{"vitest": "2", "@solidjs/testing-library": "1"}, m.DevDependencies)
 }
 
+func TestTidy_TestsMoveKeepsLock(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	before := npmtest.Registry(t, map[string][]string{"lib": {"1.0.0"}}, nil)
+	_, lock, err := npmtest.Client(t, before).Resolve(ctx, []string{"lib@^1.0.0"}, nil, false)
+	require.NoError(t, err)
+	// A newer "lib" appears after the lock was written.
+	after := npmtest.Registry(t, map[string][]string{"lib": {"1.0.0", "1.5.0"}, "fresh": {"2.0.0"}}, nil)
+	app := testApp(t, map[string]string{
+		"main.tsx":  `import "fresh";`,
+		"a_test.ts": `import "lib";`,
+	})
+	content := []byte(`{"dependencies":{"lib":"^1.0.0"}}`)
+
+	client := npmtest.Client(t, after)
+	got, err := Tidy(ctx, wasmtest.Helper(t), client, app, content, lock)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"lib"}, got.Moved)
+	assert.Equal(t, []string{"fresh@^2.0.0"}, got.Added)
+	m, err := npm.ParseManifest(got.Manifest)
+	require.NoError(t, err)
+	packages, _, err := client.Resolve(ctx, m.Reqs(), got.Lock, false)
+	require.NoError(t, err)
+	assert.Equal(t, "1.0.0", versionsByName(packages)["lib"],
+		"a package moved to devDependencies keeps its locked version while another is added")
+}
+
 func TestTidy_AppImportsTest(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
