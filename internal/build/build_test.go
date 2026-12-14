@@ -246,7 +246,7 @@ func TestBuild_Entries(t *testing.T) {
 	assert.Equal(t, `import "../../`+app+`";`, bCode)
 	page, err := os.ReadFile(filepath.Join(out, "index.html"))
 	require.NoError(t, err)
-	assert.Contains(t, string(page), `<link rel="modulepreload" href="./`+app+`">`)
+	assert.Contains(t, string(page), `<link rel="modulepreload" href="`+href(app)+`">`)
 	assert.Contains(t, string(page), `<script type="module" src="./`+a+`"></script><script type="module" src="./`+b+`"></script>`)
 }
 
@@ -514,6 +514,65 @@ func TestBuild_CommonJSRelative(t *testing.T) {
 // Each entry of an ES module package is one module with the files only it
 // reaches, but a file two entries import is still one module, so that both
 // share its state.
+// The paths build chooses have no @, whatever a host does with one (#304): a
+// scoped package's name and every version go below udone/ as directories. A
+// package's own file keeps its name, @ and all, and the page asks for it as
+// the package does: written %40, the browser would run it twice.
+func TestBuild_NoAt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	files := []string{"@scope/icons@1.0.0/index.js", "@scope/icons@1.0.0/b.js", "@scope/icons@1.0.0/util@2.js"}
+	integrityOf := map[string]string{}
+	for _, f := range files {
+		integrityOf[f] = ""
+	}
+	made := &importmap.Record{
+		Lock: importmap.LockID([]byte(testLock)),
+		Production: importmap.Map{
+			Imports:   map[string]string{"@scope/icons": files[0], "@scope/icons/b": files[1]},
+			Integrity: integrityOf,
+			Preload:   files,
+		},
+	}
+	app := apptest.App(t, map[string]string{
+		"index.html":   testPage,
+		"src/main.tsx": `import { a } from "@scope/icons"; import { b } from "@scope/icons/b"; console.log(a, b);`,
+	})
+	_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
+	require.NoError(t, err)
+	tree := packageTree(t, app, map[string]string{
+		files[0]: `import { u } from "./util@2.js"; export const a = u + "a";`,
+		files[1]: `import { u } from "./util@2.js"; export const b = u + "b";`,
+		files[2]: `export const u = "util-mark";`,
+	})
+	out := filepath.Join(app, "dist")
+
+	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
+
+	require.NoError(t, err)
+	dirs, err := filepath.Glob(filepath.Join(out, "udone", "npm", "????????"))
+	require.NoError(t, err)
+	require.Len(t, dirs, 1)
+	icons := "udone/npm/" + filepath.Base(dirs[0]) + "/scope/icons/1.0.0/"
+	require.NoError(t, filepath.WalkDir(out, func(name string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(out, name)
+		chosen := strings.TrimSuffix(filepath.ToSlash(rel), "util@2.js") // the package's own name
+		assert.NotContains(t, chosen, "@", "build chose no @ in %s", rel)
+		return nil
+	}))
+	index, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(icons+"index.js")))
+	require.NoError(t, err)
+	assert.Contains(t, string(index), `"./util@2.js"`, "the package asks for its own file by its name")
+	page, err := os.ReadFile(filepath.Join(out, "index.html"))
+	require.NoError(t, err)
+	assert.Contains(t, string(page), `<link rel="modulepreload" href="./`+icons+`util@2.js"`, "the page asks for it by the same URL")
+	assert.Contains(t, string(page), `"@scope/icons":"./`+icons+`index.js"`, "a specifier keeps its @; only its URL has none")
+	assert.NotContains(t, string(page), "%40", "no URL is written another way than its file")
+}
+
 func TestBuild_ESModules(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
