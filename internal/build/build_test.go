@@ -1001,12 +1001,12 @@ func TestBuild_CSSModuleImportsPackageSheet(t *testing.T) {
 	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
 
 	require.NoError(t, err)
-	dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
+	dirs, err := filepath.Glob(filepath.Join(out, "udone", "npm", "????????"))
 	require.NoError(t, err)
 	require.Len(t, dirs, 1)
 	compiled, err := os.ReadFile(filepath.Join(out, "src", "card.module.css"))
 	require.NoError(t, err)
-	assert.Contains(t, string(compiled), `@import"../`+escapeAt(`@udone/npm/`+filepath.Base(dirs[0])+`/greet@1.0.0/style.css`)+`";`)
+	assert.Contains(t, string(compiled), `@import"../udone/npm/`+filepath.Base(dirs[0])+`/greet/1.0.0/style.css";`)
 	assert.Regexp(t, `\.card_[0-9a-f]{8}_card\{`, string(compiled))
 }
 
