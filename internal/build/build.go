@@ -26,7 +26,7 @@ import (
 )
 
 // udone is where the output holds udone's own files, relative to it.
-const udone = "@udone"
+const udone = "udone"
 
 type compiler interface {
 	Compile(ctx context.Context, name string, source []byte) (string, error)
@@ -184,20 +184,12 @@ func (o ownModules) url(path string) string {
 }
 
 // href is the URL, relative to the page, of the file at name, relative to
-// the output.
+// the output. It is name as it is: the paths udone chooses have no @ (see
+// hostedPath), and a package's own file keeps its name, as logo@2x.png, so
+// that the URL is the one the package's own imports ask for. Written another
+// way, as %40, the browser would hold the module twice and run it twice.
 func href(name string) string {
-	return "./" + escapeAt(name)
-}
-
-// escapeAt writes each @ of a URL's path as %40, as a package's name and
-// version and udone's own directory have one. A host may answer a path with
-// @ by redirecting to the same path with %40, as Cloudflare's static assets
-// do, and the browser then holds a module fetched through the redirect apart
-// from the same module imported by its other URL: it runs twice, and React
-// fails with two copies of itself. A URL with %40 is never redirected, and
-// every host serves it the same file.
-func escapeAt(p string) string {
-	return strings.ReplaceAll(p, "@", "%40")
+	return "./" + name
 }
 
 // writeModules writes udone's own modules: a module per style sheet a
@@ -208,11 +200,11 @@ func escapeAt(p string) string {
 func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 	own := ownModules{}
 	write := func(path, code string) error {
-		own[path] = contentName(path, code)
+		own[path] = contentName(ownPath(path), code)
 		return writeFile(outDir, udone+"/"+own[path], code)
 	}
 	for _, specifier := range made.Styles {
-		module := udone + "/" + importmap.StylePath(specifier)
+		module := udone + "/" + ownPath(importmap.StylePath(specifier))
 		file, integrity, _ := made.Style(specifier) // one of Styles
 		if err := write(importmap.StylePath(specifier), compat.StyleModule(relativeURL(path.Dir(module), dir+file), integrity)); err != nil {
 			return nil, err
@@ -224,6 +216,13 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 		}
 	}
 	return own, nil
+}
+
+// ownPath is where udone's own module at path is written, below udone's
+// files: without the @ of a scoped specifier, which a host may redirect
+// (see hostedPath).
+func ownPath(path string) string {
+	return strings.ReplaceAll(path, "@", "")
 }
 
 // copyApp writes the app's files into outDir, but for the modules that bundle
