@@ -975,6 +975,41 @@ func TestBuild_SheetImportsPackageSheet(t *testing.T) {
 	}
 }
 
+// A CSS module that @imports a package's sheet by its specifier gets the URL
+// of the hosted file in its compiled sheet, as a plain sheet does.
+func TestBuild_CSSModuleImportsPackageSheet(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	made := &importmap.Record{
+		Lock: importmap.LockID([]byte(testLock)),
+		Production: importmap.Map{
+			Imports:   map[string]string{"greet/style.css": "greet@1.0.0/style.css"},
+			Integrity: map[string]string{"greet@1.0.0/style.css": ""},
+			Styles:    []string{"greet/style.css"},
+		},
+	}
+	app := apptest.App(t, map[string]string{
+		"index.html":          testPage,
+		"src/main.tsx":        `import styles from "./card.module.css"; console.log(styles.card);`,
+		"src/card.module.css": `@import "greet/style.css"; .card { color: green }`,
+	})
+	_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
+	require.NoError(t, err)
+	tree := packageTree(t, app, map[string]string{"greet@1.0.0/style.css": `.greet { color: red }`})
+	out := filepath.Join(app, "dist")
+
+	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
+
+	require.NoError(t, err)
+	dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
+	require.NoError(t, err)
+	require.Len(t, dirs, 1)
+	compiled, err := os.ReadFile(filepath.Join(out, "src", "card.module.css"))
+	require.NoError(t, err)
+	assert.Contains(t, string(compiled), `@import"../`+escapeAt(`@udone/npm/`+filepath.Base(dirs[0])+`/greet@1.0.0/style.css`)+`";`)
+	assert.Regexp(t, `\.card_[0-9a-f]{8}_card\{`, string(compiled))
+}
+
 // A CSS module's classes are bundled in, and its sheet, with the same class
 // names, linked from the page; a module that is copied imports both.
 // An import of one of a CSS module's names says how to write it.

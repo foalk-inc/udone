@@ -58,6 +58,28 @@ func TestServer_Source_Compat(t *testing.T) {
 	}
 }
 
+// A CSS module that @imports a package's sheet by its specifier gets the URL
+// of the package's file too, in its compiled sheet; the package's class names
+// stay as published, for the sheet loads on its own.
+func TestServer_Source_CSSModulePackageSheet(t *testing.T) {
+	app := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(app, "src"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "card.module.css"), []byte(`@import "greet/style.css"; .card { color: red }`), 0o644))
+	imports := &mapping{made: importmap.Record{Map: importmap.Map{
+		Imports: map[string]string{"greet/style.css": "greet@1.0.0/style.css"},
+		Styles:  []string{"greet/style.css"},
+	}}}
+	s := &server{dir: app, app: os.DirFS(app), imports: imports, prefix: "/@udone/npm/", log: slog.New(slog.DiscardHandler)}
+	w := httptest.NewRecorder()
+
+	s.source(w, httptest.NewRequest(http.MethodGet, "/src/card.module.css", nil))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, "text/css; charset=utf-8", w.Header().Get("Content-Type"))
+	assert.Contains(t, w.Body.String(), `@import "/@udone/npm/greet@1.0.0/style.css";`)
+	assert.Regexp(t, `\.card_[0-9a-f]{8}_card \{`, w.Body.String(), "the module's own classes are still its own")
+}
+
 // A style sheet that @imports a package's sheet by its specifier, as bundlers
 // let it, gets the URL of the package's file, where the browser would look
 // beside the sheet; so does a sheet it @imports in turn.

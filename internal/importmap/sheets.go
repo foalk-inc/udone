@@ -27,7 +27,18 @@ var cssComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
 // CSS module, which compat.CSSModule compiles, nor one Tailwind compiles,
 // which resolves its @imports itself.
 func PlainSheet(app fs.FS, name string) bool {
-	if path.Ext(name) != ".css" || compat.IsCSSModule(name) {
+	return !compat.IsCSSModule(name) && PointedSheet(app, name)
+}
+
+// PointedSheet reports whether name, slash-separated from the app's root, is
+// a style sheet of the app whose @imports of packages' sheets dev and build
+// point at their files, as Map.Sheet does: a plain sheet, or a CSS module,
+// which keeps its @imports as written. Either way the package's sheet loads
+// as a sheet of its own, so a CSS module scopes none of its class names: the
+// package's markup uses them as published. Not one Tailwind compiles, which
+// resolves its @imports itself.
+func PointedSheet(app fs.FS, name string) bool {
+	if path.Ext(name) != ".css" {
 		return false
 	}
 	uses, err := tailwind.UsesFile(app, name)
@@ -49,7 +60,8 @@ func packageImport(app fs.FS, name, url string) bool {
 	return true
 }
 
-// sheetEntries are the plain style sheets under src, as entries of esbuild,
+// sheetEntries are the style sheets under src that PointedSheet takes, as
+// entries of esbuild,
 // so that a walk sees the packages' sheets they @import also when the page
 // links them and no module imports them. Each has an output path of its own,
 // as a sheet and a module may share a name.
@@ -57,7 +69,7 @@ func sheetEntries(appDir string) ([]api.EntryPoint, error) {
 	app := os.DirFS(appDir)
 	var entries []api.EntryPoint
 	err := tailwind.WalkSheets(app, func(name string) error {
-		if PlainSheet(app, name) {
+		if PointedSheet(app, name) {
 			entries = append(entries, api.EntryPoint{
 				InputPath:  filepath.Join(appDir, filepath.FromSlash(name)),
 				OutputPath: fmt.Sprintf("udone-sheet-%d", len(entries)),
@@ -71,9 +83,9 @@ func sheetEntries(appDir string) ([]api.EntryPoint, error) {
 // sheetImport resolves an @import in a style sheet of the app, the importer,
 // for a walk: a sheet of a package that a bare specifier names, and a plain
 // sheet of the app beside it, are followed, so that the walk sees the
-// packages' sheets the app's sheets reach. What else it imports, and all a
-// CSS module or a sheet Tailwind compiles imports, is left to the browser
-// or Tailwind. ok is false for an importer outside appDir. With pkgDir, the
+// packages' sheets the app's sheets, plain or CSS modules, reach. What else
+// it imports, and all a sheet Tailwind compiles imports, is left to the
+// browser or Tailwind. ok is false for an importer outside appDir. With pkgDir, the
 // package tree, a package that is not in it is an error.
 func sheetImport(appDir, pkgDir string, args api.OnResolveArgs) (result api.OnResolveResult, ok bool, err error) {
 	rel, err := filepath.Rel(appDir, args.Importer)
@@ -82,7 +94,7 @@ func sheetImport(appDir, pkgDir string, args api.OnResolveArgs) (result api.OnRe
 	}
 	app, name := os.DirFS(appDir), filepath.ToSlash(rel)
 	external := api.OnResolveResult{Path: args.Path, External: true}
-	if !PlainSheet(app, name) {
+	if !PointedSheet(app, name) {
 		return external, true, nil
 	}
 	if packageImport(app, name, args.Path) {
@@ -101,7 +113,8 @@ func sheetImport(appDir, pkgDir string, args api.OnResolveArgs) (result api.OnRe
 	return external, true, nil
 }
 
-// Sheet points each @import in css, the plain style sheet name of the app,
+// Sheet points each @import in css, the style sheet name of the app, plain or
+// a CSS module as compat.CSSModule compiles it,
 // of a package's style sheet at url of the sheet's file, as r has it in
 // Styles: a browser takes a bare specifier as a file beside the sheet. The
 // sheet is otherwise as written. The error names an @import of a package's

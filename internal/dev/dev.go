@@ -408,8 +408,12 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		pointed, err := s.imports.sheet(s.app, name, []byte(css), func(file string) string { return s.prefix + file })
+		if err != nil {
+			s.log.Error("style sheet", "err", err) // a page does not show why a style sheet failed
+		}
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		_, _ = io.WriteString(w, css) // not actionable: the page has gone
+		_, _ = w.Write(pointed) // not actionable: the page has gone
 		return
 	}
 	if path.Ext(name) == ".css" {
