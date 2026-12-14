@@ -42,10 +42,10 @@ Read these before changing anything, and list what each says:
 | `define: { __X__: … }` | a `VITE_X` variable read as `import.meta.env.VITE_X`, set in the environment of `build` (CI) and `.env` files; or, for a value that never changes, an export of a module such as `src/config.ts` |
 | `server.proxy: { "/api": target }` or `{ target, changeOrigin }` | `"udone": { "proxy": { "/api": "http://127.0.0.1:8080" } }`; a value `"$NAME"` reads the origin from the environment, and leaves the prefix out while it is unset |
 | `server.proxy` with `rewrite`, or a target with a path | not supported: serve the backend at the same paths, or stop and report it |
-| `resolve.alias`, tsconfig `paths` (`@/lib/utils`) | none: udone reads no aliases and no `tsconfig.json`. Rewrite each import as relative or root-absolute (`/src/lib/utils.ts`, the root being the app's directory); `tidy` names each `@/` import with its rewrite. Code shared with another app becomes a `file:` local package |
+| `resolve.alias`, tsconfig `paths` | `@/` works as it is: it is always `src/`, with nothing to declare. Rewrite any other alias (`~/`, `#lib/`) as `@/…`, relative, or root-absolute (`/src/lib/utils`); `tidy` names each import that still uses one. udone reads no `tsconfig.json`. Code shared with another app becomes a `file:` local package |
 | `resolve.dedupe` | nothing: udone allows one version of each package |
 | `public/` | none. Move each file beside the module that uses it, and import it (`import logo from "./logo.svg"`) or name it with `new URL("./logo.svg", import.meta.url)`. Only files a browser asks for by a fixed URL (`favicon.ico`, `robots.txt`, `manifest.webmanifest`, `.well-known/`) go beside `index.html` |
-| tests beside modules | stay: udone leaves them out of `dist` and `dev`, and `tidy` does not read their imports; run them as before |
+| tests beside modules | stay: udone leaves them out of `dist` and `dev`, and `tidy` does not read their imports. Run them as before; declare the packages only tests import in `devDependencies` (`"@std/assert": "jsr:^1"`), so `udone check` finds their types |
 | `base` | nothing: `build` writes relative URLs, for any base path |
 | `build.rollupOptions`, `manualChunks`, `build.target` | nothing to move; `udone check -browsers` says which browsers the app needs |
 | a Vite plugin of the app's own | see step 3 |
@@ -57,7 +57,7 @@ Read these before changing anything, and list what each says:
 | `"x": "npm:x@^1.2"` | `"x": "^1.2"` |
 | `"@s/n": "jsr:@s/n@^0.3"` | `"@s/n": "jsr:^0.3"` |
 | `"@app/lib": "../packages/lib/mod.ts"` | `"@app/lib": "file:../packages/lib"`, and in `packages/lib/package.json` a `name` and `"exports": "./mod.ts"` |
-| test-only imports (`@std/assert`) | leave in `deno.json`: tests still run under Deno |
+| test-only imports (`@std/assert`) | `devDependencies` too, as above; keep them in `deno.json` while the tests run under Deno |
 
 A local package (`file:`) is compiled like `src`. Its own npm and JSR
 dependencies resolve with the app's, one version per name; declare them in
@@ -72,8 +72,9 @@ work, in this order of preference:
    fixes a Deno resolution): delete it, then check that the problem it
    solved does not come back.
 2. **It makes files from other files at build time** (pages from Markdown,
-   a sitemap, icons): a script that writes them into `public/` (or into
-   `dist` after `udone build`), run by the same task that builds. Keep its
+   a sitemap, icons): a script that writes them beside the module that imports them, or, for
+   files asked for by a fixed URL, beside `index.html` (or into `dist` after
+   `udone build`), run by the same task that builds. Keep its
    tests.
 3. **It provides a virtual module** (`virtual:…`): a script that writes a real
    module below `src`, committed or written before `dev` and `build`.

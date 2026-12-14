@@ -9,7 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- [Moving from Vite](https://docs.udone.dev/from-vite) in the docs. `tidy` does not fetch Vite's own packages, such as `vite`, `@vitejs/plugin-react` and `vite-plugin-solid`, that an app moved from Vite still declares: it names them, for you to take out of `package.json`. In the benchmark's Vite app, `js.lock` holds 3 packages instead of 47.
 - `skills/move-to-udone`: a skill for coding agents, such as Claude Code, that moves a Vite app, or a Deno app built with Vite, to udone: how each part of `vite.config.*` and `deno.json` moves, what to do with the app's own Vite plugins, how to check the result against Vite's, and what to report rather than work around.
 - The docs say exactly what udone verifies on the way from npm to the page, by whom, against what, and what that does not cover, on a new page, Supply chain.
 - [Moving from Vite](https://docs.udone.dev/from-vite) in the docs. `tidy` does not fetch Vite's own packages, such as `vite`, `@vitejs/plugin-react` and `vite-plugin-solid`, that an app moved from Vite still declares: it names them, for you to take out of `package.json`. In the benchmark's Vite app, `js.lock` holds 3 packages instead of 47. An import of one, such as `vite-ssg`, is an error that says it runs on Vite.
