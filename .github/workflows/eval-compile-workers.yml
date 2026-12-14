@@ -37,6 +37,6 @@ jobs:
             for side in before after; do
               cp "$RUNNER_TEMP/$side.go" internal/wasm/wasm.go
               echo "== $side $i"
-              go test ./internal/wasm -run '^$' -bench 'Resolve_Start/machine_code_not_cached' -benchtime=5x -count=1 | grep Benchmark
+              go test ./internal/wasm -run '^$' -bench 'Resolve_Start/not_cached' -benchtime=5x -count=1 | grep Benchmark
             done
           done
