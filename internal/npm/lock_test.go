@@ -16,22 +16,22 @@ import (
 )
 
 // ask runs the resolver on a request and reads its answer.
-func ask(t *testing.T, ctx context.Context, request map[string]any) resolution {
-	t.Helper()
+func ask(tb testing.TB, ctx context.Context, request map[string]any) resolution {
+	tb.Helper()
 	body, err := json.Marshal(request)
-	require.NoError(t, err)
-	answer, err := wasmtest.Helper(t).Resolve(ctx, body, false)
-	require.NoError(t, err)
+	require.NoError(tb, err)
+	answer, err := wasmtest.Helper(tb).Resolve(ctx, body, false)
+	require.NoError(tb, err)
 	var result resolution
-	require.NoError(t, json.Unmarshal(answer, &result))
-	require.Empty(t, result.Missing)
+	require.NoError(tb, json.Unmarshal(answer, &result))
+	require.Empty(tb, result.Missing)
 	return result
 }
 
 // frozen asks the resolver for a frozen resolve of reqs with lock.
-func frozen(t *testing.T, ctx context.Context, reqs []string, lock string) resolution {
-	t.Helper()
-	return ask(t, ctx, map[string]any{"reqs": reqs, "frozen": true, "lock": lock, "packuments": map[string]any{}})
+func frozen(tb testing.TB, ctx context.Context, reqs []string, lock string) resolution {
+	tb.Helper()
+	return ask(tb, ctx, map[string]any{"reqs": reqs, "frozen": true, "lock": lock, "packuments": map[string]any{}})
 }
 
 // packument is a registry document of name with these versions, each with
@@ -154,6 +154,7 @@ func TestLockAnswer_GivesUp(t *testing.T) {
 		"printed differently":         {reqs: reqs, lock: strings.ReplaceAll(text, "  ", "\t")},
 		"another version":             {reqs: reqs, lock: strings.Replace(text, `"version": "5"`, `"version": "4"`, 1)},
 		"not JSON":                    {reqs: reqs, lock: "{"},
+		"explicit tarball":            {reqs: []string{"a@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"tarball\": \"https://example.com/a.tgz\"\n    }\n  }\n}\n"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -162,6 +163,13 @@ func TestLockAnswer_GivesUp(t *testing.T) {
 			assert.False(t, ok, "the resolver answers")
 		})
 	}
+
+	t.Run("duplicate normalized requirements", func(t *testing.T) {
+		lock := "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {}\n  }\n}\n"
+		pkgs, _, ok := lockAnswer([]string{"a@^1.0.0", "a@1"}, []byte(lock))
+		assert.True(t, ok)
+		assert.Len(t, pkgs, 1)
+	})
 }
 
 func TestNormalizeRange_Others(t *testing.T) {
