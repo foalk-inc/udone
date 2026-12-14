@@ -1,0 +1,205 @@
+package npm
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// ask runs the resolver on a request and reads its answer.
+func ask(t *testing.T, ctx context.Context, request map[string]any) resolution {
+	t.Helper()
+	body, err := json.Marshal(request)
+	require.NoError(t, err)
+	answer, err := wasmtest.Helper(t).Resolve(ctx, body, false)
+	require.NoError(t, err)
+	var result resolution
+	require.NoError(t, json.Unmarshal(answer, &result))
+	require.Empty(t, result.Missing)
+	return result
+}
+
+// frozen asks the resolver for a frozen resolve of reqs with lock.
+func frozen(t *testing.T, ctx context.Context, reqs []string, lock string) resolution {
+	t.Helper()
+	return ask(t, ctx, map[string]any{"reqs": reqs, "frozen": true, "lock": lock, "packuments": map[string]any{}})
+}
+
+// packument is a registry document of name with these versions, each with
+// its fields beside its dist.
+func packument(name string, versions map[string]map[string]any) map[string]any {
+	all := map[string]any{}
+	times := map[string]any{}
+	latest := ""
+	for v, fields := range versions {
+		info := map[string]any{
+			"version": v,
+			"dist": map[string]any{
+				"tarball":   fmt.Sprintf("https://registry.npmjs.org/%s/-/%s-%s.tgz", name, name, v),
+				"integrity": "sha512-z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg/SpIdNs6c5H0NE8XYXysP+DGNKHfuwvY7kxvUdBeoGlODJ6+SfaPg==",
+			},
+		}
+		for k, value := range fields {
+			info[k] = value
+		}
+		all[v] = info
+		times[v] = "2020-01-01T00:00:00.000Z"
+		if latest == "" || v > latest {
+			latest = v
+		}
+	}
+	return map[string]any{"name": name, "dist-tags": map[string]any{"latest": latest}, "versions": all, "time": times}
+}
+
+// TestLockAnswer_AsResolver holds lockAnswer to the resolver's answers, for
+// the repository's apps and for a lock with what an app's seldom has.
+func TestLockAnswer_AsResolver(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	type app struct {
+		reqs []string
+		lock string
+	}
+	apps := map[string]app{}
+	for _, dir := range []string{"demos/preact", "demos/react", "demos/solid", "docs", "examples/preact", "examples/react", "examples/solid", "play", "site"} {
+		manifest, err := os.ReadFile(filepath.Join("..", "..", dir, "package.json"))
+		require.NoError(t, err)
+		declared, err := ParseManifest(manifest)
+		require.NoError(t, err)
+		lock, err := os.ReadFile(filepath.Join("..", "..", dir, "js.lock"))
+		require.NoError(t, err)
+		apps[dir] = app{declared.Reqs(), strings.ReplaceAll(string(lock), "\r\n", "\n")}
+	}
+	// Two versions of one name, an alias, a peer, an optional dependency,
+	// os and cpu, and the flags, in a lock the resolver writes.
+	reqs := []string{"a@^1.0.0", "b@^2.0.0"}
+	made := ask(t, ctx, map[string]any{"reqs": reqs, "packuments": map[string]any{
+		"a": packument("a", map[string]map[string]any{"1.2.0": {
+			"dependencies":         map[string]string{"b": "^1.0.0", "alias": "npm:d@^1.0.0", "e": "^1.0.0"},
+			"optionalDependencies": map[string]string{"d": "^1.0.0"},
+			"os":                   []string{"darwin", "linux"}, "cpu": []string{"x64", "arm64"},
+			"deprecated": "use b", "scripts": map[string]string{"postinstall": "x"}, "bin": map[string]string{"a": "a.js"},
+		}}),
+		"b": packument("b", map[string]map[string]any{"1.0.0": {}, "2.1.0": {}}),
+		"d": packument("d", map[string]map[string]any{"1.0.0": {}}),
+		"e": packument("e", map[string]map[string]any{"1.0.0": {"peerDependencies": map[string]string{"b": "^1.0.0"}}}),
+	}})
+	apps["made"] = app{reqs, made.Lock}
+	require.Contains(t, made.Lock, `"os": ["darwin", "linux"]`, "the made lock has what the test is for")
+	require.Contains(t, made.Lock, `"alias@npm:d@1.0.0"`)
+	require.Contains(t, made.Lock, `"b@1.0.0"`)
+	require.Contains(t, made.Lock, `_b@1.0.0`)
+
+	for name, a := range apps {
+		for ending, lock := range map[string]string{"LF": a.lock, "CRLF": strings.ReplaceAll(a.lock, "\n", "\r\n")} {
+			t.Run(name+" "+ending, func(t *testing.T) {
+				want := frozen(t, ctx, a.reqs, lock)
+
+				packages, written, ok := lockAnswer(a.reqs, []byte(lock))
+
+				require.True(t, ok, "a lock the resolver wrote is answered in Go")
+				assert.Equal(t, want.Packages, packages)
+				assert.Equal(t, want.Lock, string(written))
+			})
+		}
+	}
+}
+
+func TestLockAnswer_GivesUp(t *testing.T) {
+	lock, err := os.ReadFile(filepath.Join("..", "..", "examples", "react", "js.lock"))
+	require.NoError(t, err)
+	manifest, err := os.ReadFile(filepath.Join("..", "..", "examples", "react", "package.json"))
+	require.NoError(t, err)
+	declared, err := ParseManifest(manifest)
+	require.NoError(t, err)
+	text := strings.ReplaceAll(string(lock), "\r\n", "\n")
+	reqs := declared.Reqs()
+	// Printed as the resolver prints it, but with two variants of b@1.0.0.
+	variants := `{
+  "version": "5",
+  "specifiers": {
+    "npm:a@1.0.0": "1.0.0"
+  },
+  "npm": {
+    "a@1.0.0": {
+      "dependencies": [
+        "b@1.0.0_c@1.0.0",
+        "x@npm:b@1.0.0_c@1.0.0_c@1.0.0"
+      ]
+    },
+    "b@1.0.0_c@1.0.0": {},
+    "b@1.0.0_c@1.0.0_c@1.0.0": {}
+  }
+}
+`
+
+	tests := map[string]struct {
+		reqs []string
+		lock string
+	}{
+		"a requirement not locked":    {reqs: append(reqs[:len(reqs):len(reqs)], "zod@^4.0.0"), lock: text},
+		"a requirement changed":       {reqs: append([]string{"react@^19.0.0"}, reqs[1:]...), lock: text},
+		"a range the resolver writes": {reqs: append([]string{"react@>=19.3.1 <20"}, reqs[1:]...), lock: text},
+		"a package not reached":       {reqs: reqs, lock: strings.Replace(text, `  "npm": {`, `  "npm": {`+"\n    \"x@1.0.0\": {},", 1)},
+		"variants of one version":     {reqs: []string{"a@1.0.0"}, lock: variants},
+		"printed differently":         {reqs: reqs, lock: strings.ReplaceAll(text, "  ", "\t")},
+		"another version":             {reqs: reqs, lock: strings.Replace(text, `"version": "5"`, `"version": "4"`, 1)},
+		"not JSON":                    {reqs: reqs, lock: "{"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, _, ok := lockAnswer(tt.reqs, []byte(tt.lock))
+
+			assert.False(t, ok, "the resolver answers")
+		})
+	}
+}
+
+// TestNormalizeRange_AsResolver holds normalizeRange to how the resolver
+// writes each range in the lock it makes.
+func TestNormalizeRange_AsResolver(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	versions := map[string]map[string]any{}
+	for _, v := range []string{"0.0.0", "0.0.3", "0.0.4", "0.2.0", "0.2.5", "1.0.0", "1.2.0", "1.2.3", "1.2.9", "1.3.0", "2.0.0", "10.4.0", "10.4.2"} {
+		versions[v] = map[string]any{}
+	}
+	registry := map[string]any{"p": packument("p", versions)}
+	ranges := []string{
+		"", "*", "x", "1", "^1", "~1", "1.x", "1.2", "^1.2", "~1.2", "1.2.x", "^1.x", "~1.x", "1.2.*",
+		"1.2.3", "^1.2.3", "~1.2.3", "^1.0.0", "~1.0.0", "^1.2.0", "~1.2.0", "1.0.0", "^10.4.0", "~10.4.2",
+		"0", "^0", "~0", "0.2", "^0.2", "~0.2", "^0.2.0", "^0.2.5", "~0.2.5", "0.2.5",
+		"0.0", "^0.0", "~0.0", "^0.0.3", "~0.0.3", "^0.0.0", "~0.0.0", "0.0.0", "^0.0", "2.x.x", "^2.x",
+	}
+	for _, r := range ranges {
+		t.Run(r, func(t *testing.T) {
+			normalized, ok := normalizeRange(r)
+			require.True(t, ok)
+			made := ask(t, ctx, map[string]any{"reqs": []string{"p@" + r}, "packuments": registry})
+			var lock lockFile
+			require.NoError(t, json.Unmarshal([]byte(made.Lock), &lock))
+			require.Len(t, lock.Specifiers, 1)
+
+			for key := range lock.Specifiers {
+				assert.Equal(t, key, "npm:p@"+normalized)
+			}
+		})
+	}
+}
+
+func TestNormalizeRange_Others(t *testing.T) {
+	for _, r := range []string{">=1", "1 - 2", "^1 || ^2", "latest", "1.2.3-beta.1", "v1", "=1.2.3", "01.2.3", "1.x.3", "npm:a@1", "workspace:*", "^ 1"} {
+		_, ok := normalizeRange(r)
+
+		assert.False(t, ok, "%q is left to the resolver", r)
+	}
+}

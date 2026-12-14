@@ -32,6 +32,9 @@ func (d *Data) Hover(s Status) string {
 	default:
 		b.WriteString("Limited availability: not in every browser of Baseline\n\n")
 	}
+	if finish(s.Key) {
+		b.WriteString("A finish, which a browser without it skips: it counts neither toward the browsers that run the app nor against -baseline.\n\n")
+	}
 	var names, separators, versions []string
 	for _, browser := range d.Browsers {
 		v, ok := s.Support[browser.ID]
@@ -121,6 +124,9 @@ func mdn(key string) string {
 	case strings.HasPrefix(key, "html.elements."):
 		el, _, _ := strings.Cut(strings.TrimPrefix(key, "html.elements."), ".")
 		return base + "Web/HTML/Element/" + el
+	case strings.HasPrefix(key, "html.global_attributes."):
+		attr, _, _ := strings.Cut(strings.TrimPrefix(key, "html.global_attributes."), ".")
+		return base + "Web/HTML/Global_attributes/" + attr
 	}
 	rest := strings.TrimPrefix(key, "api.")
 	if !strings.Contains(rest, ".") && rest != "" && rest != "console" && strings.ToLower(rest[:1]) == rest[:1] {

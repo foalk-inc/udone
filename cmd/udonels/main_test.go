@@ -62,6 +62,7 @@ func TestCli_Failures(t *testing.T) {
 		"two directories":   {args: []string{"check", "a", "b"}, wantErr: "one directory at most"},
 		"an env file":       {args: []string{"check", "-env", "app.json"}, wantErr: `-env takes "-"`},
 		"baseline, no data": {args: []string{"check", "-env", "-", "-baseline", "widely"}, stdin: `{"version":1,"app":"/app"}`, wantErr: "udone did not fetch web-features"},
+		"runs-in, no data":  {args: []string{"check", "-env", "-", "-runs-in"}, stdin: `{"version":1,"app":"/app"}`, wantErr: "udone did not fetch web-features"},
 		"a bad baseline":    {args: []string{"check", "-baseline", "wide"}, wantErr: `-baseline is widely, newly or a year, such as 2024, not "wide"`},
 	}
 	for name, tt := range tests {

@@ -14,7 +14,7 @@ import (
 )
 
 // bundlerApp is written as for a bundler, and imports no package but the one
-// in pkgDir, behind an alias.
+// in pkgDir, imported from the root.
 func bundlerApp(t *testing.T) (app, pkgDir string) {
 	t.Helper()
 	app, pkgDir = t.TempDir(), t.TempDir()
@@ -24,8 +24,7 @@ func bundlerApp(t *testing.T) (app, pkgDir string) {
 		require.NoError(t, os.WriteFile(file, []byte(content), 0o644))
 	}
 	write(app, "index.html", `<script type="module" src="/src/main.ts"></script>`)
-	write(app, "tsconfig.json", `{"compilerOptions": {"paths": {"@/*": ["./src/*"]}}}`)
-	write(app, "src/main.ts", `import { a } from "@/lib/a"; import "./style.css"; console.log(a);`)
+	write(app, "src/main.ts", `import { a } from "/src/lib/a"; import "./style.css"; console.log(a);`)
 	write(app, "src/lib/a.ts", `export { greet as a } from "greet";`)
 	write(app, "src/style.css", `@import "tailwindcss"; p { background: url("./missing.png") }`)
 	write(pkgDir, "greet/package.json", `{"name": "greet", "version": "1.0.0", "exports": "./index.js"}`)
@@ -40,7 +39,7 @@ func TestMake_Compat(t *testing.T) {
 	made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
 
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Imports, "an alias is not a package, and what a style sheet imports is not either")
+	assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Imports, "an import from the root is not a package, and what a style sheet imports is not either")
 }
 
 // All the plugins an app needs are named at once, with the field that turns
@@ -96,7 +95,7 @@ func TestMake_PackageStyleSheet(t *testing.T) {
 	}
 	assert.NotContains(t, made.Integrity, "greet@1.0.0/missing.png", "the browser does not find it either")
 	assert.NotContains(t, made.Production.Preload, "greet@1.0.0/style.css", "a style sheet is not a module")
-	head, err := made.Head("/npm/", func(path string) string { return "/@udone/" + path }, "development")
+	head, err := made.Head(func(file string) string { return "/npm/" + file }, func(path string) string { return "/@udone/" + path }, "development")
 	require.NoError(t, err)
 	assert.Contains(t, head, `"greet/style.css":"/@udone/css/greet/style.css.js"`)
 	file, integrity, ok := made.Style("greet/style.css")
@@ -163,6 +162,15 @@ func TestMake_SheetImportsPackageSheet(t *testing.T) {
 			"src/style.css":      `@import "./base/fonts.css";`,
 			"src/base/fonts.css": `@import url(greet/style.css);`,
 		}},
+		"in a CSS module": {files: map[string]string{
+			"src/main.ts":         `import card from "./card.module.css"; console.log(card);`,
+			"src/card.module.css": `@import "greet/style.css"; .card {}`,
+		}},
+		"in a plain sheet a CSS module imports": {files: map[string]string{
+			"src/main.ts":         `import card from "./card.module.css"; console.log(card);`,
+			"src/card.module.css": `@import "./fonts.css"; .card {}`,
+			"src/fonts.css":       `@import "greet/style.css";`,
+		}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -183,8 +191,7 @@ func TestMake_SheetImportsPackageSheet(t *testing.T) {
 }
 
 // What the browser or Tailwind loads itself is left out: a sheet beside the
-// app's of the name it @imports, and all a sheet Tailwind compiles or a CSS
-// module @imports.
+// app's of the name it @imports, and all a sheet Tailwind compiles @imports.
 func TestMake_SheetImportsPackageSheet_LeftAlone(t *testing.T) {
 	tests := map[string]struct {
 		files map[string]string // of the app
@@ -197,10 +204,6 @@ func TestMake_SheetImportsPackageSheet_LeftAlone(t *testing.T) {
 		"in a sheet Tailwind compiles": {files: map[string]string{
 			"src/main.ts":   `import "./style.css";`,
 			"src/style.css": `@import "tailwindcss"; @import "greet/style.css";`,
-		}},
-		"in a CSS module": {files: map[string]string{
-			"src/main.ts":         `import card from "./card.module.css"; console.log(card);`,
-			"src/card.module.css": `@import "greet/style.css"; .card {}`,
 		}},
 		"in a comment": {files: map[string]string{
 			"src/main.ts":   `import "./style.css";`,

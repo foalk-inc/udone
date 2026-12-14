@@ -1,0 +1,64 @@
+import CodeBlock from "./components/CodeBlock.tsx";
+
+const marker = `<head>
+  <!-- importmap -->
+  <script type="module" src="/src/main.tsx"></script>
+</head>`;
+
+export default function FromVite() {
+  return (
+    <>
+      <p>
+        udone runs a Vite app's <code>index.html</code> and <code>src</code> as they are: TSX, CSS
+        imports, CSS modules, and{" "}
+        <code>import.meta.env</code> with the <code>vite-env</code> plugin. Moving one takes a few
+        steps, and udone says each one when it is missing.
+      </p>
+
+      <h2>1. Run tidy, and turn on the plugins it names</h2>
+      <p>
+        In the app's directory, run <code>udone tidy</code>. It names every plugin the app needs and
+        prints the <code>"udone"</code> field that turns them all on: for React, the{" "}
+        <code>commonjs</code> and <code>react</code> plugins. Add <code>react-refresh</code> for what{" "}
+        <code>@vitejs/plugin-react</code> did in dev. Put the field in <code>package.json</code> and
+        run <code>tidy</code> again: it writes <code>js.lock</code> and{" "}
+        <code>js.importmap.json</code>.
+      </p>
+      <p>
+        Vite's own packages, such as <code>vite</code>, <code>@vitejs/plugin-react</code> and{" "}
+        <code>vite-plugin-solid</code>, are not fetched: udone does their work. <code>tidy</code>{" "}
+        names them, for you to take out of <code>package.json</code> when the app is done with Vite.
+      </p>
+      <p>
+        <code>@/</code> is <code>src/</code>, as shadcn/ui writes it, with nothing to declare:{" "}
+        <code>@/lib/utils</code> works as it is. udone reads no other alias; <code>tidy</code>{" "}
+        names each import through one, such as <code>~/lib/utils</code>, to write as{" "}
+        <code>@/lib/utils</code>.
+      </p>
+
+      <h2>2. Mark where the import map goes</h2>
+      <p>
+        Add <code>&lt;!-- importmap --&gt;</code> inside <code>&lt;head&gt;</code>, before any module
+        script. <code>dev</code> and <code>build</code> put the import map there.
+      </p>
+      <CodeBlock code={marker} label="index.html" />
+
+      <h2>3. Move what is in public</h2>
+      <p>
+        udone has no <code>public</code> directory. Move an image beside the module that uses it
+        and import it, or into a folder named for what it holds, such as <code>src/brand/</code>,
+        that exports it: <code>new URL("./logo.svg", import.meta.url).href</code>. Files asked for
+        by a fixed URL, such as <code>favicon.ico</code> and <code>robots.txt</code>, go beside{" "}
+        <code>index.html</code>.
+      </p>
+
+      <h2>What stays behind</h2>
+      <p>
+        <code>vite.config.*</code> is not read, and neither it nor another package manager's
+        lockfile goes into the build or to the browser. A Vite plugin with no udone plugin that does
+        its work does not move; <a href="/plugins">Plugins</a> lists what udone has, and{" "}
+        <a href="/scope">What udone does</a> what it does not do.
+      </p>
+    </>
+  );
+}
