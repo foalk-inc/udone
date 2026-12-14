@@ -209,6 +209,12 @@ export default function Commands() {
           <code>font-display: swap</code>, as Fontsource's do, and is not inside an{" "}
           <code>@media</code>, <code>@supports</code> or <code>@layer</code>. The links need no
           script, so a Content-Security-Policy without <code>'unsafe-inline'</code> allows them.
+          The same goes for a package's sheet that a module imports, as{" "}
+          <code>import "@fontsource/inter/700.css"</code>, which the head would link: once it
+          matches the hash <code>js.importmap.json</code> records, its <code>@font-face</code>{" "}
+          rules are written to <code>@udone/css/@fontsource/inter/700.fonts.1a2b3c4d.css</code>,
+          and the head links what is left of it, if anything. Each of these links carries the
+          integrity of the file it names.
         </p>
         <p>
           The output holds everything the page loads, packages included, so a host that serves from
