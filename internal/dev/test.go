@@ -128,6 +128,7 @@ type failures struct {
 	log      *slog.Logger
 	path     string
 	answered bool
+	cut      bool // a write failed: the browser got part of the answer
 }
 
 func (f *failures) WriteHeader(status int) {
@@ -140,7 +141,12 @@ func (f *failures) WriteHeader(status int) {
 
 func (f *failures) Write(b []byte) (int, error) {
 	f.answered = true
-	return f.ResponseWriter.Write(b)
+	n, err := f.ResponseWriter.Write(b)
+	if err != nil && !f.cut {
+		f.cut = true
+		f.log.Warn("answer cut short", "path", f.path, "err", err)
+	}
+	return n, err
 }
 
 // Unwrap lets the WebSocket take the connection over.

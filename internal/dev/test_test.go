@@ -3,6 +3,7 @@ package dev
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -235,4 +236,21 @@ func TestFailures_Abandoned(t *testing.T) {
 			assert.Contains(t, logged.String(), tt.want)
 		})
 	}
+}
+
+// brokenWriter is a response whose connection has gone.
+type brokenWriter struct{ *httptest.ResponseRecorder }
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("connection reset") }
+
+func TestFailures_CutShort(t *testing.T) {
+	var logged bytes.Buffer
+	f := &failures{ResponseWriter: brokenWriter{httptest.NewRecorder()}, log: slog.New(slog.NewTextHandler(&logged, nil)), path: "/src/a.ts"}
+
+	_, err := f.Write([]byte("export"))
+	assert.Error(t, err)
+	_, err = f.Write([]byte(" const a = 1;"))
+	assert.Error(t, err)
+
+	assert.Equal(t, 1, strings.Count(logged.String(), `msg="answer cut short" path=/src/a.ts err="connection reset"`), logged.String())
 }
