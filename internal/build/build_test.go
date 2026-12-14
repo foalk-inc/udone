@@ -913,6 +913,68 @@ func TestBuild_PackageStyleSheet(t *testing.T) {
 	assert.NotContains(t, string(script), "style.css", "the page links it already")
 }
 
+// A style sheet of the app that @imports a package's sheet by its specifier
+// gets the URL of the hosted file, relative to the sheet, as a browser takes
+// a bare specifier as a file beside the sheet; the sheet's font is hosted
+// beside it. One the record does not have stops the build.
+func TestBuild_SheetImportsPackageSheet(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	tests := map[string]struct {
+		style string
+		err   string
+	}{
+		"in the record": {style: `@import "./base/fonts.css"; @import "greet/style.css"; p { color: red }`},
+		"not in the record": {
+			style: `@import "other/style.css";`,
+			err:   `src/style.css imports "other/style.css", which js.importmap.json does not list as a style sheet; run udone tidy`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			made := &importmap.Record{
+				Lock: importmap.LockID([]byte(testLock)),
+				Production: importmap.Map{
+					Imports:   map[string]string{"greet/style.css": "greet@1.0.0/style.css"},
+					Integrity: map[string]string{"greet@1.0.0/style.css": "", "greet@1.0.0/font.woff2": ""},
+					Styles:    []string{"greet/style.css"},
+				},
+			}
+			app := apptest.App(t, map[string]string{
+				"index.html":         testPage,
+				"src/main.tsx":       `console.log(1);`,
+				"src/style.css":      tt.style,
+				"src/base/fonts.css": `@import url(greet/style.css);`,
+			})
+			_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
+			require.NoError(t, err)
+			tree := packageTree(t, app, map[string]string{
+				"greet@1.0.0/style.css":  `@font-face { font-family: g; src: url(./font.woff2) }`,
+				"greet@1.0.0/font.woff2": "font",
+			})
+			out := filepath.Join(app, "dist")
+
+			_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
+
+			if tt.err != "" {
+				assert.EqualError(t, err, tt.err)
+				return
+			}
+			require.NoError(t, err)
+			dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
+			require.NoError(t, err)
+			require.Len(t, dirs, 1)
+			dir := filepath.Base(dirs[0])
+			assert.FileExists(t, filepath.Join(dirs[0], "greet@1.0.0", "font.woff2"))
+			_, style := readHashed(t, out, "src/style.css")
+			assert.Contains(t, style, `@import"../`+escapeAt(`@udone/npm/`+dir+`/greet@1.0.0/style.css`)+`";`)
+			fonts, err := os.ReadFile(filepath.Join(out, "src", "base", "fonts.css"))
+			require.NoError(t, err)
+			assert.Contains(t, string(fonts), `@import"../../`+escapeAt(`@udone/npm/`+dir+`/greet@1.0.0/style.css`)+`";`)
+		})
+	}
+}
+
 // A CSS module's classes are bundled in, and its sheet, with the same class
 // names, linked from the page; a module that is copied imports both.
 // An import of one of a CSS module's names says how to write it.
