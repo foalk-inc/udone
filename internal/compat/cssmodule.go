@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
+	"github.com/foalk-inc/udone/internal/localpkg"
 )
 
 // IsCSSModule reports whether the file named name is a CSS module, as
@@ -23,14 +24,18 @@ func IsCSSModule(name string) bool {
 const cssModuleNamespace = "udone-css-module"
 
 // CSSModule compiles the CSS module rel, a slash-separated path relative to
-// appDir. css is the sheet with each class name made the file's own, as
+// appDir, or a local package's, as Name names it. css is the sheet with each class name made the file's own, as
 // card_1a2b3c4d_title for src/card.module.css; the hash of rel keeps two
 // files of one name apart, the same in dev and in a build. classes is a
 // module whose default export maps each name the sheet gives, title, to the
 // one it has in css. What the sheet imports or refers to stays as written,
 // for the browser to load beside it.
 func CSSModule(appDir, rel string, minify bool) (css, classes string, err error) {
-	file := filepath.Join(appDir, filepath.FromSlash(rel))
+	packages, err := localpkg.Read(appDir)
+	if err != nil {
+		return "", "", err
+	}
+	file := File(appDir, packages, rel)
 	sum := sha256.Sum256([]byte(rel))
 	// esbuild names a class after the file it is in, without .module.css.
 	name := strings.TrimSuffix(path.Base(rel), ".module.css") + "_" + hex.EncodeToString(sum[:4]) + ".module.css"

@@ -21,6 +21,7 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/viteenv"
 )
@@ -211,8 +212,12 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 	hashed := maps.Clone(scripts.entries) // app file -> the file index.html links to
 	var page []byte                       // index.html, written once every style sheet's name is known
 	styleModules := map[string]bool{}     // style sheets a copied module imports
+	locals, err := newLocalFiles(appDir, outDir, hashed)
+	if err != nil {
+		return err
+	}
 	app := os.DirFS(appDir)
-	err := filepath.WalkDir(appDir, func(name string, entry fs.DirEntry, err error) error {
+	err = filepath.WalkDir(appDir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -260,7 +265,9 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 			if err != nil {
 				return err
 			}
-			content = []byte(css)
+			if content, err = locals.sheet(slashRel, []byte(css)); err != nil {
+				return err
+			}
 		case usesTailwind:
 			if styles == nil {
 				return tailwind.NotEnabled(slashRel)
@@ -269,14 +276,12 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 				return err
 			}
 		case sheet:
-			minified := api.Transform(string(content), api.TransformOptions{
-				Loader: api.LoaderCSS, Sourcefile: slashRel,
-				MinifyWhitespace: true, MinifySyntax: true,
-			})
-			if len(minified.Errors) > 0 {
-				return fmt.Errorf("%s: %s", slashRel, minified.Errors[0].Text)
+			if content, err = locals.sheet(slashRel, content); err != nil {
+				return err
 			}
-			content = minified.Code
+			if content, err = minifySheet(slashRel, content); err != nil {
+				return err
+			}
 		case importmap.Compiled(filepath.Ext(rel)) && strings.HasPrefix(slashRel, "src/"):
 			return nil // bundled
 		case (filepath.Ext(rel) == ".js" || filepath.Ext(rel) == ".mjs") && strings.HasPrefix(slashRel, "src/"):
@@ -307,6 +312,19 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 	})
 	if err != nil {
 		return err
+	}
+	// What the bundled modules import of the local packages.
+	for _, sheet := range scripts.styles {
+		if strings.HasPrefix(sheet, localpkg.Prefix) {
+			if _, err := locals.writeSheet(sheet); err != nil {
+				return err
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(scripts.locals)) {
+		if err := locals.copy(name); err != nil {
+			return err
+		}
 	}
 	// What a copied module's import of a style sheet loads, as in dev.
 	for _, sheet := range slices.Sorted(maps.Keys(styleModules)) {

@@ -908,3 +908,97 @@ func TestBuild_LocalPackageOutside(t *testing.T) {
 	assert.Contains(t, err.Error(), "@udone/local/@acme/client/mod.ts imports")
 	assert.Contains(t, err.Error(), "outside its package")
 }
+
+// A local package's style sheets and assets go into the output as the app's
+// do, below udone's prefix, each sheet named by its content, but only those
+// the page refers to: the sheets an app sheet @imports or a module imports,
+// a CSS module's, and the files those and the modules name by URL.
+func TestBuild_LocalPackageFiles(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":    `<!-- importmap --><link rel="stylesheet" href="/src/index.css"><script type="module" src="/src/main.tsx"></script>`,
+		"package.json":  `{"dependencies": {"@acme/design": "file:../design", "@acme/ui": "file:../ui"}}`,
+		"js.lock":       testLock,
+		"src/index.css": `@import "@acme/design/web.css"; body { color: var(--brand) }`,
+		"src/main.tsx":  `import { Card } from "@acme/ui"; console.log(Card);`,
+	})
+	for name, content := range map[string]string{
+		"design/package.json":      `{"exports": {".": "./tokens.ts", "./web.css": "./generated/web.css"}}`,
+		"design/tokens.ts":         `export const brand = "red";`,
+		"design/generated/web.css": `:root { --brand: red; --dot: url(../dot.png) }`,
+		"design/dot.png":           "png",
+		"design/unused.svg":        "<svg/>",
+		"ui/package.json":          `{"exports": "./mod.ts"}`,
+		"ui/mod.ts":                `import "./ui.css"; import card from "./card.module.css"; import logo from "./logo.svg"; const icon = new URL("./icon.svg", import.meta.url); export const Card = card.title + logo + icon;`,
+		"ui/ui.css":                `@import "@acme/design/web.css"; p { color: var(--brand) }`,
+		"ui/card.module.css":       `.title { color: blue }`,
+		"ui/logo.svg":              "<svg>logo</svg>",
+		"ui/icon.svg":              "<svg>icon</svg>",
+		"ui/README.md":             "",
+	} {
+		apptest.Write(t, filepath.Join(filepath.Dir(app), filepath.FromSlash(name)), content)
+	}
+	out := filepath.Join(app, "dist")
+
+	require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil))
+
+	web, webCSS := readHashed(t, out, "@udone/local/@acme/design/generated/web.css")
+	assert.Contains(t, webCSS, ":root{--brand", "the sheet is minified")
+	assert.FileExists(t, filepath.Join(out, "@udone", "local", "@acme", "design", "dot.png"), "what the sheet names is copied beside it")
+	_, index := readHashed(t, out, "src/index.css")
+	assert.Contains(t, index, `@import"../`+web+`"`, "the app sheet imports it by its built name")
+	ui, uiCSS := readHashed(t, out, "@udone/local/@acme/ui/ui.css")
+	assert.Contains(t, uiCSS, `@import"../design/generated/`+path.Base(web)+`"`, "a local sheet imports another package's by its built name")
+	card, cardCSS := readHashed(t, out, "@udone/local/@acme/ui/card.module.css")
+	assert.Regexp(t, `\.card_[0-9a-f]{8}_title`, cardCSS, "a CSS module is compiled")
+	page, err := os.ReadFile(filepath.Join(out, "index.html"))
+	require.NoError(t, err)
+	assert.Contains(t, string(page), `href="./`+ui+`"`, "the page links what the modules import")
+	assert.Contains(t, string(page), `href="./`+card+`"`)
+	_, main := readHashed(t, out, "src/main.js")
+	assert.Contains(t, main, `"../@udone/local/@acme/ui/logo.svg"`, "an imported asset is named relative to the module's file")
+	assert.FileExists(t, filepath.Join(out, "@udone", "local", "@acme", "ui", "logo.svg"))
+	assert.FileExists(t, filepath.Join(out, "@udone", "local", "@acme", "ui", "icon.svg"), "and one named by new URL")
+	assert.NoFileExists(t, filepath.Join(out, "@udone", "local", "@acme", "design", "unused.svg"), "what nothing refers to stays out")
+	assert.NoFileExists(t, filepath.Join(out, "@udone", "local", "@acme", "ui", "README.md"))
+	assert.NoFileExists(t, filepath.Join(out, "@udone", "local", "@acme", "ui", "mod.ts"), "modules are bundled")
+}
+
+// What a local package's files refer to outside the package fails the build,
+// with the file that does.
+func TestBuild_LocalPackageFiles_Refused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	tests := map[string]struct {
+		mod, css string
+		want     string
+	}{
+		"a sheet's url() out of the package": {mod: `import "./ui.css";`, css: `p { background: url(../other/x.png) }`, want: `@udone/local/@acme/ui/ui.css refers to "../other/x.png", which is outside its package`},
+		"a module's new URL out of it":       {mod: `console.log(new URL("../other/x.png", import.meta.url));`, want: `names "../other/x.png", which is outside its package`},
+		"a module's new URL of a module":     {mod: `console.log(new URL("./mod.ts", import.meta.url));`, want: `names "./mod.ts" by its URL`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := testBuildApp(t, map[string]string{
+				"index.html":   `<!-- importmap --><script type="module" src="/src/main.tsx"></script>`,
+				"package.json": `{"dependencies": {"@acme/ui": "file:../ui"}}`,
+				"js.lock":      testLock,
+				"src/main.tsx": `import "@acme/ui";`,
+			})
+			for name, content := range map[string]string{
+				"ui/package.json": `{"exports": "./mod.ts"}`,
+				"ui/mod.ts":       tt.mod,
+				"ui/ui.css":       tt.css,
+				"other/x.png":     "png",
+			} {
+				apptest.Write(t, filepath.Join(filepath.Dir(app), filepath.FromSlash(name)), content)
+			}
+
+			err := build(t, ctx, wasmtest.Helper(t).Production(), nil, app, filepath.Join(app, "dist"), importmap.LockID([]byte(testLock)), nil)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.want)
+		})
+	}
+}

@@ -383,10 +383,6 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "import "+quote("/"+name)+" with its file name, extension included", http.StatusNotFound)
 		return
 	}
-	if isLocal(name) && !compat.LocalModule(name) {
-		http.Error(w, quote("/"+name)+" is not a module: only a local package's modules are served for now", http.StatusNotFound)
-		return
-	}
 	if sheet, ok := strings.CutSuffix(name, ".js"); ok && path.Ext(sheet) == ".css" {
 		// A file of that name is served as it is.
 		_, own := fs.Stat(s.app, name)
@@ -413,13 +409,20 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		_, _ = io.WriteString(w, css) // not actionable: the page has gone
+		s.sheet(w, name, []byte(css))
 		return
 	}
 	if path.Ext(name) == ".css" {
 		if uses, err := tailwind.UsesFile(s.app, name); err == nil && uses {
+			if isLocal(name) {
+				http.Error(w, name+": a local package's style sheet that uses Tailwind is not supported", http.StatusInternalServerError)
+				return
+			}
 			s.stylesheet(w, r, name)
+			return
+		}
+		if css, err := fs.ReadFile(s.app, name); err == nil {
+			s.sheet(w, name, css)
 			return
 		}
 	}
@@ -447,6 +450,19 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	_, _ = io.WriteString(w, withHotContext("/"+name, code)) // not actionable: the page has gone
+}
+
+// sheet answers with css, the style sheet named name, its URLs of local
+// packages' files pointed at them as dev serves them.
+func (s *server) sheet(w http.ResponseWriter, name string, css []byte) {
+	css, err := compat.LocalSheet(s.dir, s.locals, name, css, compat.LocalSheetURL(name))
+	if err != nil {
+		s.log.Error("style sheet", "err", err) // a page does not show why a style sheet failed
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	_, _ = w.Write(css) // not actionable: the page has gone
 }
 
 // cssModule compiles the CSS module named name, as compat.CSSModule does, and

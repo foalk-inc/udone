@@ -76,6 +76,11 @@ type bundled struct {
 	// imports are the package specifiers the modules import, which the
 	// bundle leaves to the import map.
 	imports map[string]bool
+	// locals are the files of local packages that the modules name by their
+	// URLs, by an import of an asset or one with attributes, or by new
+	// URL("./x", import.meta.url), as compat.Name names them: copyApp copies
+	// them, and nothing else of the packages but the style sheets in styles.
+	locals map[string]bool
 	// rewritten is whether the bundle changed a module's code before esbuild
 	// read it, giving it the env or its own URL, and with it, perhaps, what
 	// the module imports.
@@ -139,7 +144,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 	if err != nil {
 		return nil, err
 	}
-	made := &bundled{entries: map[string]string{}, files: map[string]string{}, imports: map[string]bool{}}
+	made := &bundled{entries: map[string]string{}, files: map[string]string{}, imports: map[string]bool{}, locals: map[string]bool{}}
 	relEntries := make([]string, len(entries))
 	for i, entry := range entries {
 		rel, err := filepath.Rel(appDir, entry)
@@ -257,11 +262,13 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			rel, _ := compat.Name(appDir, locals, file) // resolve gives only those
 			_, toLocal := localpkg.File(locals, rel)
 			with := len(args.With) > 0
-			switch {
-			case toLocal && !compat.LocalModule(rel):
-				return api.OnResolveResult{}, fmt.Errorf("%s %w", importer, compat.NotLocalModule(args.Path))
-			case !toLocal && !strings.HasPrefix(rel, "src/"):
+			if !toLocal && !strings.HasPrefix(rel, "src/") {
 				return api.OnResolveResult{}, fmt.Errorf("%s imports %q, which is outside src: only what is under src is served", importer, args.Path)
+			}
+			if toLocal && (with || compat.IsAsset(rel)) {
+				mu.Lock()
+				made.locals[rel] = true
+				mu.Unlock()
 			}
 			switch {
 			case with:
@@ -312,6 +319,16 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 				code, err = c.Compile(ctx, filepath.Base(args.Path), source)
 			}
 			compiled := code
+			if _, local := localpkg.File(locals, rel); local && err == nil {
+				var named []string
+				if named, err = namedByURL(appDir, locals, rel, code); err == nil {
+					mu.Lock()
+					for _, name := range named {
+						made.locals[name] = true
+					}
+					mu.Unlock()
+				}
+			}
 			if err == nil {
 				code, err = env.Module(rel, code)
 			}

@@ -23,6 +23,7 @@ func localApp(t *testing.T) string {
 		"packages/client/http.ts":      "",
 		"packages/client/state/a.ts":   "",
 		"packages/client/style.css":    "",
+		"packages/client/logo.svg":     "<svg/>",
 		"packages/api/package.json":    `{"exports": {".": {"types": "./mod.ts"}}}`,
 		"packages/api/mod.ts":          "",
 		"packages/other/x.ts":          "",
@@ -45,6 +46,9 @@ func TestRewrite_LocalPackage(t *testing.T) {
 		"its own file":                       {file: "@udone/local/@acme/client/mod.ts", code: `import "./state/a";`, want: `import "./state/a.ts";`},
 		"another local package, by its name": {file: "@udone/local/@acme/client/state/a.ts", code: `import "@acme/api";`, want: `import "../../api/mod.ts";`},
 		"a package of npm":                   {file: "@udone/local/@acme/client/mod.ts", code: `import "solid-js";`, want: `import "solid-js";`},
+		"its own style sheet":                {file: "@udone/local/@acme/client/mod.ts", code: `import "./style.css";`, want: `import "./style.css.js";`},
+		"its own asset":                      {file: "@udone/local/@acme/client/mod.ts", code: `import logo from "./logo.svg"; console.log(logo);`, want: `new URL("./logo.svg", import.meta.url).href`},
+		"a style sheet of it, by its path":   {file: "src/main.tsx", code: `import "../../packages/client/style.css";`, want: `import "../@udone/local/@acme/client/style.css.js";`},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -69,7 +73,6 @@ func TestRewrite_LocalPackage_Refused(t *testing.T) {
 		"another local package, by its path": {file: "@udone/local/@acme/client/mod.ts", code: `import "../api/mod.ts";`, want: "outside its package"},
 		"a file of the app":                  {file: "@udone/local/@acme/client/mod.ts", code: `import "../../app/src/logo.svg";`, want: "outside its package"},
 		"a directory not declared":           {file: "src/main.tsx", code: `import "../../packages/other/x.ts";`, want: "outside src"},
-		"a style sheet of a local package":   {file: "src/main.tsx", code: `import "../../packages/client/style.css";`, want: "not a module"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

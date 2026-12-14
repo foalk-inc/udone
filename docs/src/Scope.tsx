@@ -121,6 +121,12 @@ const handled: readonly Handled[] = [
     since: "0.5.0",
   },
   {
+    name: "Style sheets and assets of local packages",
+    body:
+      '@import "@acme/design/web.css" in an app sheet, through the package\'s exports, or by a path into its directory; import "./card.css", a CSS module or an image in its modules. dev serves them below /@udone/local/, and build writes those the page refers to, the sheets named by their content. No plugin needed.',
+    since: "0.5.0",
+  },
+  {
     name: "import.meta.env (vite-env plugin)",
     body: "The VITE_ variables of .env files and the environment are written into your modules, as Vite does.",
   },

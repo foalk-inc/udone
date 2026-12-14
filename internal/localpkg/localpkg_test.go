@@ -175,3 +175,65 @@ func TestFile_Outside(t *testing.T) {
 
 	assert.False(t, ok)
 }
+
+// Resolve finds what a local package's name, or a subpath of it, means
+// through what the package exports; other specifiers are no local package's.
+func TestResolve(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "design")
+	packages := []Package{{Name: "@acme/design", Dir: dir, Aliases: map[string][]string{
+		"@acme/design":          {slash(dir, "tokens.ts")},
+		"@acme/design/web.css":  {slash(dir, "generated/web.css")},
+		"@acme/design/themes/*": {slash(dir, "themes/*.css")},
+	}}}
+	tests := map[string]struct {
+		specifier string
+		want      string
+		ok        bool
+	}{
+		"its name":              {specifier: "@acme/design", want: filepath.Join(dir, "tokens.ts"), ok: true},
+		"a subpath":             {specifier: "@acme/design/web.css", want: filepath.Join(dir, "generated", "web.css"), ok: true},
+		"a pattern":             {specifier: "@acme/design/themes/dark", want: filepath.Join(dir, "themes", "dark.css"), ok: true},
+		"a package of npm":      {specifier: "@fontsource/inter/700.css"},
+		"a name that starts so": {specifier: "@acme/designer/web.css"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, ok, err := Resolve(packages, tt.specifier)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.ok, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// A subpath that a local package does not export, or a pattern that leads
+// out of it, is an error: the name is the package's, so npm has none of it.
+func TestResolve_Refused(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "design")
+	packages := []Package{{Name: "@acme/design", Dir: dir, Aliases: map[string][]string{
+		"@acme/design":   {slash(dir, "tokens.ts")},
+		"@acme/design/*": {slash(dir, "css/*")},
+	}}}
+	tests := map[string]struct {
+		packages  []Package
+		specifier string
+		want      string
+	}{
+		"not exported": {
+			packages:  []Package{{Name: "@acme/design", Dir: dir, Aliases: map[string][]string{"@acme/design": {slash(dir, "tokens.ts")}}}},
+			specifier: "@acme/design/web.css",
+			want:      `"@acme/design/web.css" is not one of the paths @acme/design exports`,
+		},
+		"out of it by a pattern": {packages: packages, specifier: "@acme/design/../../secret.css", want: "names a file outside @acme/design"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, ok, err := Resolve(tt.packages, tt.specifier)
+
+			assert.True(t, ok)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.want)
+		})
+	}
+}

@@ -54,6 +54,12 @@ const localExample = `// frontend/package.json, beside packages/client
 // frontend/src/App.tsx
 import { session } from "@acme/client";`;
 
+const localSheetExample = `/* packages/design/package.json */
+"exports": { ".": "./tokens.ts", "./web.css": "./generated/web.css" }
+
+/* frontend/src/index.css */
+@import "@acme/design/web.css";`;
+
 export default function PackageManagement() {
   return (
     <>
@@ -170,8 +176,27 @@ export default function PackageManagement() {
         counts.{" "}
         <code>tidy</code> never adds or removes a local package; that is yours to declare. A local
         package imports its own files, and other packages by their names: an import of any other file
-        is an error, and nothing outside the declared directories is served. Its modules are served;
-        its style sheets and assets are not yet.
+        is an error, and nothing outside the declared directories is served.
+      </p>
+      <p data-since="0.5.0">
+        Its style sheets and assets are the app's too. A module of the package may import{" "}
+        <code>./card.css</code>, a CSS module or an image, and name a file by{" "}
+        <code>new URL("./icon.svg", import.meta.url)</code>, as a module under <code>src</code>{" "}
+        may. An app sheet imports a package's sheet by the name the package exports it as, as a module
+        would; a path into the package's directory works too, but the name stays right when the
+        package moves:
+      </p>
+      <div data-since="0.5.0">
+        <CodeBlock code={localSheetExample} label="CSS" />
+      </div>
+      <p data-since="0.5.0">
+        <code>dev</code> points these URLs at <code>/@udone/local/&lt;name&gt;/</code>, where the
+        browser finds the files, and swaps a sheet as you edit it. <code>build</code>{" "}
+        writes into the output what the page refers to of a package, below{" "}
+        <code>@udone/local/</code>: the sheets minified and named by their content, as the app's, and
+        the files they and the modules name. A package's sheet refers to its own files, and imports
+        other packages' sheets by their names. A sheet that uses Tailwind is not supported in a local
+        package.
       </p>
 
       <h2>Importing while dev runs</h2>

@@ -280,9 +280,6 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 				if !toLocal && !strings.HasPrefix(name, "src/") {
 					return asWritten, fmt.Errorf("imports %q, which is outside src: only what is under src is served", args.Path)
 				}
-				if toLocal && !LocalModule(name) {
-					return asWritten, NotLocalModule(args.Path)
-				}
 				specifier := relativeURL(path.Dir(file), name)
 				switch ext := path.Ext(specifier); {
 				case IsAsset(specifier) && len(args.With) == 0:
@@ -335,19 +332,6 @@ func relativeURL(dir, target string) string {
 // specifier, a file outside the package.
 func OutsidePackage(specifier string) error {
 	return fmt.Errorf("imports %q, which is outside its package: a local package imports its own files, and other packages by their names", specifier)
-}
-
-// LocalModule reports whether the file of a local package named name is
-// one udone serves: a module, compiled or not. A local package's style
-// sheets and assets are not served yet.
-func LocalModule(name string) bool {
-	return slices.Contains(moduleExts, path.Ext(name))
-}
-
-// NotLocalModule is the error of a module that imports specifier, a file of
-// a local package that LocalModule does not serve.
-func NotLocalModule(specifier string) error {
-	return fmt.Errorf("imports %q, a file of a local package that is not a module: only a local package's modules are served for now", specifier)
 }
 
 // bare reports whether specifier names a package, as it does unless an alias

@@ -279,3 +279,33 @@ func File(packages []Package, name string) (string, bool) {
 	}
 	return "", false
 }
+
+// Resolve is the file, a path on disk, that specifier means if it names a
+// local package or a subpath of one, as its aliases map them: a "*" in an
+// alias stands for any text, the same in its file. ok is false for a
+// specifier of no local package. A local package's specifier that names
+// nothing the package exports is an error.
+func Resolve(packages []Package, specifier string) (file string, ok bool, err error) {
+	for _, p := range packages {
+		if specifier != p.Name && !strings.HasPrefix(specifier, p.Name+"/") {
+			continue
+		}
+		if files, ok := p.Aliases[specifier]; ok {
+			return filepath.FromSlash(files[0]), true, nil
+		}
+		for _, alias := range slices.Sorted(maps.Keys(p.Aliases)) {
+			before, after, pattern := strings.Cut(alias, "*")
+			if !pattern || len(specifier) < len(before)+len(after) || !strings.HasPrefix(specifier, before) || !strings.HasSuffix(specifier, after) {
+				continue
+			}
+			matched := specifier[len(before) : len(specifier)-len(after)]
+			file := filepath.FromSlash(strings.Replace(p.Aliases[alias][0], "*", matched, 1))
+			if rel, err := filepath.Rel(p.Dir, file); err != nil || !filepath.IsLocal(rel) {
+				return "", true, fmt.Errorf("%q names a file outside %s", specifier, p.Name)
+			}
+			return file, true, nil
+		}
+		return "", true, fmt.Errorf("%q is not one of the paths %s exports: add it to the \"exports\" of its package.json", specifier, p.Name)
+	}
+	return "", false, nil
+}
