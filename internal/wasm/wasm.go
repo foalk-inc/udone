@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/experimental"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 )
 
@@ -168,7 +170,9 @@ func compile(ctx context.Context, runtime wazero.Runtime, binary []byte) (wazero
 	if _, err := wasi_snapshot_preview1.Instantiate(ctx, runtime); err != nil {
 		return nil, err
 	}
-	return runtime.CompileModule(ctx, binary)
+	// wazero lowers each function on its own, so the machine code is made on
+	// every CPU; the interpreter takes no notice.
+	return runtime.CompileModule(experimental.WithCompilationWorkers(ctx, goruntime.GOMAXPROCS(0)), binary)
 }
 
 // Close stops the compile instance and releases the runtime, if they were
