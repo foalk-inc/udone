@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tidy` prints what it added to and removed from `package.json` only once it has written it. When it failed, it used to print them too, though `package.json` was left as it was.
 - The `tailwind` plugin compiles a style sheet that reaches Tailwind only through a sheet of your own, such as `@import "./theme.css"` where `theme.css` imports `tailwindcss`. Before, `dev` and `build` served it as written, so the page got Tailwind's directives and none of its classes.
 - `udone check`, and the type check of `udone dev`, fetch the packages of types, such as `@types/react`, themselves. Before, they reported React's types as missing on a fresh cache.
+- A style sheet of your own may `@import` a package's sheet by its name, as `@import "@fontsource/m-plus-rounded-1c/700.css"`: `tidy` records the sheet at its locked version, with the fonts it refers to, and `dev` and `build` point the `@import` at that file, which `build` hosts. Before, the browser asked for `/src/@fontsource/...`, beside your sheet, and the font never loaded. A sheet Tailwind compiles, and a CSS module, keep their `@import`s as written.
 - `dev` reloads the page when index.html changes, so a class added there gets its Tailwind style, and an edit to the page shows without reloading it yourself.
 
 ## [v0.4.0] - 2026-12-11

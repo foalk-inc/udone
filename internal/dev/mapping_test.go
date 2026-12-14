@@ -293,3 +293,42 @@ func TestMapping_Refresh_CommonJS(t *testing.T) {
 	require.NoError(t, reopened.load())
 	assert.Empty(t, reopened.made.Imports)
 }
+
+// An edit that has a style sheet @import a package's sheet the record lacks
+// makes the record again; one the record covers does not.
+func TestMapping_SheetEdited(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	greet, _ := npmtest.Package(t, "greet", "1.0.0", map[string]string{
+		"package.json": `{"name":"greet","version":"1.0.0"}`,
+		"style.css":    `@font-face { font-family: Greet; src: url(./font.woff2) }`,
+		"font.woff2":   "font",
+	})
+	m := &mapping{
+		c: wasmtest.Helper(t), production: wasmtest.Helper(t).Production(), fetcher: npmtest.Client(t, ""), log: slog.New(slog.DiscardHandler),
+		appDir: apptest.App(t, map[string]string{
+			"index.html":    `<link rel="stylesheet" href="/src/style.css"><script type="module" src="/src/main.tsx"></script>`,
+			"src/main.tsx":  `document.title = "app";`,
+			"src/style.css": `p { color: red }`,
+		}), lockID: "lock-1",
+		packages: []npm.Package{greet}, declared: npm.Manifest{Dependencies: map[string]string{"greet": "^1.0.0"}},
+	}
+	_, err := m.refresh(ctx)
+	require.NoError(t, err)
+	app := os.DirFS(m.appDir)
+
+	updated, err := m.sheetEdited(ctx, app, "src/style.css")
+	require.NoError(t, err)
+	assert.False(t, updated, "the sheet imports no package's sheet")
+
+	apptest.Write(t, filepath.Join(m.appDir, "src", "style.css"), `@import "greet/style.css";`)
+	updated, err = m.sheetEdited(ctx, app, "src/style.css")
+	require.NoError(t, err)
+	assert.True(t, updated)
+	assert.Equal(t, []string{"greet/style.css"}, m.made.Styles)
+	assert.Contains(t, m.made.Integrity, "greet@1.0.0/font.woff2")
+
+	updated, err = m.sheetEdited(ctx, app, "src/style.css")
+	require.NoError(t, err)
+	assert.False(t, updated, "the record has it now")
+}
