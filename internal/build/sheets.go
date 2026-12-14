@@ -49,6 +49,26 @@ type sheetJoiner struct {
 // bytes have the hash the record gives them, as hostPackages checks the files
 // it hosts; comments such as /*! license */ are kept.
 func (j sheetJoiner) join(name string) ([]byte, error) {
+	return j.joined(filepath.Join(j.appDir, filepath.FromSlash(name)), "", name)
+}
+
+// joinPackage gives the style sheet of a package that specifier names, as
+// the record lists it, joined as join joins an app's sheet into a sheet
+// written at name: minified, with the package's sheets it @imports joined in
+// and each url() rebased to name the package's file as before. Each sheet is
+// read from the package tree and checked against the hash the record gives
+// it, as join checks them.
+func (j sheetJoiner) joinPackage(specifier, name string) ([]byte, error) {
+	file, _, ok := j.made.Style(specifier)
+	if !ok {
+		return nil, fmt.Errorf("the app imports %q, which js.importmap.json does not list as a style sheet; run udone tidy", specifier)
+	}
+	return j.joined(file, hostedSheetNamespace, name)
+}
+
+// joined bundles the sheet at entry, in namespace, into a sheet written at
+// name.
+func (j sheetJoiner) joined(entry, namespace, name string) ([]byte, error) {
 	app := os.DirFS(j.appDir)
 	sheetDir := path.Dir(name)
 	// rebased is url, which the file at from in the output names, as the
@@ -63,7 +83,10 @@ func (j sheetJoiner) join(name string) ([]byte, error) {
 	plugin := api.Plugin{Name: "udone-join-sheets", Setup: func(b api.PluginBuild) {
 		b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 			if args.Kind == api.ResolveEntryPoint {
-				return api.OnResolveResult{}, nil
+				if namespace == "" {
+					return api.OnResolveResult{}, nil
+				}
+				return api.OnResolveResult{Path: args.Path, Namespace: namespace}, nil
 			}
 			external := api.OnResolveResult{Path: args.Path, External: true}
 			if absoluteURL(args.Path) {
@@ -110,7 +133,7 @@ func (j sheetJoiner) join(name string) ([]byte, error) {
 		})
 	}}
 	result := api.Build(api.BuildOptions{
-		EntryPoints:   []string{filepath.Join(j.appDir, filepath.FromSlash(name))},
+		EntryPoints:   []string{entry},
 		AbsWorkingDir: j.appDir,
 		Bundle:        true, Write: false,
 		Loader:           map[string]api.Loader{".css": api.LoaderCSS},

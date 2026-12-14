@@ -772,6 +772,92 @@ func packageTree(tb testing.TB, app string, contents map[string]string) string {
 	return tree
 }
 
+// The @font-face rules of a package's style sheet that a module imports are
+// written to a sheet of their own below udone's files, which the head
+// preloads and the end of the body links, as the faces of an app's sheet are;
+// what is left, if anything, is the sheet the head links in the package's
+// place. Each link carries the hash of the file it names, and the faces stay
+// in the hosted sheet unless every one has font-display: swap.
+func TestBuild_PackageSheetFaces(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	const face = "@font-face{font-family:g;src:url(../../npm/DIR/greet@1.0.0/font.woff2);font-display:swap}"
+	tests := map[string]struct {
+		sheet       string // the package's
+		rest, faces string // the sheets build writes from it, if any
+	}{
+		"faces and rules": {
+			sheet: "/*! greet license */\n@font-face { font-family: g; src: url(./font.woff2); font-display: swap }\np { color: red }",
+			rest:  "/*! greet license */p{color:red}\n",
+			faces: "/*! greet license */" + face,
+		},
+		"faces only": {
+			sheet: "/*! greet license */\n@font-face { font-family: g; src: url(./font.woff2); font-display: swap }",
+			faces: "/*! greet license */" + face,
+		},
+		"a face that blocks": {
+			sheet: "@font-face { font-family: g; src: url(./font.woff2); font-display: block }",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			made := &importmap.Record{
+				Lock: importmap.LockID([]byte(testLock)),
+				Production: importmap.Map{
+					Imports:   map[string]string{"greet/style.css": "greet@1.0.0/style.css"},
+					Integrity: map[string]string{"greet@1.0.0/style.css": "", "greet@1.0.0/font.woff2": ""},
+					Styles:    []string{"greet/style.css"},
+				},
+			}
+			app := apptest.App(t, map[string]string{
+				"index.html":   `<html><head><!-- importmap --></head><body><p>x</p><script type="module" src="/src/main.tsx"></script></body></html>`,
+				"src/main.tsx": `import "greet/style.css"; console.log(1);`,
+			})
+			_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
+			require.NoError(t, err)
+			tree := packageTree(t, app, map[string]string{
+				"greet@1.0.0/style.css":  tt.sheet,
+				"greet@1.0.0/font.woff2": "font",
+			})
+			out := filepath.Join(app, "dist")
+
+			_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
+
+			require.NoError(t, err)
+			dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
+			require.NoError(t, err)
+			require.Len(t, dirs, 1)
+			dir := func(s string) string { return strings.ReplaceAll(s, "DIR", filepath.Base(dirs[0])) }
+			page, err := os.ReadFile(filepath.Join(out, "index.html"))
+			require.NoError(t, err)
+			written, err := filepath.Glob(filepath.Join(out, "@udone", "css", "greet", "style.*.css"))
+			require.NoError(t, err)
+			if tt.faces == "" {
+				assert.Empty(t, written)
+				assert.Regexp(t, `<link rel="stylesheet" href="\./@udone/npm/[0-9a-f]{8}/greet@1\.0\.0/style\.css" integrity="sha384-[^"]+" crossorigin="anonymous">`, string(page))
+				assert.NotContains(t, string(page), `rel="preload"`)
+				return
+			}
+			linked := func(name, content string) string {
+				return `href="\./` + regexp.QuoteMeta(name) + `" integrity="` + regexp.QuoteMeta(integrity([]byte(content))) + `" crossorigin="anonymous"`
+			}
+			facesName, faces := readHashed(t, out, "@udone/css/greet/style.fonts.css")
+			assert.Equal(t, dir(tt.faces), faces)
+			assert.Regexp(t, `<link rel="preload" as="style" `+linked(facesName, faces)+`>.*<script type="module" src="\./src/main\.`, string(page), "preloaded in the head, before the page's scripts")
+			assert.Regexp(t, `</script><link rel="stylesheet" `+linked(facesName, faces)+`></body>`, string(page), "linked at the end of the body")
+			assert.NotRegexp(t, `<link[^>]*greet@1\.0\.0/style\.css`, string(page), "the hosted sheet is not linked")
+			if tt.rest == "" {
+				assert.Len(t, written, 1, "nothing but comments is left")
+				assert.NotRegexp(t, `<head>.*<link rel="stylesheet".*</head>`, string(page))
+				return
+			}
+			restName, rest := readHashed(t, out, "@udone/css/greet/style.css")
+			assert.Equal(t, tt.rest, rest)
+			assert.Regexp(t, `<head>.*<link rel="stylesheet" `+linked(restName, rest)+`>.*</head>`, string(page))
+		})
+	}
+}
+
 // The app's import of a package's style sheet is a link in index.html, in its
 // place among the app's own, and the sheet's font is hosted beside it.
 func TestBuild_PackageStyleSheet(t *testing.T) {
