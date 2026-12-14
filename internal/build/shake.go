@@ -1038,7 +1038,7 @@ func shakeables(modules map[string][]string, wrappers map[string]string, isES ma
 				join: func(sh *shape) ([]byte, error) {
 					wrapping.Lock()
 					defer wrapping.Unlock()
-					return wrapperModule(specifier, b, joined, published, made, sh)
+					return wrapperModule(specifier, b, files, joined, published, made, sh)
 				},
 			}
 			continue

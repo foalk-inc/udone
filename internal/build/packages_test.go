@@ -244,6 +244,37 @@ func TestJoinESModules_Barrel(t *testing.T) {
 	}
 }
 
+// The wrapper of a package that declares its side effects is joined once,
+// shaken, after the map names its joined files no more: it still finds them.
+func TestJoinESModules_ShakenBarrel(t *testing.T) {
+	codes := map[string]string{
+		"icons@1.0.0/a.js":    `import{make}from"./make.js";export default make("a");`,
+		"icons@1.0.0/b.js":    `import{make}from"./make.js";export default make("b");`,
+		"icons@1.0.0/make.js": `export const make=n=>n+"-mark";`,
+	}
+	files := map[string][]byte{}
+	made := &importmap.Map{
+		Imports:   map[string]string{"icons": "icons@1.0.0/index.js", "udone:icons/a.js": "icons@1.0.0/a.js"},
+		Integrity: map[string]string{},
+		Barrels:   map[string]importmap.Barrel{"icons": {Names: []string{"A"}, Module: `export{default as A}from"udone:icons/a.js";`}},
+	}
+	for file, code := range codes {
+		files[file] = []byte(code)
+		made.Integrity[file] = ""
+	}
+	sh := &shaker{effects: sideEffects{"icons@1.0.0": {all: true}}}
+	removed, err := joinESModules(files, made, sh)
+	require.NoError(t, err)
+
+	_, err = sh.run([][]byte{[]byte(`import{A}from"icons";console.log(A);`)})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"icons@1.0.0/a.js", "icons@1.0.0/make.js"}, removed)
+	assert.Contains(t, made.Barrels["icons"].Module, `"a"`)
+	assert.Contains(t, made.Barrels["icons"].Module, `-mark`)
+	assert.NotContains(t, made.Barrels["icons"].Module, "udone:", "it imports no file by a specifier")
+}
+
 // hostPackages minifies the files at once, and fails as it would one at a
 // time: with the error of the first file, in the files' order, that has one.
 func TestHostPackages_FirstError(t *testing.T) {
