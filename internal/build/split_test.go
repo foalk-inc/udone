@@ -276,3 +276,25 @@ func TestBuild_Split_PageModule(t *testing.T) {
 	require.Len(t, namespace, 2, string(code))
 	assert.Regexp(t, `\bas `+regexp.QuoteMeta(namespace[1])+`[,}]`, main, "the page's chunk exports the module's namespace")
 }
+
+// Modules whose names differ only in case, as Recovery.tsx and recovery.ts,
+// both give their exports to other chunks.
+func TestBuild_Split_NamesDifferInCase(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":       `<!-- importmap --><script type="module" src="/src/main.ts"></script>`,
+		"src/main.ts":      `export const routes = { a: () => import("./A.ts"), b: () => import("./B.ts") };`,
+		"src/Recovery.tsx": `console.log("run:Recovery"); export const Recovery = () => <p>again</p>;`,
+		"src/recovery.ts":  `console.log("run:recovery"); export const recover = () => location.reload();`,
+		"src/A.ts":         `import { Recovery } from "./Recovery.tsx"; import { recover } from "./recovery.ts"; console.log("run:A", Recovery, recover);`,
+		"src/B.ts":         `import { Recovery } from "./Recovery.tsx"; import { recover } from "./recovery.ts"; console.log("run:B", Recovery, recover);`,
+	})
+	out := filepath.Join(app, "dist")
+
+	err := build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil)
+
+	require.NoError(t, err)
+	script, _ := readHashed(t, out, "src/main.js")
+	assert.Equal(t, []string{"Recovery", "recovery", "A"}, runOrder(t, out, started(t, out, script, "A.ts")))
+}

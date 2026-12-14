@@ -229,6 +229,12 @@ export default function Commands() {
           nothing.
         </p>
         <p>
+          Such modules also let small chunks merge where pages share most of them: a chunk of
+          them may join another chunk that the same pages load, though some of those pages do not
+          use all of it, as long as no page then loads more than 4 KiB of code it does not use, nor
+          a package it would not load. A page then loads fewer files.
+        </p>
+        <p>
           The page stays one file, as before, when it has several entry scripts, when modules
           that only an <code>import()</code> reaches import each other in a circle, or when a
           module other than the entry awaits at the top.

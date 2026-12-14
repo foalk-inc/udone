@@ -1,18 +1,15 @@
 package build
 
 import (
-	"context"
 	"encoding/json"
 	"maps"
-	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
-	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/evanw/esbuild/pkg/api"
-	"github.com/foalk-inc/udone/internal/compat"
-	"github.com/foalk-inc/udone/internal/viteenv"
 )
 
 // quietNamespace holds, in the build that tells which modules are quiet, each
@@ -33,7 +30,8 @@ var (
 // declares its names, from values that do not depend on when it runs. So it
 // may run at any time after the modules it imports, as long as it runs before
 // the modules that import it, which is what import order already guarantees.
-// entryAwaits tells whether entry awaits at the top.
+// entryAwaits tells whether entry awaits at the top; compiled holds the code
+// of the page's modules and of the lazy ones, as compileModules gives it.
 //
 // esbuild tells: a module is quiet if, with its imports taken out, a bundle
 // that imports it is empty. Such a module calls nothing at the top but what
@@ -44,7 +42,7 @@ var (
 // later. See quietCode for what Solid's compiler adds. A module that imports
 // a style sheet is not quiet: where its sheet comes in the cascade depends on
 // when it runs.
-func quietModules(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, meta *metaInputs, entry string, entryAwaits bool) (map[string]bool, error) {
+func quietModules(meta *metaInputs, entry string, entryAwaits bool, compiled map[string]compiledModule) map[string]bool {
 	page := meta.order(entry, nil)
 	var lazy []string
 	for _, key := range slices.Sorted(maps.Keys(meta.Inputs)) {
@@ -58,62 +56,43 @@ func quietModules(ctx context.Context, c compiler, env viteenv.Env, appDir, outD
 	if entryAwaits {
 		page = page[:len(page)-1] // a lazy module can run before the entry ends
 	}
-	quiet := map[string]bool{}
-	if len(lazy) == 0 {
-		return quiet, nil
-	}
-	keys := append(slices.Clone(page), lazy...)
-	points := make([]api.EntryPoint, len(keys))
-	for i, key := range keys {
-		// Named by index: names that differ only in case, as
-		// PageLoadRecovery.tsx and pageLoadRecovery.ts, would clash on Windows.
-		points[i] = api.EntryPoint{InputPath: key, OutputPath: strconv.Itoa(i)}
-	}
-	scratch := &bundled{imports: map[string]bool{}}
-	compiled := api.Build(api.BuildOptions{
-		EntryPointsAdvanced: points,
-		AbsWorkingDir:       appDir,
-		Outdir:              outDir, Outbase: appDir,
-		Write: false, Metafile: true,
-		Platform: api.PlatformBrowser, Format: api.FormatESModule, Charset: api.CharsetUTF8,
-		LogLevel:    api.LogLevelSilent,
-		TsconfigRaw: compat.Tsconfig(appDir),
-		Plugins:     []api.Plugin{appModules(ctx, c, env, appDir, nil, scratch, nil)},
-	})
-	if len(compiled.Errors) > 0 {
-		return nil, bundleError(appDir, compiled.Errors[0])
-	}
-	var built struct {
-		Outputs map[string]struct {
-			EntryPoint string `json:"entryPoint"`
-		} `json:"outputs"`
-	}
-	if err := json.Unmarshal([]byte(compiled.Metafile), &built); err != nil {
-		return nil, err
-	}
-	files := map[string]string{}
-	for _, file := range compiled.OutputFiles {
-		files[filepath.Clean(file.Path)] = string(file.Contents)
-	}
-	code := map[string]string{}
-	for out, o := range built.Outputs {
-		code[o.EntryPoint] = files[filepath.Join(appDir, filepath.FromSlash(out))]
-	}
 	delegated := map[string]bool{}
 	for _, key := range page {
-		for _, call := range delegateCalls(code[key]) {
+		for _, call := range delegateCalls(compiled[key].code) {
 			for _, name := range call.names {
 				delegated[name] = true
 			}
 		}
 	}
-	known := map[string]bool{}
-	for _, key := range lazy {
-		if js := code[key]; js != "" && quietCode(withoutDelegated(js, delegated), known) {
+	codes := make([]string, len(lazy))
+	var names []string
+	for i, key := range lazy {
+		codes[i] = withoutDelegated(compiled[key].code, delegated)
+		names = append(names, importedNames(codes[i])...)
+	}
+	known := knownGlobals(names)
+	found := make([]bool, len(lazy))
+	var wg sync.WaitGroup
+	next := make(chan int)
+	for range runtime.GOMAXPROCS(0) {
+		wg.Go(func() {
+			for i := range next {
+				found[i] = codes[i] != "" && quietCode(codes[i], known)
+			}
+		})
+	}
+	for i := range lazy {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	quiet := map[string]bool{}
+	for i, key := range lazy {
+		if found[i] {
 			quiet[key] = true
 		}
 	}
-	return quiet, nil
+	return quiet
 }
 
 // delegateCall is a call of Solid's delegateEvents() at the top of a module,
@@ -169,7 +148,7 @@ const solidWeb = "@solidjs/web"
 // esbuild prints it, is empty once its imports are taken out. A name it
 // imported is then a global, which esbuild keeps a read of, but for one it
 // knows, such as Map: a module that imports such a name is not quiet. known
-// holds what is found of each name.
+// holds those of its names that esbuild knows, as knownGlobals finds them.
 //
 // Solid's template() is pure, as Solid's compiler for Babel marks it: it only
 // returns a function that makes the template's elements when first called.
@@ -179,9 +158,6 @@ func quietCode(code string, known map[string]bool) bool {
 	for _, decl := range importDecl.FindAllString(code, -1) {
 		specifier, items := importItems(decl)
 		for _, item := range items {
-			if _, ok := known[item.local]; !ok {
-				known[item.local] = bareQuiet(item.local+";\n", nil)
-			}
 			if known[item.local] {
 				return false
 			}
@@ -190,12 +166,59 @@ func quietCode(code string, known map[string]bool) bool {
 			}
 		}
 	}
-	return bareQuiet(exportClause.ReplaceAllString(importDecl.ReplaceAllString(code, ""), ""), pure)
+	kept, ok := bareBundle(exportClause.ReplaceAllString(importDecl.ReplaceAllString(code, ""), ""), pure)
+	return ok && kept == ""
 }
 
-// bareQuiet reports whether a bundle that imports the module code, which
-// imports nothing, is empty, with calls of the globals pure dropped too.
-func bareQuiet(code string, pure []string) bool {
+// importedNames are the names the import declarations of the module code,
+// as esbuild prints it, declare.
+func importedNames(code string) []string {
+	var names []string
+	for _, decl := range importDecl.FindAllString(code, -1) {
+		_, items := importItems(decl)
+		for _, item := range items {
+			names = append(names, item.local)
+		}
+	}
+	return names
+}
+
+// knownGlobals reports which of names esbuild knows as globals that reading
+// does nothing, such as Map: it drops a read of those, in one bundle of a
+// read of each.
+func knownGlobals(names []string) map[string]bool {
+	names = slices.Compact(slices.Sorted(slices.Values(names)))
+	var code strings.Builder
+	for _, name := range names {
+		code.WriteString(name + ";\n")
+	}
+	kept, ok := bareBundle(code.String(), nil)
+	if !ok && len(names) > 1 {
+		// One of them breaks the bundle: take them one at a time.
+		known := map[string]bool{}
+		for _, name := range names {
+			maps.Copy(known, knownGlobals([]string{name}))
+		}
+		return known
+	}
+	left := map[string]bool{}
+	for _, name := range identifier.FindAllString(kept, -1) {
+		left[name] = true
+	}
+	known := map[string]bool{}
+	for _, name := range names {
+		known[name] = ok && !left[name]
+	}
+	return known
+}
+
+// identifier is a name in JavaScript, as esbuild prints it.
+var identifier = regexp.MustCompile(`[\p{L}\p{Nl}$_][\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}$]*`)
+
+// bareBundle is what a bundle that imports the module code, which imports
+// nothing, keeps of it, with calls of the globals pure dropped too, and
+// whether it bundles.
+func bareBundle(code string, pure []string) (string, bool) {
 	result := api.Build(api.BuildOptions{
 		EntryPoints: []string{"entry"},
 		Bundle:      true, Write: false,
@@ -222,7 +245,10 @@ func bareQuiet(code string, pure []string) bool {
 	})
 	// Taking the imports out can break a module, as one that exports a name
 	// it imports: it is not known quiet.
-	return len(result.Errors) == 0 && len(result.OutputFiles) == 1 && strings.TrimSpace(string(result.OutputFiles[0].Contents)) == ""
+	if len(result.Errors) > 0 || len(result.OutputFiles) != 1 {
+		return "", false
+	}
+	return strings.TrimSpace(string(result.OutputFiles[0].Contents)), true
 }
 
 // importItem is a name an import declaration imports: name is the exported

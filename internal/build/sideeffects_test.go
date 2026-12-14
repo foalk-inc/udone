@@ -75,7 +75,34 @@ func TestQuietCode(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, quietCode(withoutDelegated(tt.code, map[string]bool{"click": true}), map[string]bool{}))
+			code := withoutDelegated(tt.code, map[string]bool{"click": true})
+
+			quiet := quietCode(code, knownGlobals(importedNames(code)))
+
+			assert.Equal(t, tt.expected, quiet)
+		})
+	}
+}
+
+func TestKnownGlobals(t *testing.T) {
+	tests := map[string]struct {
+		names    []string
+		expected map[string]bool
+	}{
+		"in one bundle": {
+			names:    []string{"Map", "a", "window", "createSignal", "a"},
+			expected: map[string]bool{"Map": true, "a": false, "window": true, "createSignal": false},
+		},
+		"a name that breaks the bundle": {
+			names:    []string{"Map", "yield", "a"},
+			expected: map[string]bool{"Map": true, "yield": false, "a": false},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			known := knownGlobals(tt.names)
+
+			assert.Equal(t, tt.expected, known)
 		})
 	}
 }

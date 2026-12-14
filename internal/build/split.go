@@ -162,13 +162,13 @@ type splitPlan struct {
 // it runs them as it did before; if the entry awaits at the top, all but the
 // entry are a second file, which the entry imports first. Each module only an import() reaches, a lazy
 // one, belongs to the import()s whose modules reach it, its users. Lazy
-// modules with the same users make chunks as lazyChunks divides them: each
-// import() runs its chunks whole, one after another, which runs the modules
-// that are not quiet in the order they would run unbundled, and every module
-// after those it imports. The chunk of a module an import() starts imports,
+// modules make chunks as lazyChunks divides them, mostly of the same users,
+// with sizes, the size of each module's code: each import() runs its chunks
+// whole, one after another, which runs the modules that are not quiet in the
+// order they would run unbundled, and every module after those it imports. The chunk of a module an import() starts imports,
 // first, the chunks that run before its own; one with other users too is
 // started by a chunk of its own that imports them all.
-func plan(meta *metaInputs, entry string, awaits, quiet map[string]bool) (*splitPlan, bool) {
+func plan(meta *metaInputs, entry string, awaits, quiet map[string]bool, sizes map[string]int) (*splitPlan, bool) {
 	page := meta.order(entry, nil)
 	inPage := map[string]bool{}
 	for _, key := range page {
@@ -246,7 +246,28 @@ func plan(meta *metaInputs, entry string, awaits, quiet map[string]bool) (*split
 	for key := range users {
 		deps[key] = slices.DeleteFunc(meta.imports(key, "import-statement"), func(dep string) bool { return inPage[dep] })
 	}
-	chunks, runs := lazyChunks(orders, users, deps, quiet)
+	packages := func(key string) []string {
+		var found []string
+		for _, imp := range meta.Inputs[key].Imports {
+			if imp.External && imp.Kind == "import-statement" {
+				found = append(found, imp.Path)
+			}
+		}
+		return found
+	}
+	g := lazyGraph{orders: orders, users: users, deps: deps, quiet: quiet, sizes: sizes, packages: map[string][]string{}, loaded: map[string]map[string]bool{}}
+	for key := range users {
+		g.packages[key] = packages(key)
+	}
+	for _, start := range lazy {
+		g.loaded[start] = map[string]bool{}
+		for _, key := range slices.Concat(page, orders[start]) {
+			for _, p := range packages(key) {
+				g.loaded[start][p] = true
+			}
+		}
+	}
+	chunks, runs := lazyChunks(g)
 	for _, modules := range chunks {
 		made.chunks = append(made.chunks, chunk{stem: builtName(modules[len(modules)-1]), modules: modules, reexport: -1})
 		for _, key := range modules {
@@ -303,18 +324,31 @@ func (p *splitPlan) bundles(k, owner int) bool {
 	return k == owner && p.page[k]
 }
 
-// exportNames reads, for each module, the names it exports itself and the
-// specifiers it exports everything of, by building them alone.
-func exportNames(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, keys []string) (map[string][]string, map[string][]string, error) {
-	names, stars := map[string][]string{}, map[string][]string{}
+// compiledModule is one of the app's modules as esbuild compiles it alone,
+// as build does but without bundling: its code, and the names it exports.
+type compiledModule struct {
+	code    string
+	exports []string
+}
+
+// compileModules compiles each of the app's modules keys alone, in one
+// esbuild pass, which both quietModules and exportNames read.
+func compileModules(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, keys []string) (map[string]compiledModule, error) {
+	compiled := map[string]compiledModule{}
 	if len(keys) == 0 {
-		return names, stars, nil
+		return compiled, nil
+	}
+	points := make([]api.EntryPoint, len(keys))
+	for i, key := range keys {
+		// Named by index: names that differ only in case, as
+		// PageLoadRecovery.tsx and pageLoadRecovery.ts, would clash on Windows.
+		points[i] = api.EntryPoint{InputPath: key, OutputPath: strconv.Itoa(i)}
 	}
 	scratch := &bundled{imports: map[string]bool{}}
 	result := api.Build(api.BuildOptions{
-		EntryPoints:   keys,
-		AbsWorkingDir: appDir,
-		Outdir:        outDir, Outbase: appDir,
+		EntryPointsAdvanced: points,
+		AbsWorkingDir:       appDir,
+		Outdir:              outDir, Outbase: appDir,
 		Write: false, Metafile: true,
 		Platform: api.PlatformBrowser, Format: api.FormatESModule, Charset: api.CharsetUTF8,
 		LogLevel:    api.LogLevelSilent,
@@ -322,7 +356,7 @@ func exportNames(ctx context.Context, c compiler, env viteenv.Env, appDir, outDi
 		Plugins:     []api.Plugin{appModules(ctx, c, env, appDir, nil, scratch, nil)},
 	})
 	if len(result.Errors) > 0 {
-		return nil, nil, bundleError(appDir, result.Errors[0])
+		return nil, bundleError(appDir, result.Errors[0])
 	}
 	var meta struct {
 		Outputs map[string]struct {
@@ -331,25 +365,38 @@ func exportNames(ctx context.Context, c compiler, env viteenv.Env, appDir, outDi
 		} `json:"outputs"`
 	}
 	if err := json.Unmarshal([]byte(result.Metafile), &meta); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	code := map[string]string{}
+	files := map[string]string{}
 	for _, file := range result.OutputFiles {
-		code[filepath.Clean(file.Path)] = string(file.Contents)
+		files[filepath.Clean(file.Path)] = string(file.Contents)
 	}
 	for out, o := range meta.Outputs {
-		names[o.EntryPoint] = slices.Sorted(slices.Values(o.Exports))
-		for _, m := range starExport.FindAllStringSubmatch(code[filepath.Join(appDir, filepath.FromSlash(out))], -1) {
-			var specifier string
-			if err := json.Unmarshal([]byte(m[1]), &specifier); err != nil {
-				return nil, nil, err
-			}
-			stars[o.EntryPoint] = append(stars[o.EntryPoint], specifier)
+		compiled[o.EntryPoint] = compiledModule{
+			code:    files[filepath.Join(appDir, filepath.FromSlash(out))],
+			exports: slices.Sorted(slices.Values(o.Exports)),
 		}
 	}
+	return compiled, nil
+}
+
+// exportNames reads, for each module of keys, the names it exports itself
+// and the specifiers it exports everything of, from what compileModules
+// compiled.
+func exportNames(compiled map[string]compiledModule, keys []string) (map[string][]string, map[string][]string, error) {
+	names, stars := map[string][]string{}, map[string][]string{}
 	for _, key := range keys {
-		if _, ok := names[key]; !ok {
+		m, ok := compiled[key]
+		if !ok {
 			return nil, nil, fmt.Errorf("%s: could not read what it exports", key)
+		}
+		names[key] = m.exports
+		for _, found := range starExport.FindAllStringSubmatch(m.code, -1) {
+			var specifier string
+			if err := json.Unmarshal([]byte(found[1]), &specifier); err != nil {
+				return nil, nil, err
+			}
+			stars[key] = append(stars[key], specifier)
 		}
 	}
 	return names, stars, nil
@@ -602,11 +649,27 @@ func splitStyles(meta *metaInputs, made *splitPlan, entry string) (page []string
 // its content, as the other files bundle writes, and the chunks import each
 // other through the import map, by made.mapped.
 func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, entry string, meta *metaInputs, made *bundled) (bool, error) {
-	quiet, err := quietModules(ctx, c, env, appDir, outDir, meta, entry, made.awaits[entry])
+	page := meta.order(entry, nil)
+	var keys []string
+	lazy := false
+	for _, key := range slices.Sorted(maps.Keys(meta.Inputs)) {
+		if appModule(key) {
+			keys = append(keys, key)
+			lazy = lazy || !slices.Contains(page, key)
+		}
+	}
+	if !lazy {
+		return false, nil
+	}
+	compiled, err := compileModules(ctx, c, env, appDir, outDir, keys)
 	if err != nil {
 		return false, err
 	}
-	p, ok := plan(meta, entry, made.awaits, quiet)
+	sizes := map[string]int{}
+	for key, m := range compiled {
+		sizes[key] = len(m.code)
+	}
+	p, ok := plan(meta, entry, made.awaits, quietModules(meta, entry, made.awaits[entry], compiled), sizes)
 	if !ok {
 		return false, nil
 	}
@@ -614,7 +677,7 @@ func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, ent
 	for _, ch := range p.chunks {
 		exported = append(exported, ch.exports...)
 	}
-	names, stars, err := exportNames(ctx, c, env, appDir, outDir, exported)
+	names, stars, err := exportNames(compiled, exported)
 	if err != nil {
 		return false, err
 	}

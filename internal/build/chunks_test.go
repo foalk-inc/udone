@@ -20,18 +20,23 @@ import (
 
 // testMeta is the metafile of an app whose module graph is graph: each
 // module, by its name below src without .ts, imports the modules listed, in
-// order, by name, or by import() for a name after "import:".
+// order, by name, or by import() for a name after "import:", or the package
+// named after "package:".
 func testMeta(tb testing.TB, graph map[string]string) *metaInputs {
 	tb.Helper()
 	inputs := map[string]any{}
 	for name, imports := range graph {
-		var listed []map[string]string
+		var listed []map[string]any
 		for _, imp := range strings.Fields(imports) {
+			if pkg, ok := strings.CutPrefix(imp, "package:"); ok {
+				listed = append(listed, map[string]any{"path": pkg, "kind": "import-statement", "external": true})
+				continue
+			}
 			kind := "import-statement"
 			if target, ok := strings.CutPrefix(imp, "import:"); ok {
 				kind, imp = "dynamic-import", target
 			}
-			listed = append(listed, map[string]string{"path": testKey(imp), "kind": kind})
+			listed = append(listed, map[string]any{"path": testKey(imp), "kind": kind})
 		}
 		inputs[testKey(name)] = map[string]any{"imports": listed}
 	}
@@ -122,8 +127,9 @@ func histories(names []string) [][]string {
 }
 
 // assertKeepsOrder asserts that, under every history, the chunks of the plan
-// for graph run each module after those it imports, and the modules not in
-// quiet in the order the browser runs them unbundled.
+// for graph run each module once, after those it imports, every module the
+// browser runs unbundled, and the modules not in quiet in the order it runs
+// them. They may run quiet modules the browser does not run yet.
 func assertKeepsOrder(t *testing.T, meta *metaInputs, p *splitPlan, quiet map[string]bool) {
 	t.Helper()
 	var starts []string
@@ -137,7 +143,11 @@ func assertKeepsOrder(t *testing.T, meta *metaInputs, p *splitPlan, quiet map[st
 	for _, history := range histories(starts) {
 		planned := runPlanned(t, meta, p, testKey("main"), history)
 		unbundled := runUnbundled(meta, testKey("main"), history)
-		assert.ElementsMatch(t, unbundled, planned, "history %v", history)
+		assert.Subset(t, planned, unbundled, "history %v", history)
+		assert.Len(t, slices.Compact(slices.Sorted(slices.Values(planned))), len(planned), "history %v: a module runs twice", history)
+		for _, key := range planned {
+			assert.True(t, quiet[key] || slices.Contains(unbundled, key), "history %v: %s runs, which is not quiet", history, key)
+		}
 		assert.Equal(t, loud(unbundled), loud(planned), "history %v", history)
 		for i, key := range planned {
 			for _, dep := range meta.imports(key, "import-statement") {
@@ -246,7 +256,95 @@ func TestPlan_Quiet(t *testing.T) {
 				quiet[testKey(name)] = true
 			}
 
-			p, ok := plan(meta, testKey("main"), nil, quiet)
+			p, ok := plan(meta, testKey("main"), nil, quiet, nil)
+
+			require.True(t, ok)
+			assert.Equal(t, tt.expected, lazyNames(p))
+			assertKeepsOrder(t, meta, p, quiet)
+		})
+	}
+}
+
+func TestPlan_Across(t *testing.T) {
+	// q2 is used by A, B and C, q1 by A and B only, so C would run q1 too.
+	shared := map[string]string{
+		"main": "import:A import:B import:C",
+		"A":    "q1 q2", "B": "q1 q2", "C": "q2", "q1": "", "q2": "",
+	}
+	tests := map[string]struct {
+		graph    map[string]string
+		quiet    []string
+		sizes    map[string]int
+		expected [][]string
+	}{
+		"small quiet chunks that routes run together merge": {
+			graph:    shared,
+			quiet:    []string{"q1", "q2"},
+			sizes:    map[string]int{"q1": wasteBound, "q2": 10 * wasteBound},
+			expected: [][]string{{"A"}, {"B"}, {"C"}, {"q1", "q2"}},
+		},
+		"a route would run more than wasteBound it does not use": {
+			graph:    shared,
+			quiet:    []string{"q1", "q2"},
+			sizes:    map[string]int{"q1": wasteBound + 1},
+			expected: [][]string{{"A"}, {"B"}, {"C"}, {"q1"}, {"q2"}},
+		},
+		"a module that runs code runs only for its own users": {
+			graph:    shared,
+			quiet:    []string{"q2"},
+			expected: [][]string{{"A"}, {"B"}, {"C"}, {"q1"}, {"q2"}},
+		},
+		"a quiet module joins one that runs code, of more users": {
+			graph:    shared,
+			quiet:    []string{"q1"},
+			expected: [][]string{{"A"}, {"B"}, {"C"}, {"q1", "q2"}},
+		},
+		"a quiet module whose import runs code stays with its users": {
+			graph: map[string]string{
+				"main": "import:A import:B import:C",
+				"A":    "q1 q2 d", "B": "q1 q2 d", "C": "q2", "q1": "d", "q2": "", "d": "",
+			},
+			quiet:    []string{"q1", "q2"},
+			expected: [][]string{{"A"}, {"B"}, {"C"}, {"d", "q1"}, {"q2"}},
+		},
+		"a quiet module imports a package the other route does not load": {
+			graph: map[string]string{
+				"main": "import:A import:B import:C",
+				"A":    "q1 q2", "B": "q1 q2", "C": "q2", "q1": "package:chart", "q2": "",
+			},
+			quiet:    []string{"q1", "q2"},
+			expected: [][]string{{"A"}, {"B"}, {"C"}, {"q1"}, {"q2"}},
+		},
+		"a quiet module imports a package the page loads": {
+			graph: map[string]string{
+				"main": "package:chart import:A import:B import:C",
+				"A":    "q1 q2", "B": "q1 q2", "C": "q2", "q1": "package:chart", "q2": "",
+			},
+			quiet:    []string{"q1", "q2"},
+			expected: [][]string{{"A"}, {"B"}, {"C"}, {"q1", "q2"}},
+		},
+		"a chunk with a module an import() starts stays as it is": {
+			graph: map[string]string{
+				"main": "import:A import:B",
+				"A":    "q", "B": "q", "q": "",
+			},
+			quiet:    []string{"A", "B", "q"},
+			expected: [][]string{{"A"}, {"B"}, {"q"}},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			meta := testMeta(t, tt.graph)
+			quiet := map[string]bool{}
+			for _, name := range tt.quiet {
+				quiet[testKey(name)] = true
+			}
+			sizes := map[string]int{}
+			for name, size := range tt.sizes {
+				sizes[testKey(name)] = size
+			}
+
+			p, ok := plan(meta, testKey("main"), nil, quiet, sizes)
 
 			require.True(t, ok)
 			assert.Equal(t, tt.expected, lazyNames(p))
@@ -292,7 +390,7 @@ func TestPlan_KeepsOrder(t *testing.T) {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			meta := testMeta(t, graph)
 
-			p, ok := plan(meta, testKey("main"), nil, quiet)
+			p, ok := plan(meta, testKey("main"), nil, quiet, nil)
 
 			require.True(t, ok, "graph %v", graph)
 			assertKeepsOrder(t, meta, p, quiet)
