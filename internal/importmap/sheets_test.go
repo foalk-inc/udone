@@ -25,6 +25,10 @@ func TestMap_Sheet(t *testing.T) {
 			css:  "@import url('greet/style.css') layer(base) screen;\n@import url(greet/style.css);",
 			want: "@import url('/npm/greet@1.0.0/style.css') layer(base) screen;\n@import url(/npm/greet@1.0.0/style.css);",
 		},
+		"upper case, as CSS allows": {
+			css:  `@IMPORT "greet/style.css"; @import URL('greet/style.css');`,
+			want: `@IMPORT "/npm/greet@1.0.0/style.css"; @import URL('/npm/greet@1.0.0/style.css');`,
+		},
 		"what the browser loads as written": {
 			css:  `@import "./a.css"; @import "/src/b.css"; @import "https://example.com/c.css"; @import "theme.css"; p { background: url(greet/style.css) }`,
 			want: `@import "./a.css"; @import "/src/b.css"; @import "https://example.com/c.css"; @import "theme.css"; p { background: url(greet/style.css) }`,
@@ -36,7 +40,7 @@ func TestMap_Sheet(t *testing.T) {
 		"a sheet the record does not have": {
 			css:  `@import "other/style.css"; @import "greet/style.css";`,
 			want: `@import "other/style.css"; @import "/npm/greet@1.0.0/style.css";`,
-			err:  `src/style.css imports "other/style.css", which js.importmap.json does not list as a style sheet; run udone tidy`,
+			err:  `src/style.css imports "other/style.css", which is neither a file beside it nor a style sheet in js.importmap.json; if it is a package's, run udone tidy`,
 		},
 	}
 	for name, tt := range tests {

@@ -16,8 +16,9 @@ import (
 )
 
 // importRule finds the URL of each @import in a style sheet, in one of the
-// groups: url("a"), url('a'), url(a), "a" or 'a'.
-var importRule = regexp.MustCompile(`@import\s*(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^"'\s)]+))\s*\)|"([^"]*)"|'([^']*)')`)
+// groups: url("a"), url('a'), url(a), "a" or 'a'. CSS reads at-rule and
+// function names without regard to case, so @IMPORT and URL() count too.
+var importRule = regexp.MustCompile(`(?i)@import\s*(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^"'\s)]+))\s*\)|"([^"]*)"|'([^']*)')`)
 
 // cssComment is a comment in a style sheet.
 var cssComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
@@ -100,7 +101,7 @@ func sheetImport(appDir, pkgDir string, args api.OnResolveArgs) (result api.OnRe
 	if packageImport(app, name, args.Path) {
 		if pkgDir != "" {
 			if info, err := os.Stat(filepath.Join(pkgDir, filepath.FromSlash(PackageName(args.Path)))); err != nil || !info.IsDir() {
-				return external, true, fmt.Errorf("%s imports %q, which no locked package provides", name, args.Path)
+				return external, true, fmt.Errorf("%s imports %q, which is neither a file beside it nor a sheet of a locked package", name, args.Path)
 			}
 		}
 		return api.OnResolveResult{}, true, nil // resolved as a package
@@ -142,7 +143,7 @@ func (r *Map) Sheet(app fs.FS, name string, css []byte, url func(file string) st
 		}
 		file, _, ok := r.Style(specifier)
 		if !ok {
-			errs = append(errs, fmt.Errorf("%s imports %q, which js.importmap.json does not list as a style sheet; run udone tidy", name, specifier))
+			errs = append(errs, fmt.Errorf("%s imports %q, which is neither a file beside it nor a style sheet in js.importmap.json; if it is a package's, run udone tidy", name, specifier))
 			continue
 		}
 		out = append(append(out, css[last:start]...), url(file)...)
