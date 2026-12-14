@@ -1,5 +1,6 @@
 {
   "lock": "d39f01e5bbe0c334",
+  "reqs": "9bdb9f5ef35557a9",
   "plugins": [
     "preact"
   ],
