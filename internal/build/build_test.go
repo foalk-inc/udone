@@ -961,16 +961,16 @@ func TestBuild_SheetImportsPackageSheet(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
+			dirs, err := filepath.Glob(filepath.Join(out, "udone", "npm", "????????"))
 			require.NoError(t, err)
 			require.Len(t, dirs, 1)
 			dir := filepath.Base(dirs[0])
-			assert.FileExists(t, filepath.Join(dirs[0], "greet@1.0.0", "font.woff2"))
+			assert.FileExists(t, filepath.Join(dirs[0], "greet", "1.0.0", "font.woff2"))
 			_, style := readHashed(t, out, "src/style.css")
-			assert.Contains(t, style, `@import"../`+escapeAt(`@udone/npm/`+dir+`/greet@1.0.0/style.css`)+`";`)
+			assert.Contains(t, style, `@import"../udone/npm/`+dir+`/greet/1.0.0/style.css";`)
 			fonts, err := os.ReadFile(filepath.Join(out, "src", "base", "fonts.css"))
 			require.NoError(t, err)
-			assert.Contains(t, string(fonts), `@import"../../`+escapeAt(`@udone/npm/`+dir+`/greet@1.0.0/style.css`)+`";`)
+			assert.Contains(t, string(fonts), `@import"../../udone/npm/`+dir+`/greet/1.0.0/style.css";`)
 		})
 	}
 }
