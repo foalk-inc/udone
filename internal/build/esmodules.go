@@ -173,7 +173,8 @@ func joinESModules(codes map[string][]byte, made *importmap.Map, shake *shaker) 
 	wg.Go(func() {
 		for _, j := range joins {
 			if specifier, ok := wrappers[j.module]; ok {
-				j.code, j.err = wrapperModule(specifier, made.Barrels[specifier], modules[j.module], published, made, nil)
+				b := made.Barrels[specifier]
+				j.code, j.err = wrapperModule(specifier, b, wrapperFiles(b, made), modules[j.module], published, made, nil)
 			}
 		}
 	})
@@ -340,13 +341,14 @@ func esModule(module string, joined []string, codes map[string][]byte, made *imp
 }
 
 // wrapperModule bundles the wrapper b with the files joined to it, from their
-// code in codes. The wrapper is not below the package files, so it imports
+// code in codes; files are the files it imports, by specifier, as
+// wrapperFiles gives them before the map names the joined ones no more. The wrapper is not below the package files, so it imports
 // any other file of the record by a specifier, which it adds to the map. The
 // files' legal comments go once each at the end: a package's icons each
 // carry the same.
-func wrapperModule(specifier string, b importmap.Barrel, joined []string, codes map[string][]byte, made *importmap.Map, sh *shape) ([]byte, error) {
+func wrapperModule(specifier string, b importmap.Barrel, files map[string]string, joined []string, codes map[string][]byte, made *importmap.Map, sh *shape) ([]byte, error) {
 	var mu sync.Mutex
-	return joinModule(importmap.BarrelPath(specifier), []byte(b.Module), wrapperFiles(b, made), joined, codes, made, api.LegalCommentsEndOfFile, sh, func(target string) (string, error) {
+	return joinModule(importmap.BarrelPath(specifier), []byte(b.Module), files, joined, codes, made, api.LegalCommentsEndOfFile, sh, func(target string) (string, error) {
 		specifier, err := importmap.FileSpecifier(target)
 		if err != nil {
 			return "", err
