@@ -36,7 +36,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -374,11 +376,14 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	jsxSource := importmap.JSXImportSource(runtime) // for the types
 	var development, production compiler
 	if cfg.command != "env" && cfg.command != "check" {
-		development, err = compilerFor(declared, h, false)
+		// The pack of one app, by its directory, as a build keeps its own.
+		sum := sha256.Sum256([]byte(appDir))
+		devPack := filepath.Join(cacheDir, "compiled", hex.EncodeToString(sum[:8])+".dev.pack")
+		development, err = compilerFor(declared, h, false, devPack)
 		if err != nil {
 			return err
 		}
-		production, err = compilerFor(declared, h, true)
+		production, err = compilerFor(declared, h, true, "")
 		if err != nil {
 			return err
 		}
@@ -641,8 +646,9 @@ type compiler interface {
 // compilerFor picks the TSX compiler for the runtime plugin of m, for
 // production or development. With none, TSX only loses its types. With the
 // react-refresh plugin the development compiler registers components for Fast
-// Refresh.
-func compilerFor(m npm.Manifest, h *wasm.Helper, production bool) (compiler, error) {
+// Refresh. The Solid compiler for development keeps what it compiles in the
+// file devPack.
+func compilerFor(m npm.Manifest, h *wasm.Helper, production bool, devPack string) (compiler, error) {
 	runtime, err := importmap.Runtime(m.Udone.Plugins)
 	if err != nil {
 		return nil, err
@@ -651,7 +657,7 @@ func compilerFor(m npm.Manifest, h *wasm.Helper, production bool) (compiler, err
 		if production {
 			return h.Production(), nil
 		}
-		return h, nil
+		return h.Development(devPack), nil
 	}
 	return jsx.Compiler{
 		ImportSource: importmap.JSXImportSource(runtime),
