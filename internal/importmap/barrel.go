@@ -24,7 +24,8 @@ import (
 // apart, so the files the wrapper imports are the ones a bundler would keep.
 // The entry may have code of its own too, as lucide's does: "sideEffects":
 // false is what makes skipping it safe, for its code has nothing to run that
-// an app importing only the names it re-exports could miss. An app that
+// an app importing only the names it re-exports could miss, as long as that
+// code does not use those names, such as by Menu.Item = MenuItem. An app that
 // imports a name the entry defines itself loads the entry, which imports
 // every file it re-exports, so the package loads as published then. The
 // package files stay as published.
@@ -49,6 +50,10 @@ var (
 	// file. A name as a string literal is left out, so that the name loads
 	// from the entry.
 	fileImport = regexp.MustCompile(`import\s*([^"'();]*?)\s*from\s*"(` + barrelFile + `[^"]*)"`)
+	// namespaceGetters matches esbuild's call that gives the entry's
+	// namespace object, which it makes for export * from, a getter for each
+	// name, as __export(ns,{A:()=>a}).
+	namespaceGetters = regexp.MustCompile(`\b__export\([\w$]+,\{[^{}]*\}\)`)
 	// lastExport matches the export that ends esbuild's output.
 	lastExport = regexp.MustCompile(`export\s*\{([^{}]*)\}\s*;?\s*$`)
 )
@@ -207,7 +212,9 @@ func reexports(pkgDir, specifier, source string, conditions []string, define map
 // file, as the specifier by which a wrapper imports it, and the name the file
 // exports, or wholeModule for its namespace. The file is "" for a name the
 // entry defines itself, as code of its own or through export * from, which
-// esbuild cannot follow into a file it leaves unbundled.
+// esbuild cannot follow into a file it leaves unbundled, and for a name the
+// entry's code uses, such as by Menu.Item = MenuItem: the wrapper would skip
+// what that code does to it.
 type origin struct{ file, name string }
 
 // exportsOf reads, from esbuild's output, where each name it exports comes
@@ -220,22 +227,47 @@ func exportsOf(output string) map[string]origin {
 		}
 	}
 	exports := map[string]origin{}
-	if last := lastExport.FindStringSubmatch(output); last != nil {
-		for item := range strings.SplitSeq(last[1], ",") {
-			local, exported, renamed := strings.Cut(strings.TrimSpace(item), " as ")
-			if !renamed {
-				exported = local
-			}
-			exports[exported] = bound[local]
+	last := lastExport.FindStringSubmatchIndex(output)
+	if last == nil {
+		return exports
+	}
+	// The entry's code is what remains without the imports of files, the
+	// export, and the getters esbuild makes for export * from. A file whose
+	// local name it mentions, even in a string, counts as used, for the code
+	// could change what the file exports through any of its names.
+	code := fileImport.ReplaceAllString(output[:last[0]], ";")
+	code = namespaceGetters.ReplaceAllString(code, ";")
+	used := map[string]bool{} // files, by the specifier
+	for local, o := range bound {
+		if mentions(code, local) {
+			used[o.file] = true
+		}
+	}
+	for item := range strings.SplitSeq(output[last[2]:last[3]], ",") {
+		local, exported, renamed := strings.Cut(strings.TrimSpace(item), " as ")
+		if !renamed {
+			exported = local
+		}
+		if o := bound[local]; !used[o.file] {
+			exports[exported] = o
+		} else {
+			exports[exported] = origin{}
 		}
 	}
 	return exports
 }
 
+// mentions reports whether code has the identifier name, not as part of a
+// longer one.
+func mentions(code, name string) bool {
+	return regexp.MustCompile(`(?:^|[^\w$])` + regexp.QuoteMeta(name) + `(?:[^\w$]|$)`).MatchString(code)
+}
+
 // wrapper is the module that re-exports what esbuild's output for an entry
 // exports, each name from the package file it comes from. It reports false
-// when the entry defines a name itself, for the wrapper would have to load
-// the entry, which imports every file it re-exports.
+// when the entry defines a name itself, or its code uses one, as by
+// Menu.Item = MenuItem: the wrapper would have to load the entry, which
+// imports every file it re-exports.
 func wrapper(output string) (string, bool) {
 	exports := exportsOf(output)
 	byFile := map[string][]string{} // what each file exports, as name as exported
