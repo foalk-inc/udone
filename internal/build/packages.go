@@ -21,8 +21,8 @@ import (
 	"github.com/foalk-inc/udone/internal/importmap"
 )
 
-// hostPackages writes every package file of made, minified, below
-// @udone/npm/<hash>/ in outDir, with the same "name@version/path" layout as
+// hostPackages minifies every package file of made, for hostedPackages.write
+// to write below @udone/npm/<hash>/ in the output, with the same "name@version/path" layout as
 // the CDN, so that the page loads its packages from its own origin. Each
 // file is read from the unpacked tree in pkgDir and must have the hash the
 // record gives it, the hash of the file as published; the map it returns
@@ -44,41 +44,42 @@ import (
 //
 // Minifying keeps what esbuild calls legal comments, such as React's
 // @license header. Files that are not JavaScript are copied as they are.
-func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map) (dir string, hosted *importmap.Map, err error) {
+func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackages, error) {
 	files := slices.Sorted(maps.Keys(made.Integrity))
 	codes := make(map[string][]byte, len(files))
 	bodies := map[string][]byte{} // each CommonJS file's code, minified
 	for _, file := range files {
 		treePath, err := importmap.TreePath(file)
 		if err != nil {
-			return "", nil, fmt.Errorf("package file %s: %w", file, err)
+			return nil, fmt.Errorf("package file %s: %w", file, err)
 		}
 		source, err := os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(treePath)))
 		if err != nil {
-			return "", nil, fmt.Errorf("package file %s: %w", file, err)
+			return nil, fmt.Errorf("package file %s: %w", file, err)
 		}
 		if integrity(source) != made.Integrity[file] {
-			return "", nil, fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and build again", file, pkgDir)
+			return nil, fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and build again", file, pkgDir)
 		}
 		_, commonJS := made.Requires[file]
 		if !commonJS || !isScript(file) {
 			if codes[file], err = m.minify(file, source, api.FormatESModule); err != nil {
-				return "", nil, err
+				return nil, err
 			}
 			continue
 		}
 		// Minified first on its own, where process.env.NODE_ENV is replaced:
 		// in the function commonJSModule puts it in, process is a parameter.
 		if bodies[file], err = m.minify(file, source, api.FormatCommonJS); err != nil {
-			return "", nil, err
+			return nil, err
 		}
 	}
-	hosted = withoutForwarders(made, bodies)
+	hosted := withoutForwarders(made, bodies)
 	required := requiredFiles(hosted)
 	modules := joinedFiles(hosted)
 	for file, joined := range modules {
+		var err error
 		if codes[file], err = commonJSModule(m, append([]string{file}, joined...), bodies, hosted, required[file]); err != nil {
-			return "", nil, err
+			return nil, err
 		}
 	}
 	// A file joined to another's module is no file of the output.
@@ -90,7 +91,7 @@ func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map) (dir s
 	}
 	removed, err := joinESModules(codes, hosted)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	for _, f := range removed {
 		delete(hosted.Integrity, f)
@@ -115,14 +116,32 @@ func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map) (dir s
 		whole.Write(fmt.Appendf(nil, "%s\x00%d\x00", file, len(codes[file])))
 		whole.Write(codes[file])
 	}
-	dir = udone + "/npm/" + hex.EncodeToString(whole.Sum(nil)[:4]) + "/"
+	dir := udone + "/npm/" + hex.EncodeToString(whole.Sum(nil)[:4]) + "/"
 	for file, code := range codes {
 		hosted.Integrity[file] = integrity(code)
-		if err := writeFile(outDir, dir+file, string(code)); err != nil {
-			return "", nil, err
+	}
+	return &hostedPackages{dir: dir, made: hosted, codes: codes}, nil
+}
+
+// hostedPackages is what hostPackages made.
+type hostedPackages struct {
+	// dir holds the package files, relative to the output, with a trailing
+	// slash.
+	dir string
+	// made is the record of the files as written.
+	made *importmap.Map
+	// codes are the files to write below dir, by their path there.
+	codes map[string][]byte
+}
+
+// write writes the package files of h into outDir.
+func (h *hostedPackages) write(outDir string) error {
+	for file, code := range h.codes {
+		if err := writeFile(outDir, h.dir+file, string(code)); err != nil {
+			return err
 		}
 	}
-	return dir, hosted, nil
+	return nil
 }
 
 // forwarder matches the minified code of a CommonJS file that only replaces

@@ -67,6 +67,16 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if err != nil {
 		return nil, err
 	}
+	// The packages are minified meanwhile: they need nothing of the bundle,
+	// which leaves cores idle. Their errors come after the bundle's, as
+	// they would if they were minified after it.
+	var hosted *hostedPackages
+	var hostErr error
+	var minifying sync.WaitGroup
+	minifying.Go(func() {
+		hosted, hostErr = hostPackages(pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
+	})
+	defer minifying.Wait()
 	// The bundle finds the packages the app imports, which spares a walk of
 	// the app's modules to check the record, but for when it cannot tell, or
 	// fails: then the walk's error comes first, as it would without the
@@ -92,28 +102,52 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if err := scripts.write(outDir); err != nil {
 		return nil, err
 	}
-	dir, packages, err := hostPackages(outDir, pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
-	if err != nil {
+	minifying.Wait()
+	if hostErr != nil {
+		return nil, hostErr
+	}
+	if err := hosted.write(outDir); err != nil {
 		return nil, err
 	}
+	dir, packages := hosted.dir, hosted.made
 	own, err := writeModules(outDir, dir, packages)
 	if err != nil {
 		return nil, err
 	}
-	head, err := packages.Head("./"+dir, own.url, "production")
+	packageURL := func(file string) string { return href(dir + file) }
+	head, err := packages.Head(packageURL, own.url, "production")
 	if err != nil {
 		return nil, err
 	}
-	head += preloads("./"+dir, scripts, packages, own)
-	sheetOf := func(specifier string) (href, integrity string, ok bool) {
+	head += preloads(packageURL, scripts, packages, own)
+	sheetOf := func(specifier string) (url, integrity string, ok bool) {
 		file, integrity, ok := packages.Style(specifier)
-		return "./" + dir + file, integrity, ok
+		return packageURL(file), integrity, ok
+	}
+	app := os.DirFS(appDir)
+	sheetImports := func(name string, css []byte) ([]byte, error) {
+		return packages.Sheet(app, name, css, func(file string) string { return relativeURL(path.Dir(name), dir+file) })
 	}
 	sheets := sheetJoiner{appDir: appDir, pkgDir: pkgDir, dir: dir, made: &made.Production}
-	if err := copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf, sheets); err != nil {
+	var unjoined []string
+	joinSheet := func(name string) ([]byte, error) {
+		css, hoisted, err := sheets.join(name)
+		if err != nil || hoisted == "" {
+			return css, err
+		}
+		unjoined = append(unjoined, fmt.Sprintf("%s keeps its @imports, for joining them would move its @import of %q ahead of rules that come before it", name, hoisted))
+		if css, err = os.ReadFile(filepath.Join(appDir, filepath.FromSlash(name))); err != nil {
+			return nil, err
+		}
+		if css, err = sheetImports(name, css); err != nil {
+			return nil, err
+		}
+		return minifiedSheet(name, css)
+	}
+	if err := copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf, sheetImports, joinSheet, sheets); err != nil {
 		return nil, err
 	}
-	return env.Unset(), nil
+	return append(env.Unset(), unjoined...), nil
 }
 
 // preloads declares up front the modules the page loads whatever it does: the
@@ -121,9 +155,9 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 // which the record lists with their hashes, so that the browser need not find
 // them one import at a time. That includes udone's own modules, the wrappers
 // of barrels, and the CommonJS files, which hostPackages made modules; those
-// the record lists to fetch. Package files are below prefix. The page's own
-// scripts need no preload.
-func preloads(prefix string, scripts *bundled, made *importmap.Map, own ownModules) string {
+// the record lists to fetch. packageURL gives the URL of a package file. The
+// page's own scripts need no preload.
+func preloads(packageURL func(file string) string, scripts *bundled, made *importmap.Map, own ownModules) string {
 	var b strings.Builder
 	link := func(href, integrity string) {
 		b.WriteString(`<link rel="modulepreload" href="` + html.EscapeString(href) + `"`)
@@ -133,16 +167,16 @@ func preloads(prefix string, scripts *bundled, made *importmap.Map, own ownModul
 		b.WriteString(">")
 	}
 	if !slices.Contains(slices.Collect(maps.Values(scripts.entries)), scripts.script) {
-		link("./"+scripts.script, "")
+		link(href(scripts.script), "")
 	}
 	for _, specifier := range slices.Sorted(maps.Keys(made.Barrels)) {
 		link(own.url(importmap.BarrelPath(specifier)), "")
 	}
 	for _, file := range made.Preload {
-		link(prefix+file, made.Integrity[file])
+		link(packageURL(file), made.Integrity[file])
 	}
 	for _, file := range made.Fetch {
-		link(prefix+file, made.Integrity[file])
+		link(packageURL(file), made.Integrity[file])
 	}
 	return b.String()
 }
@@ -162,7 +196,24 @@ type ownModules map[string]string
 
 // url is the URL of the module at path, relative to the page.
 func (o ownModules) url(path string) string {
-	return "./" + udone + "/" + o[path]
+	return href(udone + "/" + o[path])
+}
+
+// href is the URL, relative to the page, of the file at name, relative to
+// the output.
+func href(name string) string {
+	return "./" + escapeAt(name)
+}
+
+// escapeAt writes each @ of a URL's path as %40, as a package's name and
+// version and udone's own directory have one. A host may answer a path with
+// @ by redirecting to the same path with %40, as Cloudflare's static assets
+// do, and the browser then holds a module fetched through the redirect apart
+// from the same module imported by its other URL: it runs twice, and React
+// fails with two copies of itself. A URL with %40 is never redirected, and
+// every host serves it the same file.
+func escapeAt(p string) string {
+	return strings.ReplaceAll(p, "@", "%40")
 }
 
 // writeModules writes udone's own modules: a module per style sheet a
@@ -201,14 +252,16 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 // it by that. index.html also links each style sheet the bundled modules
 // import, so that the page is styled when it first shows; sheetOf gives the
 // URL and integrity of a package's, by the specifier the app imports it by.
-// A plain style sheet is what sheets joins for it: the sheet, minified,
-// with the sheets it @imports joined in.
+// A CSS module's @imports of packages' sheets are pointed at their files by
+// sheetImports, as importmap.Map.Sheet does. A plain style sheet is what
+// joinSheet gives for it: the sheet, minified, with the sheets it @imports
+// joined in where that keeps their order.
 //
 // The @font-face rules of such a sheet, and of a package's sheet a bundled
-// module imports, are written to a sheet of their own when splitFaces can take
-// them out, which the head preloads and the end of the body links: see
-// faceLinks.
-func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheets sheetJoiner) error {
+// module imports, which sheets joins, are written to a sheet of their own when
+// splitFaces can take them out, which the head preloads and the end of the
+// body links: see faceLinks.
+func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports func(name string, css []byte) ([]byte, error), joinSheet func(name string) ([]byte, error), sheets sheetJoiner) error {
 	written := map[string]string{} // output file -> the app file it came from
 	for entry := range scripts.entries {
 		// bundle names the entry's file by its content, but the entry's
@@ -221,7 +274,16 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 	styleModules := map[string]bool{}     // style sheets a copied module imports
 	faces := map[string]faceSheet{}       // sheet, as in scripts.styles -> the @font-face rules taken out of it
 	app := os.DirFS(appDir)
-	err := filepath.WalkDir(appDir, func(name string, entry fs.DirEntry, err error) error {
+	// The @font-face rules are taken out of the sheets of a page that shows
+	// something before its scripts run, but for a sheet the page links under
+	// a media condition.
+	source, err := os.ReadFile(filepath.Join(appDir, "index.html"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	splits := staticContent(string(source))
+	_, conditioned := linkedSheets(string(source))
+	err = filepath.WalkDir(appDir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -270,7 +332,9 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 			if err != nil {
 				return err
 			}
-			content = []byte(css)
+			if content, err = sheetImports(slashRel, []byte(css)); err != nil {
+				return err
+			}
 		case usesTailwind:
 			if styles == nil {
 				return tailwind.NotEnabled(slashRel)
@@ -279,11 +343,14 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 				return err
 			}
 		case sheet:
-			if content, err = sheets.join(slashRel); err != nil {
+			if content, err = joinSheet(slashRel); err != nil {
 				return err
 			}
 			// The page links what is left; the sheet's own name, which a
 			// module may import it by, serves all of it.
+			if !splits || slices.Contains(conditioned, slashRel) {
+				break
+			}
 			rest, faceRules := splitFaces(string(content))
 			if faceRules != "" {
 				faces[slashRel] = faceSheet{file: contentName(strings.TrimSuffix(slashRel, ".css")+".fonts.css", faceRules)}
@@ -346,7 +413,7 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 	if page == nil {
 		return nil
 	}
-	linked := linkedSheets(string(page))
+	linked, _ := linkedSheets(string(page))
 	ordered := slices.Clone(linked) // the sheets the page links, in its order, as in scripts.styles
 	for _, sheet := range scripts.styles {
 		if specifier, ok := strings.CutPrefix(sheet, packageSheet); ok {
@@ -354,9 +421,12 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 			if !ok {
 				return fmt.Errorf("the app imports %q, which js.importmap.json does not list as a style sheet; run udone tidy", specifier)
 			}
-			rest, split, err := splitPackageSheet(sheets, outDir, specifier)
-			if err != nil {
-				return err
+			var rest faceSheet
+			var split *faceSheet
+			if splits {
+				if rest, split, err = splitPackageSheet(sheets, outDir, specifier); err != nil {
+					return err
+				}
 			}
 			if split != nil {
 				faces[sheet] = *split
@@ -376,7 +446,7 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 			if !ok {
 				built = sheet
 			}
-			head += `<link rel="stylesheet" href="./` + html.EscapeString(built) + `">`
+			head += `<link rel="stylesheet" href="` + html.EscapeString(href(built)) + `">`
 		}
 	}
 	var faceSheets []faceSheet // the @font-face rules of the sheets the page links, in its order
@@ -477,7 +547,7 @@ func builtPage(page, head string, hashed map[string]string) (string, error) {
 		if !ok {
 			built = builtName(m[2])
 		}
-		return m[1] + `="./` + built + `"`
+		return m[1] + `="` + href(built) + `"`
 	})
 	return strings.Replace(page, "<!-- importmap -->", head, 1), nil
 }
@@ -487,13 +557,14 @@ var (
 	linkTag      = regexp.MustCompile(`(?i)<link\b[^>]*>`)
 	styleRelAttr = regexp.MustCompile(`(?i)\brel\s*=\s*["']stylesheet["']`)
 	hrefAttr     = regexp.MustCompile(`(?i)\bhref\s*=\s*["']([^"']+)["']`)
+	mediaAttr    = regexp.MustCompile(`(?i)\bmedia\s*=`)
 )
 
 // linkedSheets gives the style sheets the page links, in its order, by their
-// names relative to the app.
-func linkedSheets(page string) []string {
+// names relative to the app, and those of them it links under a media
+// condition, as media="print".
+func linkedSheets(page string) (linked, conditioned []string) {
 	stripped := htmlComments.ReplaceAllString(page, "")
-	var linked []string
 	for _, tag := range linkTag.FindAllString(stripped, -1) {
 		if !styleRelAttr.MatchString(tag) {
 			continue
@@ -506,8 +577,43 @@ func linkedSheets(page string) []string {
 		if href = path.Clean(href); !slices.Contains(linked, href) {
 			linked = append(linked, href)
 		}
+		if mediaAttr.MatchString(tag) {
+			conditioned = append(conditioned, href)
+		}
 	}
-	return linked
+	return linked, conditioned
+}
+
+var (
+	headEnd = regexp.MustCompile(`(?i)</head\s*>`)
+	// unseen matches what a page has that shows nothing: an element whose
+	// content is not shown, or a tag that holds the document's parts or
+	// describes it.
+	unseen = regexp.MustCompile(`(?is)<(script|style|template|title|noscript)\b.*?</(script|style|template|title|noscript)\s*>|</?(html|head|body|link|meta|base)\b[^>]*>`)
+	// emptyElement matches an element with nothing in it, as the
+	// <div id="root"></div> a script draws the app into.
+	emptyElement = regexp.MustCompile(`(?is)<[a-z][a-z0-9-]*\b[^>]*>\s*</[a-z][a-z0-9-]*\s*>`)
+)
+
+// staticContent reports whether the page shows something of its own before
+// its scripts have run, as a splash or a heading: text, or an element other
+// than its scripts and the empty element they draw into, in its body. Then
+// its first paint is worth having sooner, without waiting for the fonts'
+// rules; a page that its scripts draw has nothing to show before them.
+func staticContent(page string) bool {
+	page = htmlComments.ReplaceAllString(page, "")
+	if end := headEnd.FindStringIndex(page); end != nil {
+		page = page[end[1]:]
+	}
+	page = unseen.ReplaceAllString(page, "")
+	for {
+		emptied := emptyElement.ReplaceAllString(page, "")
+		if emptied == page {
+			break
+		}
+		page = emptied
+	}
+	return strings.TrimSpace(page) != ""
 }
 
 // faceSheet is a sheet build writes: the @font-face rules taken out of a
@@ -524,7 +630,7 @@ func (f faceSheet) href() string {
 	if f.file == "" {
 		return ""
 	}
-	return "./" + f.file
+	return href(f.file)
 }
 
 // attributes are the href of the sheet's link and, with an integrity, the
@@ -548,8 +654,8 @@ func (f faceSheet) attributes() string {
 // if all that is left is comments, which the faces' sheet holds too.
 func splitPackageSheet(sheets sheetJoiner, outDir, specifier string) (rest faceSheet, faces *faceSheet, err error) {
 	name := udone + "/css/" + specifier
-	css, err := sheets.joinPackage(specifier, name)
-	if err != nil {
+	css, hoisted, err := sheets.joinPackage(specifier, name)
+	if err != nil || hoisted != "" {
 		return faceSheet{}, nil, err
 	}
 	left, faceRules := splitFaces(string(css))
@@ -587,7 +693,10 @@ func faceLinks(page string, sheets []faceSheet) string {
 	for _, face := range sheets {
 		links.WriteString(`<link rel="stylesheet"` + face.attributes() + `>`)
 	}
-	ends := bodyEnd.FindAllStringIndex(page, -1)
+	// Each comment is blanked, keeping the page's length, so that an end tag
+	// in one is not taken for the body's.
+	blanked := htmlComments.ReplaceAllStringFunc(page, func(comment string) string { return strings.Repeat(" ", len(comment)) })
+	ends := bodyEnd.FindAllStringIndex(blanked, -1)
 	if len(ends) == 0 {
 		return page + links.String()
 	}

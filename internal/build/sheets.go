@@ -1,12 +1,14 @@
 package build
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
@@ -48,7 +50,14 @@ type sheetJoiner struct {
 // A package's sheet is read from the package tree and joined only if its
 // bytes have the hash the record gives them, as hostPackages checks the files
 // it hosts; comments such as /*! license */ are kept.
-func (j sheetJoiner) join(name string) ([]byte, error) {
+//
+// CSS lets an @import come only before the rules, so a join moves every
+// @import it leaves to the top, ahead of the sheets it joined. Where that
+// would put one after a joined sheet's rules ahead of them, as
+// @import "./a.css"; @import url(https://cdn.example/x.css); does, the join
+// would change which rule wins; join then gives no sheet, but hoisted: the
+// @import it would have moved.
+func (j sheetJoiner) join(name string) (css []byte, hoisted string, err error) {
 	return j.joined(filepath.Join(j.appDir, filepath.FromSlash(name)), "", name)
 }
 
@@ -57,18 +66,18 @@ func (j sheetJoiner) join(name string) ([]byte, error) {
 // written at name: minified, with the package's sheets it @imports joined in
 // and each url() rebased to name the package's file as before. Each sheet is
 // read from the package tree and checked against the hash the record gives
-// it, as join checks them.
-func (j sheetJoiner) joinPackage(specifier, name string) ([]byte, error) {
+// it, as join checks them; hoisted is as join gives it.
+func (j sheetJoiner) joinPackage(specifier, name string) (css []byte, hoisted string, err error) {
 	file, _, ok := j.made.Style(specifier)
 	if !ok {
-		return nil, fmt.Errorf("the app imports %q, which js.importmap.json does not list as a style sheet; run udone tidy", specifier)
+		return nil, "", fmt.Errorf("the app imports %q, which js.importmap.json does not list as a style sheet; run udone tidy", specifier)
 	}
 	return j.joined(file, hostedSheetNamespace, name)
 }
 
 // joined bundles the sheet at entry, in namespace, into a sheet written at
 // name.
-func (j sheetJoiner) joined(entry, namespace, name string) ([]byte, error) {
+func (j sheetJoiner) joined(entry, namespace, name string) (css []byte, hoisted string, err error) {
 	app := os.DirFS(j.appDir)
 	sheetDir := path.Dir(name)
 	// rebased is url, which the file at from in the output names, as the
@@ -142,15 +151,68 @@ func (j sheetJoiner) joined(entry, namespace, name string) ([]byte, error) {
 		Charset:       api.CharsetUTF8,
 		LogLevel:      api.LogLevelSilent,
 		Plugins:       []api.Plugin{plugin},
+		Metafile:      true,
 	})
 	if len(result.Errors) > 0 {
 		e := result.Errors[0]
 		if e.PluginName != "" {
-			return nil, fmt.Errorf("%s", e.Text)
+			return nil, "", fmt.Errorf("%s", e.Text)
 		}
-		return nil, fmt.Errorf("%s: %s", name, e.Text)
+		return nil, "", fmt.Errorf("%s: %s", name, e.Text)
 	}
-	return result.OutputFiles[0].Contents, nil
+	input := filepath.ToSlash(name) // the entry, as the metafile names it
+	if namespace != "" {
+		input = namespace + ":" + entry
+	}
+	if hoisted, err := hoistedImport(result.Metafile, input); err != nil || hoisted != "" {
+		return nil, hoisted, err
+	}
+	return result.OutputFiles[0].Contents, "", nil
+}
+
+// hoistedImport gives the first @import that a join, described by its
+// metafile, leaves as an @import and must move ahead of the rules of a sheet
+// it joined, which comes before it in the cascade: "" if there is none. It
+// walks the sheets from entry, the join's entry point, as esbuild orders
+// them: each sheet's @imports, depth first, before its own rules.
+func hoistedImport(metafile, entry string) (string, error) {
+	var meta struct {
+		Inputs map[string]struct {
+			Imports []struct {
+				Path     string
+				Kind     string
+				External bool
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(metafile), &meta); err != nil {
+		return "", fmt.Errorf("%s: %w", entry, err)
+	}
+	ruled := false // whether the rules of a joined sheet came already
+	var walk func(input string, stack []string) string
+	walk = func(input string, stack []string) string {
+		if slices.Contains(stack, input) {
+			return ""
+		}
+		stack = append(stack, input)
+		for _, imp := range meta.Inputs[input].Imports {
+			if imp.Kind != "import-rule" {
+				continue
+			}
+			if imp.External {
+				if ruled {
+					return imp.Path
+				}
+				continue
+			}
+			if hoisted := walk(imp.Path, stack); hoisted != "" {
+				return hoisted
+			}
+		}
+		ruled = true
+		return ""
+	}
+	return walk(entry, nil), nil
 }
 
 // packageSheet reads the package's style sheet file from the package tree
@@ -256,4 +318,17 @@ func splitFaces(css string) (rest, faces string) {
 	}
 	keep.WriteString(css[start:])
 	return keep.String(), moved.String()
+}
+
+// minifiedSheet minifies css, the plain style sheet name of the app, as it
+// is: its @imports stay @imports.
+func minifiedSheet(name string, css []byte) ([]byte, error) {
+	minified := api.Transform(string(css), api.TransformOptions{
+		Loader: api.LoaderCSS, Sourcefile: name,
+		MinifyWhitespace: true, MinifySyntax: true,
+	})
+	if len(minified.Errors) > 0 {
+		return nil, fmt.Errorf("%s: %s", name, minified.Errors[0].Text)
+	}
+	return minified.Code, nil
 }

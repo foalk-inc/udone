@@ -33,6 +33,15 @@ type compiler interface {
 	Compile(ctx context.Context, name string, source []byte) (string, error)
 }
 
+// esbuildCompiler is a compiler that is esbuild's own transform, as
+// jsx.Compiler is: WalkApp lets the bundler read the files with what Walk
+// sets, rather than compile each and parse what comes out, which parses it
+// twice. Walk returns, by specifier, the names the compiled code may import
+// beyond what the bundler's does.
+type esbuildCompiler interface {
+	Walk(o *api.BuildOptions) map[string][]string
+}
+
 // Record is js.importmap.json. Files are written as "name@version/path", which
 // is the same below the local prefix and below the CDN. dev and the dev
 // server use the embedded Map; build uses Production.
@@ -149,15 +158,15 @@ func processShim(nodeEnv string) string {
 	return `<script>globalThis.process = { env: { NODE_ENV: "` + nodeEnv + `" } };</script>`
 }
 
-// Head is what index.html gets in place of <!-- importmap -->: the import map
-// with every package file below prefix and the process shim if a package needs
-// it, with nodeEnv as its NODE_ENV. The CommonJS specifiers point at their
-// Wrapper, and the barrels at theirs: udone gives the URL of each of udone's
-// own files from its path below them, such as WrapperPath.
-func (r *Map) Head(prefix string, udone func(path string) string, nodeEnv string) (string, error) {
+// Head is what index.html gets in place of <!-- importmap -->: the import map,
+// with the URL url gives each package file, and the process shim if a package
+// needs it, with nodeEnv as its NODE_ENV. The CommonJS specifiers point at
+// their Wrapper, and the barrels at theirs: udone gives the URL of each of
+// udone's own files from its path below them, such as WrapperPath.
+func (r *Map) Head(url func(file string) string, udone func(path string) string, nodeEnv string) (string, error) {
 	imports, integrity := map[string]string{}, map[string]string{}
 	for specifier, file := range r.Imports {
-		imports[specifier] = prefix + file
+		imports[specifier] = url(file)
 	}
 	for _, specifier := range r.CommonJS {
 		imports[specifier] = udone(WrapperPath(specifier))
@@ -169,20 +178,20 @@ func (r *Map) Head(prefix string, udone func(path string) string, nodeEnv string
 		imports[specifier] = udone(StylePath(specifier))
 	}
 	for written, file := range r.Redirects {
-		imports[prefix+written] = prefix + file
+		imports[url(written)] = url(file)
 	}
 	// After the redirects: an import map does not map the URL it maps to
 	// again, so one that names a relative CommonJS file goes to its wrapper.
 	for _, file := range r.Relative {
 		for written, to := range r.Redirects {
 			if to == file {
-				imports[prefix+written] = udone(WrapperPath(file))
+				imports[url(written)] = udone(WrapperPath(file))
 			}
 		}
-		imports[prefix+file] = udone(WrapperPath(file))
+		imports[url(file)] = udone(WrapperPath(file))
 	}
 	for file, hash := range r.Integrity {
-		integrity[prefix+file] = hash
+		integrity[url(file)] = hash
 	}
 	mapJSON, err := json.Marshal(map[string]any{"imports": imports, "integrity": integrity})
 	if err != nil {
@@ -274,8 +283,8 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		EntryPoints:         starts,
 		EntryPointsAdvanced: sheets,
 		AbsWorkingDir:       pkgDir,
-		NodePaths:     []string{pkgDir},
-		Bundle:        true, Write: false, Metafile: true, Outdir: "unused",
+		NodePaths:           []string{pkgDir},
+		Bundle:              true, Write: false, Metafile: true, Outdir: "unused",
 		Platform: api.PlatformBrowser, Format: api.FormatESModule,
 		Conditions: conditions, Define: define,
 		Loader:      assetLoaders(),
@@ -290,7 +299,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 				if compat.Probing(args) {
 					return api.OnResolveResult{}, nil
 				}
-				// An alias of tsconfig.json names a file of the app, not a package.
+				// A package.json that names itself makes a bare specifier a file of the app.
 				if relPkg, err := filepath.Rel(pkgDir, args.Importer); err != nil || !filepath.IsLocal(relPkg) {
 					if rel, err := filepath.Rel(appDir, args.Importer); err == nil && filepath.IsLocal(rel) && args.Namespace == "file" {
 						if target, ok := resolveApp(args); ok {
@@ -489,6 +498,10 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		inPackage := filepath.IsLocal(file) // app files are outside pkgDir
 		importer, ofApp := appName(file)
 		ofApp = ofApp && !inPackage
+		shown := file // how an error names the importer
+		if ofApp {
+			shown = importer
+		}
 		if ofApp && path.Ext(file) == ".css" {
 			// The browser, or Tailwind, loads what it refers to; but for the
 			// packages' sheets it @imports, dev and build point it at their
@@ -607,11 +620,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 				continue
 			}
 			if ext := path.Ext(imp.Path); (ext == ".css" || ext == ".json") && len(imp.With) == 0 {
-				src := file
-				if ofApp {
-					src = importer
-				}
-				return nil, fmt.Errorf("%s imports %q, a %s file of a package, which a browser cannot load as a module", src, imp.Original, ext)
+				return nil, fmt.Errorf("%s imports %q, a %s file of a package, which a browser cannot load as a module", shown, imp.Original, ext)
 			}
 			if strings.HasPrefix(imp.Original, ".") {
 				// A browser loads the file as written, without trying
@@ -632,7 +641,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 				}
 				if isCommonJS(imp.Path) {
 					if !commonJS {
-						need(CommonJSPlugin, fmt.Sprintf("%s imports %q", file, imp.Original))
+						need(CommonJSPlugin, fmt.Sprintf("%s imports %q", shown, imp.Original))
 						continue
 					}
 					target, err := versioned(imp.Path)
@@ -665,7 +674,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 			}
 			if isCommonJS(imp.Path) {
 				if !commonJS {
-					need(CommonJSPlugin, fmt.Sprintf("%s imports %q", file, imp.Original))
+					need(CommonJSPlugin, fmt.Sprintf("%s imports %q", shown, imp.Original))
 					continue
 				}
 				if !slices.Contains(made.CommonJS, imp.Original) {
@@ -807,11 +816,12 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 	}
 	var mu sync.Mutex
 	found := map[string]bool{}
-	result := api.Build(api.BuildOptions{
+	native, isNative := c.(esbuildCompiler)
+	options := api.BuildOptions{
 		EntryPoints:         entries,
 		EntryPointsAdvanced: sheets,
 		AbsWorkingDir:       appDir,
-		Bundle:        true, Write: false, Metafile: true, Outdir: "unused",
+		Bundle:              true, Write: false, Metafile: true, Outdir: "unused",
 		EntryNames: "[dir]/[name]-[hash]", // a.ts and a.tsx must not collide
 		Platform:   api.PlatformBrowser, Format: api.FormatESModule,
 		Loader:      assetLoaders(),
@@ -828,7 +838,7 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 				if strings.Contains(args.Path, "://") || compat.Probing(args) {
 					return api.OnResolveResult{}, nil
 				}
-				// An alias of tsconfig.json names a file of the app, not a package.
+				// A package.json that names itself makes a bare specifier a file of the app.
 				if target, ok := resolveApp(args); ok {
 					return api.OnResolveResult{Path: target}, nil
 				}
@@ -837,9 +847,16 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 				found[args.Path] = true
 				return api.OnResolveResult{Path: args.Path, External: true}, nil
 			})
-			b.OnLoad(api.OnLoadOptions{Filter: compiledFilter}, loader(ctx, c))
+			if !isNative {
+				b.OnLoad(api.OnLoadOptions{Filter: compiledFilter}, loader(ctx, c))
+			}
 		}}},
-	})
+	}
+	var added map[string][]string
+	if isNative {
+		added = native.Walk(&options)
+	}
+	result := api.Build(options)
 	if len(result.Errors) > 0 {
 		return nil, errors.New(result.Errors[0].Text)
 	}
@@ -853,6 +870,10 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 	}
 	app := &App{Imports: found, Files: inputs}
 	app.Names, app.Whole = importedNames(result.OutputFiles, inputs, found)
+	for specifier, names := range added {
+		found[specifier] = true
+		app.Names[specifier] = slices.Compact(slices.Sorted(slices.Values(append(app.Names[specifier], names...))))
+	}
 	return app, nil
 }
 

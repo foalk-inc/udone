@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/tailwind"
@@ -47,9 +46,8 @@ type mapping struct {
 
 // walked is what a walk of the app saw.
 type walked struct {
-	entries  []string
-	tsconfig string
-	files    map[string]bool // the files of the app it read, relative to it
+	entries []string
+	files   map[string]bool // the files of the app it read, relative to it
 }
 
 func (m *mapping) path() string { return filepath.Join(m.appDir, "js.importmap.json") }
@@ -83,7 +81,7 @@ func (m *mapping) size() (imports, hashed int) {
 func (m *mapping) head(prefix, udone string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	head, err := m.made.Head(prefix, func(path string) string { return udone + path }, "development")
+	head, err := m.made.Head(func(file string) string { return prefix + file }, func(path string) string { return udone + path }, "development")
 	if err != nil {
 		return "", err
 	}
@@ -115,8 +113,8 @@ func (m *mapping) style(specifier string) (file, integrity string, ok bool) {
 	return m.made.Style(specifier)
 }
 
-// sheet points the @imports of packages' sheets in css, the plain style sheet
-// name of app, at url of their files, as importmap.Map.Sheet does.
+// sheet points the @imports of packages' sheets in css, the style sheet name
+// of app, plain or a compiled CSS module, at url of their files, as importmap.Map.Sheet does.
 func (m *mapping) sheet(app fs.FS, name string, css []byte, url func(file string) string) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -124,9 +122,10 @@ func (m *mapping) sheet(app fs.FS, name string, css []byte, url func(file string
 }
 
 // sheetEdited is refresh after an edit of the style sheet name of app, when
-// it is a plain sheet that @imports a package's sheet the record lacks.
+// it is a plain sheet or a CSS module that @imports a package's sheet the
+// record lacks.
 func (m *mapping) sheetEdited(ctx context.Context, app fs.FS, name string) (updated bool, err error) {
-	if !importmap.PlainSheet(app, name) {
+	if !importmap.PointedSheet(app, name) {
 		return false, nil
 	}
 	css, err := fs.ReadFile(app, name)
@@ -180,7 +179,7 @@ func covers(appDir string, made *importmap.Record, w *walked, name, code string)
 		return false
 	}
 	entries, err := importmap.Entries(appDir)
-	if err != nil || !slices.Equal(entries, w.entries) || compat.Tsconfig(appDir) != w.tsconfig {
+	if err != nil || !slices.Equal(entries, w.entries) {
 		return false
 	}
 	module, err := importmap.ReadModule(appDir, name, code)
@@ -231,7 +230,6 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	tsconfig := compat.Tsconfig(m.appDir)
 	app, err := importmap.WalkApp(ctx, m.c, m.appDir, entries)
 	if err != nil {
 		return false, err
@@ -239,7 +237,7 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	defer func() {
 		if err == nil {
 			m.mu.Lock()
-			m.walked = &walked{entries: entries, tsconfig: tsconfig, files: app.Files}
+			m.walked = &walked{entries: entries, files: app.Files}
 			m.mu.Unlock()
 		}
 	}()
