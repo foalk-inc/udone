@@ -27,8 +27,10 @@ var Types string
 type Event struct {
 	// Type is start, pass, fail or ignore for a test or a step; console for
 	// what the page logs; uncaught for an error no test caught; load when the
-	// file does not load; only when a test has only; done when every test has
-	// ended. udone test adds closed when the page goes before done.
+	// file does not load; run when the page cannot read -run's pattern; only
+	// when a test has only; timers when the tests have ended but timers they
+	// started have not; done when every test has ended. udone test adds closed
+	// when the page goes, before done or after.
 	Type string `json:"type"`
 	// Name is the test's, and a step's below it after a slash, as Go names
 	// subtests.
@@ -37,6 +39,7 @@ type Event struct {
 	Error *Error  `json:"error,omitempty"`
 	Level string  `json:"level,omitempty"` // of console: log, info, warn, error, debug
 	Text  string  `json:"text,omitempty"`  // of console
+	Count int     `json:"count,omitempty"` // of timers: how many
 }
 
 // Error is an error a test threw, or an uncaught one.

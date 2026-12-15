@@ -82,6 +82,27 @@ func TestReport(t *testing.T) {
 			r:    fileResult{events: []testapi.Event{{Type: "start", Name: "a"}, {Type: "closed"}}, ended: "timed out after 1m0s"},
 			want: "timed out after 1m0s\n    running a\nFAIL\tsrc/a_test.ts\t0.250s\n",
 		},
+		"timed out waiting for timers": {
+			r: fileResult{events: []testapi.Event{
+				{Type: "start", Name: "a"}, {Type: "pass", Name: "a"}, {Type: "timers", Count: 2}, {Type: "closed"},
+			}, ended: "timed out after 1m0s"},
+			want: "timed out after 1m0s\n    waiting for 2 timers the tests started; clear them, or give the test sanitizeOps: false\n" +
+				"FAIL\tsrc/a_test.ts\t0.250s\n",
+		},
+		"an error after done": {
+			r: fileResult{events: []testapi.Event{
+				{Type: "start", Name: "a"}, {Type: "pass", Name: "a"}, {Type: "done"},
+				{Type: "uncaught", Error: &testapi.Error{Message: "Error: late"}}, {Type: "closed"},
+			}},
+			want: "uncaught error, outside any test:\n    Error: late\nFAIL\tsrc/a_test.ts\t0.250s\n",
+		},
+		"a pattern the browser does not read": {
+			r: fileResult{events: []testapi.Event{
+				{Type: "run", Error: &testapi.Error{Message: "SyntaxError: Invalid regular expression: /(?i)a/: Invalid group"}}, {Type: "done"},
+			}},
+			want: "-run: the browser does not read the pattern; use the syntax Go and JavaScript share:\n" +
+				"    SyntaxError: Invalid regular expression: /(?i)a/: Invalid group\nFAIL\tsrc/a_test.ts\t0.250s\n",
+		},
 		"the page closed": {
 			r:    fileResult{events: []testapi.Event{{Type: "start", Name: "a"}, {Type: "closed"}}},
 			want: "the page closed before its tests ended\nFAIL\tsrc/a_test.ts\t0.250s\n",

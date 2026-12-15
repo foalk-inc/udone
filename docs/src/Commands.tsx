@@ -41,8 +41,8 @@ const commands: readonly Command[] = [
   {
     name: "test",
     body:
-      'Runs the app\'s tests in a real browser, headless: the files below src named as a_test.ts, a.test.tsx or a.spec.ts. A test imports its API, import { test } from "udone:test", whose test takes what Deno.test takes: test(name, fn), test({ name, fn, ignore, only }), and t.step(name, fn) inside, all of them async if need be; so a Deno test moves by replacing Deno.test( with test( and adding the import. Assertions are the app\'s own, such as @std/assert. The tests and what they import are compiled and served as dev serves the app, so they run on the DOM, AudioContext, fetch and the rest of the browser as the page has them. Each file runs in a page of its own, with storage of its own, up to four at once. It prints how the tests went as go test does, ok or FAIL for each file and the tests that failed with their stacks and what they logged, and exits with 1 when one failed. The browser is chrome-headless-shell from Chrome for Testing, at a version udone pins with the SHA-256 of each platform\'s build: the first run downloads it, about 130 MB, checks it and keeps it in the cache, and -offline uses that one. udone starts it with a profile of its own, in English, and stops it and removes the profile when it ends, also on Ctrl-C. The one setting UDONE_BROWSER, the DevTools endpoint of a running Chromium (http://host:port or ws://…), runs the tests there instead, with the flags it was started with. See Testing. A file that imports what js.lock does not have fails alone, saying so. Needs js.lock, as dev does. For now it reads no files: a test that needs the file system stays with deno test.',
-    since: "0.5.0",
+      'Runs the app\'s tests in a real browser, headless: the files below src named as a_test.ts, a.test.tsx or a.spec.ts. A test imports its API, import { test } from "udone:test", whose test takes what Deno.test takes: test(name, fn), test({ name, fn, ignore, only }), and t.step(name, fn) inside, all of them async if need be; so a Deno test moves by replacing Deno.test( with test( and adding the import. Assertions are the app\'s own, such as @std/assert. The tests and what they import are compiled and served as dev serves the app, so they run on the DOM, AudioContext, fetch and the rest of the browser as the page has them. Each file runs in a page of its own, with storage of its own, up to four at once. It prints how the tests went as go test does, ok or FAIL for each file and the tests that failed with their stacks and what they logged, and exits with 1 when one failed. The browser is chrome-headless-shell from Chrome for Testing, at a version udone pins with the SHA-256 of each platform\'s build: the first run downloads it, about 130 MB, checks it and keeps it in the cache, and -offline uses that one. udone starts it with a profile of its own, in English, and stops it and removes the profile when it ends, also on Ctrl-C. The one setting UDONE_BROWSER, the DevTools endpoint of a running Chromium (http://host:port or ws://…), runs the tests there instead, with the flags it was started with. See Testing. A test fails as in deno test when it throws anything, null too, or ends before a step it did not await; once a file\'s tests have ended, it waits for the timers they started, but for those of a test with sanitizeOps: false, so that one that throws fails it. A test file that imports what js.lock does not have fails alone, saying so; a module the tests import that does, such as a helper, stops the run, named. Needs js.lock, as dev does. For now it reads no files: a test that needs the file system stays with deno test.',
+    since: "0.6.0",
   },
   {
     name: "env",
@@ -111,20 +111,21 @@ const flags = [
   {
     name: "-run",
     value: "regexp",
-    body: "test only: run only the tests whose names match this regular expression, in the syntax Go and JavaScript share.",
-    since: "0.5.0",
+    body:
+      "test only: run only the tests whose names match this regular expression, in the syntax Go and JavaScript share. One the browser does not read, such as (?i)a, fails each file, saying so.",
+    since: "0.6.0",
   },
   {
     name: "-timeout",
     value: "duration",
-    body: "test only: fail a test file whose tests have not all ended in this time. Default: 1m.",
-    since: "0.5.0",
+    body: "test only: fail a test file whose tests have not all ended in this time. Default: 1m. 0: no limit.",
+    since: "0.6.0",
   },
   {
     name: "-parallel",
     value: "n",
     body: "test only: how many test files run at once, each in a page of its own. Default: up to 4.",
-    since: "0.5.0",
+    since: "0.6.0",
   },
   {
     name: "-template",
@@ -146,8 +147,11 @@ const flags = [
   {
     name: "-v",
     value: "",
-    body:
-      "Also log every request and fetched package. With test: print each test as it runs and ends, and what it logs, as go test -v does.",
+    body: "Also log every request and fetched package.",
+    more: {
+      text: "With test: print each test as it runs and ends, and what it logs, as go test -v does.",
+      since: "0.6.0",
+    },
   },
   {
     name: "-offline",
@@ -192,7 +196,10 @@ export default function Commands() {
                   {flag.name} {flag.value}
                 </code>
               </dt>
-              <dd data-since={"since" in flag ? flag.since : undefined}>{flag.body}</dd>
+              <dd data-since={"since" in flag ? flag.since : undefined}>
+                {flag.body}
+                {"more" in flag && <span data-since={flag.more.since}> {flag.more.text}</span>}
+              </dd>
             </>
           )}
         </For>

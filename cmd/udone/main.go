@@ -285,7 +285,7 @@ func parse(args []string, stderr io.Writer) (config, error) {
 		set.StringVar(&cfg.baseline, "baseline", "", "report each use of a web feature beyond this Baseline, and fail: widely, newly or a year, such as 2024")
 	case "test":
 		set.StringVar(&cfg.run, "run", "", "run only the tests whose names match this regular expression, in the syntax Go and JavaScript share")
-		set.DurationVar(&cfg.timeout, "timeout", time.Minute, "fail a test file that has not finished in this time")
+		set.DurationVar(&cfg.timeout, "timeout", time.Minute, "fail a test file that has not finished in this time (0: no limit)")
 		set.IntVar(&cfg.parallel, "parallel", 0, "how many test files run at once, each in a page of its own (default: up to 4)")
 	case "env":
 		set.BoolVar(&cfg.webFeatures, "web-features", false, "fetch web-features too, as udonels check -browsers needs")
