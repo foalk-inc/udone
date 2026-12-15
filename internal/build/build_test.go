@@ -806,6 +806,8 @@ export { d } from "four";
 import "five";
 console.log(D, a, b, c, two, import("six"));`},
 		"default and namespace": {"src/main.tsx": `import D, * as ns from "one"; console.log(D, ns);`},
+		"comments in import() and require()": {"src/main.tsx": `import { A } from "one"; import { B } from "two";
+console.log(A, B, import(/* webpackChunkName: "x" */ "one"), require(/* @vite-ignore */ "two"));`},
 		"across files": {
 			"src/main.tsx": `import { A } from "icons"; import "./b.tsx"; console.log(A);`,
 			"src/b.tsx":    `import { B, A as C } from "icons"; import("./c.tsx"); console.log(B, C);`,

@@ -401,17 +401,28 @@ func importedNames(outputs []api.OutputFile, meta metafile, specifiers map[strin
 	return names, whole
 }
 
-// MinifiedNames reads, from code that esbuild bundled and minified, the names
-// imported from each of specifiers, as App.Names has them. A mention of a
-// specifier that it cannot read counts as used whole, so an import it misreads
-// can only add "*", never leave a name out.
-func MinifiedNames(code []byte, specifiers map[string]bool) map[string][]string {
+// MinifiedNames reads, from code that esbuild bundled and minified and from
+// the build's metafile, the names imported from each of specifiers, as
+// App.Names has them. An import or export statement of a specifier that it
+// cannot read counts as used whole, so an import it misreads can only add
+// "*", never leave a name out; import() and require() it reads from the
+// metafile, as WalkApp does.
+func MinifiedNames(code []byte, metafileJSON string, specifiers map[string]bool) (map[string][]string, error) {
+	var meta metafile
+	if err := json.Unmarshal([]byte(metafileJSON), &meta); err != nil {
+		return nil, err
+	}
 	names := readNames(code, specifiers, minifiedImportFrom, minifiedImportOnly)
+	for input := range meta.Inputs {
+		for _, specifier := range meta.loads(input, specifiers) {
+			names[specifier] = append(names[specifier], wholeModule)
+		}
+	}
 	for specifier := range names {
 		slices.Sort(names[specifier])
 		names[specifier] = slices.Compact(names[specifier])
 	}
-	return names
+	return names, nil
 }
 
 // fileNames reads the names one file's code imports from each specifier.

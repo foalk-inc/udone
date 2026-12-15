@@ -201,7 +201,9 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		return nil, err
 	}
 	made.styles = styles
-	made.names = importmap.MinifiedNames(result.OutputFiles[0].Contents, made.imports)
+	if made.names, err = importmap.MinifiedNames(result.OutputFiles[0].Contents, result.Metafile, made.imports); err != nil {
+		return nil, err
+	}
 	code := dynamicStyleImport.ReplaceAllString(string(result.OutputFiles[0].Contents), "Promise.resolve({})")
 	code = relativePaths(code, path.Dir(script))
 	made.script = contentName(script, code)
