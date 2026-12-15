@@ -85,7 +85,20 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	var scripts *bundled
 	bundleErr := envErr
 	if envErr == nil {
-		scripts, bundleErr = bundle(ctx, c, env, appDir, outDir, entries)
+		// A chunk that links a package's style sheet names its file, which
+		// has its name once the packages are minified.
+		sheetOf := func(specifier string) (string, string, error) {
+			minifying.Wait()
+			if hostErr != nil {
+				return "", "", hostErr
+			}
+			file, integrity, ok := hosted.made.Style(specifier)
+			if !ok {
+				return "", "", fmt.Errorf("%s is no style sheet of js.importmap.json", specifier)
+			}
+			return hosted.dir + file, integrity, nil
+		}
+		scripts, bundleErr = bundle(ctx, c, env, appDir, outDir, entries, sheetOf)
 	}
 	if bundleErr != nil || !scripts.covers(&made.Production) {
 		if err := walkedRecord(ctx, c, appDir, entries, made); err != nil {
