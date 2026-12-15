@@ -43,7 +43,7 @@ const handled: readonly Handled[] = [
   {
     name: 'Entries that also have code of their own, in packages marked "sideEffects": false',
     body:
-      "The same, as long as your app imports only names the entry re-exports from its files, as with lucide's icons. build writes the files those names need into that module.",
+      "The same, as long as your app imports only names the entry re-exports from its files and its code leaves alone, as with lucide's icons. build writes the files those names need into that module.",
     since: "0.5.0",
   },
   {
