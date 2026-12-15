@@ -609,7 +609,7 @@ return __udone_module_%[1]d.exports;
 }
 `, i, cases.String(), name)
 		body := bodies[f]
-		if strict(body) {
+		if importmap.Strict(body) {
 			fmt.Fprintf(&b, "function __udone_code_%d(module, exports, require, process) {\n%s\n}\n", i, body)
 			continue
 		}
@@ -640,36 +640,6 @@ func exported(made *importmap.Map, file string) bool {
 	return slices.Contains(made.Relative, file) || slices.ContainsFunc(made.CommonJS, func(specifier string) bool {
 		return made.Imports[specifier] == file
 	})
-}
-
-// strict reports whether JavaScript source starts with a "use strict"
-// directive, after any comments.
-func strict(source []byte) bool {
-	s := string(source)
-	for {
-		s = strings.TrimLeft(s, " \t\r\n")
-		switch {
-		case strings.HasPrefix(s, "//"), strings.HasPrefix(s, "#!"):
-			end := strings.IndexByte(s, '\n')
-			if end < 0 {
-				return false
-			}
-			s = s[end:]
-		case strings.HasPrefix(s, "/*"):
-			end := strings.Index(s, "*/")
-			if end < 0 {
-				return false
-			}
-			s = s[end+2:]
-		default:
-			for _, dir := range []string{`"use strict"`, `'use strict'`} {
-				if rest, ok := strings.CutPrefix(s, dir); ok {
-					return rest == "" || rest[0] == ';' || rest[0] == '\n' || rest[0] == '\r'
-				}
-			}
-			return false
-		}
-	}
 }
 
 // integrity is the Subresource Integrity hash of content, as the record

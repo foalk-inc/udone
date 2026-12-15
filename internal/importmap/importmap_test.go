@@ -511,12 +511,12 @@ func TestRecord_Loader(t *testing.T) {
 		Requires:  map[string]map[string]string{"old@1.0.0/index.js": {"greet": "greet@1.0.0/index.js"}},
 	}
 
-	got, err := made.Loader("https://cdn.test/npm/", "development")
+	got, err := made.Loader("https://cdn.test/npm/", "development", nil)
 
 	require.NoError(t, err)
 	config, _, ok := strings.Cut(got, "\n")
 	require.True(t, ok)
-	assert.Equal(t, `const config = {"integrity":{"old@1.0.0/index.js":"sha384-a"},"nodeEnv":"development","prefix":"https://cdn.test/npm/",`+
+	assert.Equal(t, `const config = {"integrity":{"old@1.0.0/index.js":"sha384-a"},"modules":{},"nodeEnv":"development","prefix":"https://cdn.test/npm/",`+
 		`"requires":{"old@1.0.0/index.js":{"greet":"greet@1.0.0/index.js"}}};`, config,
 		"ES modules load through the import map, which has their hash")
 	assert.Contains(t, got, "export async function load(")

@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/foalk-inc/udone/internal/apptest"
+	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/npm/npmtest"
 	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
@@ -346,4 +349,57 @@ func TestTypeErrors(t *testing.T) {
 			assert.Equal(t, tt.want, typeErrors(tt.lines))
 		})
 	}
+}
+
+// With the packages on disk, a strict CommonJS file is an ES module the
+// browser may keep for good, at a URL of this run of dev.
+func TestServe_CommonJSModule(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	old, _ := npmtest.Package(t, "old", "1.0.0", map[string]string{
+		"package.json": `{"name":"old","version":"1.0.0","main":"index.js"}`,
+		"index.js":     `"use strict"; exports.hello = () => "hi";`,
+	})
+	app := apptest.App(t, map[string]string{
+		"index.html":   `<html><!-- importmap --><script type="module" src="/src/main.tsx"></script></html>`,
+		"src/main.tsx": `import { hello } from "old"; document.title = hello();`,
+	})
+	declared := npm.Manifest{Dependencies: map[string]string{"old": "^1.0.0"}}
+	declared.Udone.Plugins = []string{importmap.CommonJSPlugin}
+	cacheDir := t.TempDir()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	go func() {
+		_ = Serve(ctx, ln, Options{ // not actionable: the test ends it
+			Compiler: wasmtest.Helper(t), Production: wasmtest.Helper(t).Production(), Fetcher: npmtest.Client(t, ""), AppDir: app, LockID: "lock-1",
+			CacheDir: cacheDir, PkgDir: filepath.Join(cacheDir, "tree"),
+			Packages: []npm.Package{old}, Declared: declared, CDN: "https://cdn.test/npm/", Log: slog.New(slog.DiscardHandler),
+		})
+	}()
+	base := "http://" + ln.Addr().String()
+	require.Eventually(t, func() bool {
+		res, err := http.Get(base + "/")
+		if err != nil {
+			return false
+		}
+		_ = res.Body.Close() // not actionable: only the status counts
+		return res.StatusCode == http.StatusOK
+	}, time.Minute, 50*time.Millisecond)
+
+	status, _, wrapper := testGet(t, ctx, base+"/@udone/cjs/old.js")
+	require.Equal(t, http.StatusOK, status)
+	url := regexp.MustCompile(`/@udone/esm/[^"]+`).FindString(wrapper)
+	require.NotEmpty(t, url, wrapper)
+	res, err := http.Get(base + url)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, res.Body.Close()) }()
+	body, err := io.ReadAll(res.Body)
+	require.NoError(t, err)
+
+	assert.Equal(t, http.StatusOK, res.StatusCode)
+	assert.Equal(t, "public, max-age=31536000, immutable", res.Header.Get("Cache-Control"))
+	assert.Contains(t, string(body), `exports.hello = () => "hi";`)
+	assert.Contains(t, string(body), "export function r() {")
 }
