@@ -1,10 +1,38 @@
 package build
 
 import (
+	"crypto/sha512"
+	"encoding/base64"
+	"os"
+	"regexp"
 	"testing"
 
+	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+// withoutDelegated drops a call of delegateEvents() for events the page has
+// delegated, because Solid never forgets one: its set of delegated events
+// only grows. This holds of the @solidjs/web that the Solid demo locks, whose
+// file testdata has.
+func TestDelegatedEvents_OnlyGrow(t *testing.T) {
+	const file = "@solidjs/web@2.0.5/dist/web.js"
+	record, err := importmap.Read("../../demos/solid/js.importmap.json")
+	require.NoError(t, err)
+	locked, ok := record.Production.Integrity[file]
+	require.True(t, ok, "the demo locks another @solidjs/web: check that its delegated events only grow, and update testdata")
+	source, err := os.ReadFile("testdata/" + file)
+	require.NoError(t, err)
+	sum := sha512.Sum384(source)
+	require.Equal(t, locked, "sha384-"+base64.StdEncoding.EncodeToString(sum[:]), "testdata has the locked file")
+
+	uses := regexp.MustCompile(`\bdelegatedEvents\b(\.\w+)?`).FindAllStringSubmatch(string(source), -1)
+	require.NotEmpty(t, uses)
+	for _, use := range uses {
+		assert.Contains(t, []string{"", ".has", ".add", ".forEach"}, use[1], "only the declaration reads or adds to the set")
+	}
+}
 
 func TestQuietCode(t *testing.T) {
 	// As esbuild prints a module; the page has delegated click.
@@ -16,9 +44,13 @@ func TestQuietCode(t *testing.T) {
 			code:     "import { a } from \"./a.ts\";\nexport function f() {\n  return a;\n}\nexport const o = { n: 1, g: () => a };\nexport class C {\n}\n",
 			expected: true,
 		},
-		"makes Solid's templates": {
-			code:     "import { template as t } from \"@solidjs/web\";\nvar p = t(\"<p>\");\nexport const C = () => p();\n",
+		"makes Solid's templates, which its compiler marks pure": {
+			code:     "import { template as t } from \"@solidjs/web\";\nvar p = /* @__PURE__ */ t(\"<p>\");\nexport const C = () => p();\n",
 			expected: true,
+		},
+		"calls what it imports, unmarked": {
+			code:     "import { template as t } from \"@solidjs/web\";\nvar p = t(\"<p>\");\nexport const C = () => p();\n",
+			expected: false,
 		},
 		"re-exports": {
 			code:     "export { a } from \"./a.ts\";\nexport * from \"./b.ts\";\nexport * as c from \"./c.ts\";\n",
@@ -32,16 +64,20 @@ func TestQuietCode(t *testing.T) {
 			code:     "import { delegateEvents as d } from \"@solidjs/web\";\nd([\"click\", \"input\"]);\n",
 			expected: false,
 		},
-		"calls another package's template()": {
-			code:     "import { template as t } from \"solid-js/web\";\nvar p = t(\"<p>\");\n",
-			expected: false,
-		},
 		"calls another package's delegateEvents()": {
 			code:     "import { delegateEvents as d } from \"solid-js/web\";\nd([\"click\"]);\n",
 			expected: false,
 		},
 		"calls a function": {
 			code:     "import { setup } from \"./setup.ts\";\nsetup();\n",
+			expected: false,
+		},
+		"reads the type of a binding it imports": {
+			code:     "import { a } from \"./a.ts\";\nexport const kind = typeof a;\n",
+			expected: false,
+		},
+		"imports a module for its side effects": {
+			code:     "import \"./setup.ts\";\nexport const b = 1;\n",
 			expected: false,
 		},
 		"keeps a binding it imports, which its module may change": {
@@ -75,7 +111,7 @@ func TestQuietCode(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, quietCode(withoutDelegated(tt.code, map[string]bool{"click": true}), map[string]bool{}))
+			assert.Equal(t, tt.expected, quietCode(withoutDelegated(tt.code, map[string]bool{"click": true})))
 		})
 	}
 }

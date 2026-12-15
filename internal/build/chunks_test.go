@@ -355,3 +355,28 @@ console.log("run:B"); export const Page = () => <div><Card /><Tap /><Field /></d
 		})
 	}
 }
+
+// A module whose only effect is to import a package the page has not run is
+// not quiet: it runs the package, which must run where it would unbundled,
+// not with the chunk a quiet module would join.
+func TestBuild_Split_QuietPackage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":  `<!-- importmap --><script type="module" src="/src/main.ts"></script>`,
+		"src/main.ts": `console.log("run:main", () => import("./A.ts"), () => import("./B.ts"));`,
+		"src/A.ts":    `import "./c.ts"; import "./n.ts"; import { q } from "./q.ts"; console.log("run:A", q);`,
+		"src/B.ts":    `import "./c.ts"; import { q } from "./q.ts"; console.log("run:B", q);`,
+		"src/c.ts":    `console.log("run:c");`,
+		"src/n.ts":    `console.log("run:n");`,
+		"src/q.ts":    `import { hello } from "greet"; export const q = () => hello;`,
+	})
+	out := filepath.Join(app, "dist")
+
+	require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil))
+
+	script, _ := readHashed(t, out, "src/main.js")
+	a, b := started(t, out, script, "A.ts"), started(t, out, script, "B.ts")
+	assert.Equal(t, []string{"main", "c", "n", "pkg-greet", "A"}, runOrder(t, out, script, a))
+	assert.Equal(t, []string{"main", "c", "pkg-greet", "B", "n", "A"}, runOrder(t, out, script, b, a))
+}

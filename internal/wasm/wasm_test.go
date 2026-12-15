@@ -58,6 +58,7 @@ func TestProduction_Compile(t *testing.T) {
 	assert.NotContains(t, production, "import.meta.hot", "production code has no hot module code")
 	assert.NotContains(t, production, "solid-js/refresh")
 	assert.NotContains(t, production, "Counter", "the output must be minified")
+	assert.Contains(t, production, "/* @__PURE__ */", "the compiler's mark on template() stays, for the bundle to drop a template nothing uses")
 }
 
 func TestHelper_Compile_Cancelled(t *testing.T) {

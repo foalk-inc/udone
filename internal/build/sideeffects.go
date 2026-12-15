@@ -20,9 +20,12 @@ import (
 const quietNamespace = "udone-quiet"
 
 var (
-	// importDecl is an import declaration as esbuild prints it, but for
-	// import() and import.meta, which start with "import(" and "import.".
-	importDecl = regexp.MustCompile(`(?m)^import [\w$*{"](?:[^;"]|"(?:[^"\\]|\\.)*")*;`)
+	// importDecl is an import declaration that declares names, as esbuild
+	// prints it: not import(), import.meta, nor sideEffectImport.
+	importDecl = regexp.MustCompile(`(?m)^import [\w$*{](?:[^;"]|"(?:[^"\\]|\\.)*")*;`)
+	// sideEffectImport is an import declaration that declares no name, as
+	// esbuild prints it, as import "./setup.ts";.
+	sideEffectImport = regexp.MustCompile(`(?m)^import "(?:[^"\\]|\\.)*";`)
 	// exportClause is an export of names or of another module's, as esbuild
 	// prints it: it runs nothing.
 	exportClause = regexp.MustCompile(`(?m)^export (?:\{[^}]*\}|\*(?: as [\w$]+)?)(?: from "(?:[^"\\]|\\.)*")?;`)
@@ -39,19 +42,32 @@ var (
 // that imports it is empty. Such a module calls nothing at the top but what
 // is marked pure, writes nothing outside itself, and reads no binding it
 // imports at the top, for the module that exports a binding may change it
-// (with its imports taken out, such a read is of an unknown global, which
-// esbuild keeps). Reading imported bindings in functions is fine: they run
-// later. See quietCode for what Solid's compiler adds. A module that imports
-// a style sheet is not quiet: where its sheet comes in the cascade depends on
-// when it runs.
+// (with its imports taken out, such a read is of a property of an unknown
+// object, which esbuild keeps). Reading imported bindings in functions is
+// fine: they run later. See quietCode for what Solid's compiler adds.
+//
+// A module that imports a style sheet is not quiet: where its sheet comes in
+// the cascade depends on when it runs. Nor is one that imports a package the
+// page's modules do not: the first import of a package runs it.
 func quietModules(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, meta *metaInputs, entry string, entryAwaits bool) (map[string]bool, error) {
 	page := meta.order(entry, nil)
+	ran := map[string]bool{} // the packages that have run before any import()
+	for _, key := range page {
+		for _, imp := range meta.Inputs[key].Imports {
+			if imp.Kind == "import-statement" && imp.External && isPackage(imp.Path) {
+				ran[imp.Path] = true
+			}
+		}
+	}
 	var lazy []string
 	for _, key := range slices.Sorted(maps.Keys(meta.Inputs)) {
 		sheet := slices.ContainsFunc(meta.Inputs[key].Imports, func(imp metaImport) bool {
 			return strings.HasPrefix(imp.Path, styleNamespace+":") || strings.HasPrefix(imp.Path, cssModuleNamespace+":")
 		})
-		if appModule(key) && !slices.Contains(page, key) && !sheet {
+		runs := slices.ContainsFunc(meta.Inputs[key].Imports, func(imp metaImport) bool {
+			return imp.Kind == "import-statement" && imp.External && isPackage(imp.Path) && !ran[imp.Path]
+		})
+		if appModule(key) && !slices.Contains(page, key) && !sheet && !runs {
 			lazy = append(lazy, key)
 		}
 	}
@@ -107,9 +123,8 @@ func quietModules(ctx context.Context, c compiler, env viteenv.Env, appDir, outD
 			}
 		}
 	}
-	known := map[string]bool{}
 	for _, key := range lazy {
-		if js := code[key]; js != "" && quietCode(withoutDelegated(js, delegated), known) {
+		if js := code[key]; js != "" && quietCode(withoutDelegated(js, delegated)) {
 			quiet[key] = true
 		}
 	}
@@ -165,43 +180,45 @@ func withoutDelegated(code string, delegated map[string]bool) string {
 // solidWeb is the module Solid's compiler imports its runtime from.
 const solidWeb = "@solidjs/web"
 
+// importsObject names, in the code quietCode checks, the object whose
+// properties stand for the bindings the module imports.
+const importsObject = "__udoneImports"
+
 // quietCode reports whether a bundle that imports the module code, as
-// esbuild prints it, is empty once its imports are taken out. A name it
-// imported is then a global, which esbuild keeps a read of, but for one it
-// knows, such as Map: a module that imports such a name is not quiet. known
-// holds what is found of each name.
-//
-// Solid's template() is pure, as Solid's compiler for Babel marks it: it only
-// returns a function that makes the template's elements when first called.
-// The compiler udone runs does not mark it.
-func quietCode(code string, known map[string]bool) bool {
-	var pure []string
+// esbuild prints it, is empty once its imports are taken out. Each name it
+// imported is then a property of an object esbuild knows nothing of, so that
+// it keeps any read of one at the top, even by typeof. A call is dropped only
+// if the code marks it pure, as Solid's compiler marks its template() calls.
+// A module that imports a module for its side effects alone is not quiet.
+func quietCode(code string) bool {
+	if sideEffectImport.MatchString(code) {
+		return false
+	}
+	define := map[string]string{}
 	for _, decl := range importDecl.FindAllString(code, -1) {
-		specifier, items := importItems(decl)
+		_, items := importItems(decl)
 		for _, item := range items {
-			if _, ok := known[item.local]; !ok {
-				known[item.local] = bareQuiet(item.local+";\n", nil)
-			}
-			if known[item.local] {
-				return false
-			}
-			if specifier == solidWeb && item.name == "template" {
-				pure = append(pure, item.local)
-			}
+			define[item.local] = importsObject + "." + item.local
 		}
 	}
-	return bareQuiet(exportClause.ReplaceAllString(importDecl.ReplaceAllString(code, ""), ""), pure)
+	bare := exportClause.ReplaceAllString(importDecl.ReplaceAllString(code, ""), "")
+	// Printed once with the reads in place, which esbuild would drop as it
+	// drops reads of what it defines.
+	read := api.Transform(bare, api.TransformOptions{Loader: api.LoaderJS, Format: api.FormatESModule, Define: define, LogLevel: api.LogLevelSilent})
+	if len(read.Errors) > 0 {
+		return false
+	}
+	return bareQuiet(string(read.Code))
 }
 
 // bareQuiet reports whether a bundle that imports the module code, which
-// imports nothing, is empty, with calls of the globals pure dropped too.
-func bareQuiet(code string, pure []string) bool {
+// imports nothing, is empty.
+func bareQuiet(code string) bool {
 	result := api.Build(api.BuildOptions{
 		EntryPoints: []string{"entry"},
 		Bundle:      true, Write: false,
 		Platform: api.PlatformBrowser, Format: api.FormatESModule,
 		MinifySyntax: true, MinifyWhitespace: true,
-		Pure:     pure,
 		LogLevel: api.LogLevelSilent,
 		Plugins: []api.Plugin{{Name: "quiet", Setup: func(b api.PluginBuild) {
 			b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
