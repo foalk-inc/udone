@@ -55,7 +55,7 @@ const commands: readonly Command[] = [
   {
     name: "build",
     body:
-      "Writes the app as static files for any host and base path. TSX, TS and JSX under src are compiled to .js; from 0.4.0 the app's own modules are bundled into one file per page, and from 0.5.0 split at import(): a module only an import() reaches loads, with its packages and style sheets, when the import() runs (see Split at import(), below). Packages stay imports of the file that needs them, so they run before its modules; before 0.5.0 a package only an import() needs loads with the page. The other files are copied, except package.json, js.lock, js.importmap.json, dist and dotfiles. An -out inside the app, such as the default, is emptied first; one outside it is written over. The output is for production: no dev checks and no hot module code, with the compiled TSX and the CSS under src minified. index.html declares the modules the page always loads with modulepreload, so the browser need not find them one import at a time: the packages' with their hashes. Packages load through the recorded import map, using their production files, and are never bundled: one file per package file. Before 0.4.0 they load from the CDN as published. From 0.4.0 build writes them into the output below @udone/npm/, minified with their license comments kept, so the page loads them from its own host and nothing from a third party: each file must match its recorded hash before it is minified, and the page checks it against the hash of the file as written. With the commonjs plugin, build also makes each CommonJS file an ES module, so the page needs no loader, and leaves out the files that only pass on another file's exports once NODE_ENV is production, such as react/index.js. build fetches the package files into the cache if they are not there yet. Reads js.lock and js.importmap.json and fails if they are out of date; never rewrites them.",
+      "Writes the app as static files for any host and base path. TSX, TS and JSX under src are compiled to .js; from 0.4.0 the app's own modules are bundled into one file per page, and from 0.6.0 split at import(): a module only an import() reaches loads, with its packages and style sheets, when the import() runs (see Split at import(), below). Packages stay imports of the file that needs them, so they run before its modules; before 0.6.0 a package only an import() needs loads with the page. The other files are copied, except package.json, js.lock, js.importmap.json, dist and dotfiles. An -out inside the app, such as the default, is emptied first; one outside it is written over. The output is for production: no dev checks and no hot module code, with the compiled TSX and the CSS under src minified. index.html declares the modules the page always loads with modulepreload, so the browser need not find them one import at a time: the packages' with their hashes. Packages load through the recorded import map, using their production files, and are never bundled: one file per package file. Before 0.4.0 they load from the CDN as published. From 0.4.0 build writes them into the output below @udone/npm/, minified with their license comments kept, so the page loads them from its own host and nothing from a third party: each file must match its recorded hash before it is minified, and the page checks it against the hash of the file as written. With the commonjs plugin, build also makes each CommonJS file an ES module, so the page needs no loader, and leaves out the files that only pass on another file's exports once NODE_ENV is production, such as react/index.js. build fetches the package files into the cache if they are not there yet. Reads js.lock and js.importmap.json and fails if they are out of date; never rewrites them.",
   },
 ];
 
@@ -186,7 +186,7 @@ export default function Commands() {
           keep their names, since something may name them by URL: the style sheets under their own
           names too, the plain <code>.js</code> files copied from <code>src</code>, and the rest.
         </p>
-        <p data-since="0.5.0">
+        <p data-since="0.6.0">
           The chunks <code>build</code> splits the app into at <code>import()</code> are named the
           same way, as <code>src/pages/Settings.1a2b3c4d.js</code>. They import each other by
           names the import map points at these files, as{" "}
@@ -200,7 +200,7 @@ export default function Commands() {
         </p>
       </div>
 
-      <div data-since="0.5.0">
+      <div data-since="0.6.0">
         <h2>Split at import()</h2>
         <p>
           <code>build</code> writes the page's file with the modules its entry reaches through
@@ -208,10 +208,14 @@ export default function Commands() {
           pages of a router's <code>lazy(() =&gt; import("./pages/Settings.tsx"))</code>. The
           first page loads none of it, nor the packages and style sheets only it imports. The{" "}
           <code>import()</code> loads it, and starts fetching its chunks, their packages and their
-          style sheets at once; the chunk's modules run once its sheets have loaded.
+          style sheets at once, the sheets in the order the modules import them; the chunk's
+          modules run once its sheets have loaded, and the <code>import()</code> fails if one
+          cannot.
         </p>
         <p>
           The modules run in the order the browser would run them unbundled, and each runs once.
+          A module that awaits at the top holds up the modules after it in its chunk, as in one
+          bundle, where unbundled only the modules that import it would wait.
           Modules that the same <code>import()</code>s reach are one chunk, so a chunk's modules
           always run together, in a row; a module that runs code between two of them, in any of
           those <code>import()</code>s, cuts the chunk there. A module shared by two pages is in a
@@ -222,11 +226,13 @@ export default function Commands() {
           does nothing when it runs, so it may run earlier or later than unbundled, as long as it
           runs after what it imports and before what imports it. It counts as such when, with its
           imports taken out, esbuild finds nothing in it to keep: no call at the top but of what
-          is marked pure, and of Solid's <code>template()</code>; no read at the top of a binding
-          it imports, which the module that exports it may change; and no style sheet, whose place
-          in the cascade depends on when it loads. Solid's <code>delegateEvents()</code> counts
-          only for events the page's own modules do not delegate: for those they do, it does
-          nothing.
+          is marked pure, as Solid's compiler marks its <code>template()</code>; no read at the
+          top of a binding it imports, even by <code>typeof</code>, for the module that exports
+          it may change it; no import of a package the page's own modules do not import, for the
+          first import of a package runs it; no import for side effects alone; and no style
+          sheet, whose place in the cascade depends on when it loads. Solid's{" "}
+          <code>delegateEvents()</code> counts only for events the page's own modules do not
+          delegate: for those they do, it does nothing.
         </p>
         <p>
           Such modules also let small chunks merge where pages share most of them: a chunk of

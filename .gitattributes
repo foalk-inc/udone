@@ -1,1 +1,2 @@
 internal/tsgo/patches/*.patch text eol=lf
+internal/build/testdata/@solidjs/** -text

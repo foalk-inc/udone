@@ -66,7 +66,7 @@ func runPlanned(tb testing.TB, meta *metaInputs, p *splitPlan, entry string, his
 	tb.Helper()
 	order := meta.order(entry, nil)
 	finished := map[int]bool{}
-	for k := range p.page {
+	for k := range p.pageChunks {
 		finished[k] = true
 	}
 	started := map[int]bool{}
@@ -161,7 +161,7 @@ func assertKeepsOrder(t *testing.T, meta *metaInputs, p *splitPlan, quiet map[st
 func lazyNames(p *splitPlan) [][]string {
 	var names [][]string
 	for k, c := range p.chunks {
-		if p.page[k] || c.reexport >= 0 {
+		if p.page(k) || c.reexport >= 0 {
 			continue
 		}
 		var chunk []string
@@ -405,7 +405,7 @@ func TestBuild_Split_Quiet(t *testing.T) {
 	defer cancel()
 	app := testBuildApp(t, map[string]string{
 		"index.html": `<!-- importmap --><script type="module" src="/src/main.tsx"></script>`,
-		"src/main.tsx": `console.log("run:main"); export const Menu = () => <button onClick={() => {}}>menu</button>;
+		"src/main.tsx": `console.log("run:main", () => [Menu, routes]); export const Menu = () => <button onClick={() => {}}>menu</button>;
 export const routes = { a: () => import("./routes/A.tsx"), b: () => import("./routes/B.tsx") };`,
 		// Between A's own modules, the shared Card only makes a template, Tap
 		// delegates click, as the page does, and Field delegates input.
@@ -442,14 +442,39 @@ console.log("run:B"); export const Page = () => <div><Card /><Tap /><Field /></d
 		files    []string
 		expected []string
 	}{
-		"then A":         {files: []string{script, a}, expected: []string{"main", "a-first", "a-mid", "a-late", "a-last", "A"}},
-		"then B":         {files: []string{script, b}, expected: []string{"main", "b-own", "B"}},
-		"then B, then A": {files: []string{script, b, a}, expected: []string{"main", "b-own", "B", "a-first", "a-mid", "a-late", "a-last", "A"}},
-		"then A, then B": {files: []string{script, a, b}, expected: []string{"main", "a-first", "a-mid", "a-late", "a-last", "A", "b-own", "B"}},
+		"then A":         {files: []string{script, a}, expected: []string{"pkg--solidjs-web", "main", "a-first", "a-mid", "a-late", "a-last", "A"}},
+		"then B":         {files: []string{script, b}, expected: []string{"pkg--solidjs-web", "main", "b-own", "B"}},
+		"then B, then A": {files: []string{script, b, a}, expected: []string{"pkg--solidjs-web", "main", "b-own", "B", "a-first", "a-mid", "a-late", "a-last", "A"}},
+		"then A, then B": {files: []string{script, a, b}, expected: []string{"pkg--solidjs-web", "main", "a-first", "a-mid", "a-late", "a-last", "A", "b-own", "B"}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tt.expected, runOrder(t, out, tt.files...))
 		})
 	}
+}
+
+// A module whose only effect is to import a package the page has not run is
+// not quiet: it runs the package, which must run where it would unbundled,
+// not with the chunk a quiet module would join.
+func TestBuild_Split_QuietPackage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":  `<!-- importmap --><script type="module" src="/src/main.ts"></script>`,
+		"src/main.ts": `console.log("run:main", () => import("./A.ts"), () => import("./B.ts"));`,
+		"src/A.ts":    `import "./c.ts"; import "./n.ts"; import { q } from "./q.ts"; console.log("run:A", q);`,
+		"src/B.ts":    `import "./c.ts"; import { q } from "./q.ts"; console.log("run:B", q);`,
+		"src/c.ts":    `console.log("run:c");`,
+		"src/n.ts":    `console.log("run:n");`,
+		"src/q.ts":    `import { hello } from "greet"; export const q = () => hello;`,
+	})
+	out := filepath.Join(app, "dist")
+
+	require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil))
+
+	script, _ := readHashed(t, out, "src/main.js")
+	a, b := started(t, out, script, "A.ts"), started(t, out, script, "B.ts")
+	assert.Equal(t, []string{"main", "c", "n", "pkg-greet", "A"}, runOrder(t, out, script, a))
+	assert.Equal(t, []string{"main", "c", "pkg-greet", "B", "n", "A"}, runOrder(t, out, script, b, a))
 }

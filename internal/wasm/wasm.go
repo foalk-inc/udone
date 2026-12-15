@@ -302,9 +302,12 @@ func (h *Helper) compileSource(ctx context.Context, name string, source []byte, 
 	if status != "ok" {
 		return "", errors.New(string(body))
 	}
+	// Whitespace stays, for esbuild drops comments with it: the bundle
+	// minifies it, and needs the /* @__PURE__ */ the compiler marks
+	// template() calls with to leave out a template nothing uses.
 	result := api.Transform(string(body), api.TransformOptions{
 		Loader: api.LoaderTS, Format: api.FormatDefault, Sourcefile: name,
-		MinifyWhitespace: production, MinifyIdentifiers: production, MinifySyntax: production,
+		MinifyIdentifiers: production, MinifySyntax: production,
 	})
 	if len(result.Errors) > 0 {
 		return "", errors.New(result.Errors[0].Text)
