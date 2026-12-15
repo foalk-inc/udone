@@ -445,7 +445,7 @@ func TestMapping_Module_Tampered(t *testing.T) {
 	m := testESMMapping(t, true)
 	require.NoError(t, os.WriteFile(filepath.Join(m.pkgDir, "a", "util.js"), []byte(`"use strict"; module.exports = 2;`), 0o644))
 
-	_, _, err := m.wrapper("a")
+	_, _, err := m.module("esm/n-0/a@1.0.0/util.js")
 
 	assert.ErrorContains(t, err, "a@1.0.0/util.js in the cache does not match js.importmap.json")
 }

@@ -158,7 +158,7 @@ func (m *mapping) esmLocked() (*esm, error) {
 	e := &esm{dir: fmt.Sprintf("esm/%s-%d/", m.nonce, m.generation), modules: map[string]bool{}, codes: map[string]string{}}
 	if m.local {
 		var err error
-		if e.modules, err = m.made.Modules(m.source); err != nil {
+		if e.modules, err = m.made.Modules(m.read); err != nil {
 			return nil, err
 		}
 	}
@@ -166,13 +166,18 @@ func (m *mapping) esmLocked() (*esm, error) {
 	return e, nil
 }
 
-// source is the package file as published, checked against the record.
-func (m *mapping) source(file string) ([]byte, error) {
+// read is the package file in pkgDir.
+func (m *mapping) read(file string) ([]byte, error) {
 	treePath, err := importmap.TreePath(file)
 	if err != nil {
 		return nil, err
 	}
-	code, err := os.ReadFile(filepath.Join(m.pkgDir, filepath.FromSlash(treePath)))
+	return os.ReadFile(filepath.Join(m.pkgDir, filepath.FromSlash(treePath)))
+}
+
+// source is the package file as published, checked against the record.
+func (m *mapping) source(file string) ([]byte, error) {
+	code, err := m.read(file)
 	if err != nil {
 		return nil, err
 	}
