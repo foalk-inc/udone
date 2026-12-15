@@ -53,12 +53,13 @@ type styleCompiler interface {
 //
 // It returns what the user should know of the build that did not stop it.
 func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir, pkgDir, cacheDir, lockID string, plugins []string) (warnings []string, err error) {
-	minifiedDir, pack := "", ""
+	minified, pack := "", ""
 	if cacheDir != "" {
-		// The pack of one app, by its directory: builds of two apps at once
+		// The packs of one app, by its directory: builds of two apps at once
 		// write two.
 		sum := sha256.Sum256([]byte(appDir))
-		minifiedDir, pack = filepath.Join(cacheDir, "minified"), filepath.Join(cacheDir, "compiled", hex.EncodeToString(sum[:8])+".pack")
+		name := hex.EncodeToString(sum[:8]) + ".pack"
+		minified, pack = filepath.Join(cacheDir, "minified", name), filepath.Join(cacheDir, "compiled", name)
 	}
 	version := esbuildVersion()
 	cc := &cachedCompiler{c: c, pack: pack, esbuild: version}
@@ -74,7 +75,10 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	var hostErr error
 	var minifying sync.WaitGroup
 	minifying.Go(func() {
-		hosted, hostErr = hostPackages(pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
+		m := &minifier{pack: minified, esbuild: version}
+		if hosted, hostErr = hostPackages(pkgDir, m, &made.Production); hostErr == nil {
+			m.keep()
+		}
 	})
 	defer minifying.Wait()
 	// The bundle finds the packages the app imports, which spares a walk of

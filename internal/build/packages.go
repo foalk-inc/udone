@@ -12,12 +12,10 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"runtime/debug"
 	"slices"
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
-	"github.com/foalk-inc/udone/internal/files"
 	"github.com/foalk-inc/udone/internal/importmap"
 )
 
@@ -25,8 +23,9 @@ import (
 // to write below udone/npm/<hash>/ in the output, as hostedPath lays them
 // out, so that the page loads its packages from its own origin. Each
 // file is read from the unpacked tree in pkgDir and must have the hash the
-// record gives it, the hash of the file as published; the map it returns
-// holds the hashes of the files as written instead.
+// record gives it, the hash of the file as published, unless m keeps it
+// minified already (see minifier); the map it returns holds the hashes of
+// the files as written instead.
 //
 // hash is of every file written, so the directory's URL changes whenever a
 // file does, and a host can keep them all for good, like the app's scripts.
@@ -44,7 +43,7 @@ import (
 //
 // Minifying keeps what esbuild calls legal comments, such as React's
 // @license header. Files that are not JavaScript are copied as they are.
-func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackages, error) {
+func hostPackages(pkgDir string, m *minifier, made *importmap.Map) (*hostedPackages, error) {
 	files := slices.Sorted(maps.Keys(made.Integrity))
 	codes := make(map[string][]byte, len(files))
 	bodies := map[string][]byte{} // each CommonJS file's code, minified
@@ -53,23 +52,27 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 		if err != nil {
 			return nil, fmt.Errorf("package file %s: %w", file, err)
 		}
-		source, err := os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(treePath)))
-		if err != nil {
-			return nil, fmt.Errorf("package file %s: %w", file, err)
-		}
-		if integrity(source) != made.Integrity[file] {
-			return nil, fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and build again", file, pkgDir)
+		hash := made.Integrity[file]
+		source := func() ([]byte, error) {
+			source, err := os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(treePath)))
+			if err != nil {
+				return nil, fmt.Errorf("package file %s: %w", file, err)
+			}
+			if integrity(source) != hash {
+				return nil, fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and build again", file, pkgDir)
+			}
+			return source, nil
 		}
 		_, commonJS := made.Requires[file]
 		if !commonJS || !isScript(file) {
-			if codes[file], err = m.minify(file, source, api.FormatESModule); err != nil {
+			if codes[file], err = m.packageFile(file, hash, api.FormatESModule, source); err != nil {
 				return nil, err
 			}
 			continue
 		}
 		// Minified first on its own, where process.env.NODE_ENV is replaced:
 		// in the function commonJSModule puts it in, process is a parameter.
-		if bodies[file], err = m.minify(file, source, api.FormatCommonJS); err != nil {
+		if bodies[file], err = m.packageFile(file, hash, api.FormatCommonJS, source); err != nil {
 			return nil, err
 		}
 	}
@@ -435,90 +438,6 @@ func isScript(file string) bool {
 	return false
 }
 
-// minifier minifies package files, as an ES module or as the body of a
-// CommonJS function. Both set process.env.NODE_ENV to "production", as the
-// page does.
-//
-// What it minifies it keeps in dir, by a hash of esbuild's version, the
-// options and the source, which is all the result depends on, so that a
-// build of the same packages reads it there instead. It keeps nothing if
-// either is empty.
-type minifier struct {
-	dir     string
-	esbuild string // the version of esbuild, as esbuildVersion gives it
-}
-
-func (m minifier) minify(file string, source []byte, format api.Format) ([]byte, error) {
-	if !isScript(file) {
-		return source, nil
-	}
-	options := api.TransformOptions{
-		Loader: api.LoaderJS, Format: format, Sourcefile: file,
-		Charset:          api.CharsetUTF8,
-		MinifyWhitespace: true, MinifyIdentifiers: true, MinifySyntax: true,
-		LegalComments: api.LegalCommentsInline,
-		Define:        map[string]string{"process.env.NODE_ENV": `"production"`},
-		LogLevel:      api.LogLevelSilent,
-	}
-	kept := m.path(options, source)
-	if kept != "" {
-		if code, err := os.ReadFile(kept); err == nil {
-			return code, nil
-		}
-	}
-	result := api.Transform(string(source), options)
-	if len(result.Errors) > 0 {
-		return nil, fmt.Errorf("minifying %s: %s", file, result.Errors[0].Text)
-	}
-	if kept != "" {
-		keep(kept, result.Code)
-	}
-	return result.Code, nil
-}
-
-// path is where m keeps what minifying source with options gives, or "" if
-// it keeps nothing.
-func (m minifier) path(options api.TransformOptions, source []byte) string {
-	if m.dir == "" || m.esbuild == "" {
-		return ""
-	}
-	key := sha256.New()
-	key.Write(fmt.Appendf(nil, "%s\x00%#v\x00", m.esbuild, options)) // %#v prints a map sorted
-	key.Write(source)
-	return filepath.Join(m.dir, hex.EncodeToString(key.Sum(nil))+".js")
-}
-
-// esbuildVersion is the version of esbuild built into udone, or "" if the
-// binary does not say, as a test binary does not, or if it is a local
-// directory, which can change.
-func esbuildVersion() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return ""
-	}
-	for _, dep := range info.Deps {
-		if dep.Path != "github.com/evanw/esbuild" {
-			continue
-		}
-		if dep.Replace != nil {
-			dep = dep.Replace
-		}
-		if dep.Sum == "" {
-			return ""
-		}
-		return dep.Version + " " + dep.Sum
-	}
-	return ""
-}
-
-// keep writes code to name, for a later build. Failing only makes that build
-// slower, so it is not reported.
-func keep(name string, code []byte) {
-	if os.MkdirAll(filepath.Dir(name), 0o755) == nil {
-		_, _ = files.Replace(name, code) // not actionable: see above
-	}
-}
-
 // commonJSModule converts CommonJS files to one ES module that the browser
 // loads like any other, so that it needs no loader. Each file's code runs
 // once, on the first call of its run function, which returns its
@@ -549,7 +468,7 @@ func keep(name string, code []byte) {
 //
 // bodies holds each file's code, minified as CommonJS, and m minifies the
 // module.
-func commonJSModule(m minifier, files []string, bodies map[string][]byte, made *importmap.Map, required bool) ([]byte, error) {
+func commonJSModule(m *minifier, files []string, bodies map[string][]byte, made *importmap.Map, required bool) ([]byte, error) {
 	file := files[0]
 	index := make(map[string]int, len(files))
 	for i, f := range files {
