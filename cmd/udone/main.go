@@ -45,6 +45,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"maps"
 	"net"
 	"net/http"
@@ -144,6 +145,7 @@ func cli(args []string) int {
 		return 0
 	}
 
+	lookUpMeanwhile(cfg.command)
 	level := slog.LevelInfo
 	if cfg.verbose {
 		level = slog.LevelDebug
@@ -164,6 +166,21 @@ func cli(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// lookUpMeanwhile starts looking up what Go looks up the first time it is
+// needed, which takes Windows tens of milliseconds in its registry, so that
+// it is ready by then: the local time zone, for the first log line, and for
+// dev then the type of each file extension, for the first file the page
+// loads by its extension, such as a style sheet or an image. One after the
+// other: looked up at once, each takes longer.
+func lookUpMeanwhile(command string) {
+	go func() {
+		_, _ = time.Now().Zone()
+		if command == "dev" {
+			mime.TypeByExtension(".css")
+		}
+	}()
 }
 
 // errReported is what check returns once it has printed what it found, type
