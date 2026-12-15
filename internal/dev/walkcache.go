@@ -3,6 +3,7 @@ package dev
 import (
 	"encoding/json"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -89,10 +90,9 @@ func (c walkCache) load(appDir string, entries []string) *importmap.App {
 	return kept.App
 }
 
-// above lists the folders above appDir as a walk that starts now keeps
-// them, unless they hold a folder of the walk beside the app's: they
-// change for many reasons besides the app, and so are checked against this
-// listing rather than by their time.
+// above lists the folders above appDir, partial, before a walk. Their times
+// move for many reasons besides the app, so save checks that they are listed
+// alike after the walk rather than by their times.
 func (c walkCache) above(appDir string) map[string]folder {
 	if c.path == "" {
 		return nil
@@ -210,13 +210,7 @@ func walkFolders(appDir string, app *importmap.App) []folder {
 		add(dir)
 	}
 	folders := make([]folder, 0, len(paths))
-	for _, dir := range slices.Sorted(func(yield func(string) bool) {
-		for dir := range paths {
-			if !yield(dir) {
-				return
-			}
-		}
-	}) {
+	for _, dir := range slices.Sorted(maps.Keys(paths)) {
 		folders = append(folders, folder{Path: dir, Partial: !within(low, dir)})
 	}
 	return folders
