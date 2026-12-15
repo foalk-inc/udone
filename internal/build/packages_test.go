@@ -232,3 +232,27 @@ func TestMinifier_Minify(t *testing.T) {
 		})
 	}
 }
+
+func TestHostedPath(t *testing.T) {
+	tests := map[string]struct {
+		file, want string
+	}{
+		"a package":             {file: "react@19.3.1/cjs/react.production.js", want: "react/19.3.1/cjs/react.production.js"},
+		"a scoped package":      {file: "@radix-ui/react-dialog@1.1.0/dist/index.mjs", want: "radix-ui/react-dialog/1.1.0/dist/index.mjs"},
+		"an @ in a file's name": {file: "icons@2.0.0/logo@2x.png", want: "icons/2.0.0/logo@2x.png"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, hostedPath(tt.file))
+		})
+	}
+}
+
+// Two package files that one path would hold are an error, not one lost.
+func TestHostFiles_Clash(t *testing.T) {
+	codes := map[string][]byte{"@a/1.0.0@2.0.0/x.js": nil, "a@1.0.0/2.0.0/x.js": nil}
+
+	err := hostFiles(&importmap.Map{}, codes)
+
+	assert.ErrorContains(t, err, "would both be written as a/1.0.0/2.0.0/x.js")
+}

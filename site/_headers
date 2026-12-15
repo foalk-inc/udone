@@ -1,7 +1,5 @@
-# build writes udone's files below @udone, and the page asks for them as
-# %40udone, the path Cloudflare matches.
-/%40udone/*
+/udone/*
   Cache-Control: public, max-age=31536000, immutable
 
-/demo/:demo/%40udone/*
+/demo/:demo/udone/*
   Cache-Control: public, max-age=31536000, immutable
