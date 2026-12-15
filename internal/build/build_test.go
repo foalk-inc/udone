@@ -1281,7 +1281,7 @@ func TestStaticContent(t *testing.T) {
 func TestBuild_SheetFaces(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
-	const face = "@font-face{font-family:g;src:url(../%40udone/npm/DIR/greet%401.0.0/font.woff2);font-display:swap}"
+	const face = "@font-face{font-family:g;src:url(../udone/npm/DIR/greet/1.0.0/font.woff2);font-display:swap}"
 	tests := map[string]struct {
 		page, main, display string
 		linked, faces       string // the sheet the page links, and the faces' sheet, if any
@@ -1315,7 +1315,7 @@ func TestBuild_SheetFaces(t *testing.T) {
 			page:    `<html><head><link rel="stylesheet" href="/src/style.css"><!-- importmap --></head><body><script type="module" src="/src/main.tsx"></script></body></html>`,
 			main:    `console.log(1);`,
 			display: "block",
-			linked:  "/*! greet license */@font-face{font-family:g;src:url(../%40udone/npm/DIR/greet%401.0.0/font.woff2);font-display:block}p{color:red}\n",
+			linked:  "/*! greet license */@font-face{font-family:g;src:url(../udone/npm/DIR/greet/1.0.0/font.woff2);font-display:block}p{color:red}\n",
 			link:    `<script type="module" src="./src/main.[0-9a-f]{8}.js"></script></body>`,
 		},
 		"a page its scripts draw": {
@@ -1367,7 +1367,7 @@ func TestBuild_SheetFaces(t *testing.T) {
 			_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
 
 			require.NoError(t, err)
-			dirs, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????"))
+			dirs, err := filepath.Glob(filepath.Join(out, "udone", "npm", "????????"))
 			require.NoError(t, err)
 			require.Len(t, dirs, 1)
 			dir := func(s string) string { return strings.ReplaceAll(s, "DIR", filepath.Base(dirs[0])) }
@@ -1375,7 +1375,7 @@ func TestBuild_SheetFaces(t *testing.T) {
 			assert.Equal(t, dir(tt.linked), linked)
 			whole, err := os.ReadFile(filepath.Join(out, "src", "style.css"))
 			require.NoError(t, err)
-			assert.Equal(t, dir("/*! greet license */@font-face{font-family:g;src:url(../%40udone/npm/DIR/greet%401.0.0/font.woff2);font-display:"+tt.display+"}p{color:red}\n"), string(whole))
+			assert.Equal(t, dir("/*! greet license */@font-face{font-family:g;src:url(../udone/npm/DIR/greet/1.0.0/font.woff2);font-display:"+tt.display+"}p{color:red}\n"), string(whole))
 			page, err := os.ReadFile(filepath.Join(out, "index.html"))
 			require.NoError(t, err)
 			faceSheets, err := filepath.Glob(filepath.Join(out, "src", "style.fonts.*.css"))
