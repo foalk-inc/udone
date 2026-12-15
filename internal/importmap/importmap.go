@@ -290,8 +290,30 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 			if slices.Contains(plugins, PreactCompatPlugin) {
 				b.OnResolve(api.OnResolveOptions{Filter: compatFilter}, toPreactCompat(b))
 			}
+			// fromTree resolves a package that a module of the app or of a
+			// local package imports in the package tree, as the import map
+			// does. Left to esbuild, it would be looked for in a node_modules
+			// beside the importer first, such as a local package's own, or
+			// one above the app.
+			fromTree := func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+				found := b.Resolve(args.Path, api.ResolveOptions{ResolveDir: pkgDir, Kind: args.Kind, With: args.With, PluginData: inTreeData{}})
+				if len(found.Errors) > 0 {
+					// Not in the tree: esbuild says so, as it would of any
+					// import, or leaves an import() that handles its own
+					// failure, and the record says which import nothing
+					// provides.
+					return api.OnResolveResult{}, nil
+				}
+				sideEffects := api.SideEffectsTrue
+				if !found.SideEffects {
+					sideEffects = api.SideEffectsFalse
+				}
+				return api.OnResolveResult{
+					Path: found.Path, Namespace: found.Namespace, Suffix: found.Suffix, External: found.External, SideEffects: sideEffects,
+				}, nil
+			}
 			b.OnResolve(api.OnResolveOptions{Filter: `^[^./]`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-				if compat.Probing(args) {
+				if _, ok := args.PluginData.(inTreeData); ok || compat.Probing(args) {
 					return api.OnResolveResult{}, nil
 				}
 				// An alias names a file of the app or of a local package, not
@@ -327,7 +349,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 					return api.OnResolveResult{}, nil
 				}
 				if args.Kind != api.ResolveJSImportStatement || slices.Contains(published, args.Path) {
-					return api.OnResolveResult{}, nil
+					return fromTree(args)
 				}
 				f, ok := barrels[args.Path]
 				if !ok {
@@ -339,7 +361,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 					barrels[args.Path] = f
 				}
 				if f.barrel == nil {
-					return api.OnResolveResult{}, nil
+					return fromTree(args)
 				}
 				return api.OnResolveResult{Path: args.Path, Namespace: barrelNamespace}, nil
 			})
@@ -997,6 +1019,10 @@ func PackageName(specifier string) string {
 	}
 	return parts[0]
 }
+
+// inTreeData marks the resolution fromTree asks esbuild for, which the
+// plugin leaves to esbuild.
+type inTreeData struct{}
 
 // inTree is specifier with the name of a JSR package, as the app imports it,
 // replaced by the name of its package in the tree, as jsr maps them.

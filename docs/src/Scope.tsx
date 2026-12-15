@@ -118,7 +118,7 @@ const handled: readonly Handled[] = [
     name: "Local packages, beside the app",
     body:
       'A package of your repository that is not on npm, declared as "file:../packages/client": its modules are compiled, served and bundled as your app\'s own, and the packages they import resolve with the app\'s. No plugin needed.',
-    since: "0.5.0",
+    since: "0.6.0",
   },
   {
     name: "import.meta.env (vite-env plugin)",

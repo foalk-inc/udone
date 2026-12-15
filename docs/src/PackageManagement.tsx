@@ -144,15 +144,15 @@ export default function PackageManagement() {
         says how to declare it.
       </p>
 
-      <h2 data-since="0.5.0">Local packages</h2>
-      <p data-since="0.5.0">
+      <h2 data-since="0.6.0">Local packages</h2>
+      <p data-since="0.6.0">
         A package that lives beside the app, in the same repository, such as code a web app shares
         with a mobile app, is declared by its directory, as npm, pnpm and Deno read it:
       </p>
-      <div data-since="0.5.0">
+      <div data-since="0.6.0">
         <CodeBlock code={localExample} label="package.json" />
       </div>
-      <p data-since="0.5.0">
+      <p data-since="0.6.0">
         Its own <code>package.json</code> names its entries in <code>exports</code>{" "}
         (or <code>main</code>), and may declare other local packages the same way. Its files are the
         app's own: <code>dev</code> compiles and serves them below{" "}
@@ -161,16 +161,21 @@ export default function PackageManagement() {
         checks their types. They are not in <code>js.lock</code> or{" "}
         <code>js.importmap.json</code>, which record what comes from npm.
       </p>
-      <p data-since="0.5.0">
+      <p data-since="0.6.0">
         The npm packages a local package imports resolve with the app's, one version of each:{" "}
         <code>tidy</code> adds them to the app's <code>dependencies</code>, within the range the local
         package gives them in <code>dependencies</code> or <code>peerDependencies</code>. So do the
         JSR packages it imports: when it declares one as <code>jsr:</code>, <code>tidy</code>{" "}
         declares it in the app with <code>jsr:</code> too, and the app's declaration is the one that
-        counts.{" "}
-        <code>tidy</code> never adds or removes a local package; that is yours to declare. A local
+        counts. A range of a workspace, such as <code>workspace:^</code> or{" "}
+        <code>catalog:</code>, means the version the app has. When that version is outside the range
+        a local package gives, as after <code>tidy -u</code>, <code>tidy</code> warns.{" "}
+        <code>tidy</code> never adds or removes a local package; that is yours to declare, in{" "}
+        <code>dependencies</code>, each in a directory of its own, not inside another's. A local
         package imports its own files, and other packages by their names: an import of any other file
-        is an error, and nothing outside the declared directories is served. Its modules are served;
+        is an error, and nothing outside the declared directories is served. A{" "}
+        <code>node_modules</code> beside a local package, or above the app, is not read: packages come
+        from <code>js.lock</code>. Its modules are served;
         its style sheets and assets are not yet.
       </p>
 
