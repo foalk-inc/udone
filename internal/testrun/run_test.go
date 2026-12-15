@@ -91,6 +91,88 @@ test("a real DOM and AudioContext", async () => {
 	assert.Contains(t, got, "ok  \tsrc/dom_test.ts\t")
 }
 
+// TestRun_Failures runs tests that fail in ways a harness can miss, with no
+// timeout, and is skipped where there is no browser.
+func TestRun_Failures(t *testing.T) {
+	if _, err := FindBrowser("", runtime.GOOS); err != nil {
+		t.Skip(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	app := apptest.App(t, map[string]string{
+		"index.html":       `<html><!-- importmap --><script type="module" src="/src/main.ts"></script></html>`,
+		"src/main.ts":      ``,
+		"src/null_test.ts": `import { test } from "udone:test"; test("throws null", () => { throw null; });`,
+		"src/reject_test.ts": `import { test } from "udone:test";
+test("rejects with null", async () => { await Promise.reject(null); });`,
+		"src/step_test.ts": `import { test } from "udone:test";
+test({ name: "steps", sanitizeOps: false, fn: (t) => {
+	t.step("late", async () => { await new Promise((r) => setTimeout(r, 50)); throw new Error("late step"); });
+} });`,
+		"src/timer_test.ts": `import { test } from "udone:test";
+test("leaves a timer", () => { setTimeout(() => { throw new Error("after the last test"); }, 50); });`,
+		"src/ok_test.ts": `import { test } from "udone:test";
+test("clears its timer", () => { clearTimeout(setTimeout(() => { throw new Error("cleared"); }, 50)); });
+test({ name: "lets a timer be", sanitizeOps: false, fn: () => { setTimeout(() => {}, 60_000); } });`,
+	})
+	cache := t.TempDir()
+	var out bytes.Buffer
+
+	err := Run(ctx, Options{
+		Dev: dev.Options{
+			Compiler: jsx.Compiler{}, Fetcher: npmtest.Client(t, ""), AppDir: app, CacheDir: cache, PkgDir: filepath.Join(cache, "tree"),
+			LockID: "lock-1", Packages: []npm.Package{}, Log: slog.New(slog.DiscardHandler),
+		},
+		Files: []string{"src/null_test.ts", "src/ok_test.ts", "src/reject_test.ts", "src/step_test.ts", "src/timer_test.ts"},
+		Out:   &out,
+	})
+
+	assert.ErrorIs(t, err, ErrFailed)
+	got := out.String()
+	assert.Contains(t, got, "--- FAIL: throws null (")
+	assert.Contains(t, got, "--- FAIL: rejects with null (")
+	assert.Contains(t, got, "--- FAIL: steps (")
+	assert.Contains(t, got, "a step had not ended when the test did")
+	assert.Contains(t, got, "--- FAIL: steps/late (")
+	assert.Contains(t, got, "uncaught error, outside any test:\n    Error: after the last test")
+	for _, file := range []string{"null", "reject", "step", "timer"} {
+		assert.Contains(t, got, "FAIL\tsrc/"+file+"_test.ts\t")
+	}
+	assert.Contains(t, got, "ok  \tsrc/ok_test.ts\t", "no timeout is no timeout, and a timer of a test without sanitizeOps is not waited for")
+}
+
+// TestRun_RunJSCannotRead runs with a pattern RE2 reads and JavaScript does
+// not: the file fails at once, not when it times out.
+func TestRun_RunJSCannotRead(t *testing.T) {
+	if _, err := FindBrowser("", runtime.GOOS); err != nil {
+		t.Skip(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	app := apptest.App(t, map[string]string{
+		"index.html":    `<html><!-- importmap --><script type="module" src="/src/main.ts"></script></html>`,
+		"src/main.ts":   ``,
+		"src/a_test.ts": `import { test } from "udone:test"; test("throws", () => { throw new Error("ran"); });`,
+	})
+	cache := t.TempDir()
+	var out bytes.Buffer
+
+	err := Run(ctx, Options{
+		Dev: dev.Options{
+			Compiler: jsx.Compiler{}, Fetcher: npmtest.Client(t, ""), AppDir: app, CacheDir: cache, PkgDir: filepath.Join(cache, "tree"),
+			LockID: "lock-1", Packages: []npm.Package{}, Log: slog.New(slog.DiscardHandler),
+		},
+		Files: []string{"src/a_test.ts"}, Run: "(?i)THROWS", Timeout: time.Minute, Out: &out,
+	})
+
+	assert.ErrorIs(t, err, ErrFailed)
+	got := out.String()
+	assert.Contains(t, got, "-run: the browser does not read the pattern")
+	assert.Contains(t, got, "SyntaxError: Invalid regular expression")
+	assert.NotContains(t, got, "timed out")
+	assert.NotContains(t, got, "ran")
+}
+
 func TestBrowser_Stop(t *testing.T) {
 	exe, err := FindBrowser("", runtime.GOOS)
 	if err != nil {

@@ -28,6 +28,7 @@ func report(r fileResult, origin string, verbose bool) (string, bool) {
 	failed := r.ended != ""
 	ran := 0
 	done := false
+	timers := 0                   // the timers the page waits for after the tests
 	var running []string          // the tests and steps begun and not ended, innermost last
 	logs := map[string][]string{} // what each test logged, by name
 	depth := map[string]int{}     // how deep in steps each test is
@@ -88,6 +89,12 @@ func report(r fileResult, origin string, verbose bool) (string, bool) {
 			failed = true
 			line(0, "the file did not load:")
 			indented(&out, 1, errorText(*e.Error, origin))
+		case "run":
+			failed = true
+			line(0, "-run: the browser does not read the pattern; use the syntax Go and JavaScript share:")
+			indented(&out, 1, errorText(*e.Error, origin))
+		case "timers":
+			timers = e.Count
 		case "only":
 			failed = true
 			line(0, `a test has "only", so the others did not run; remove it before committing`)
@@ -103,8 +110,11 @@ func report(r fileResult, origin string, verbose bool) (string, bool) {
 	switch {
 	case r.ended != "":
 		line(0, "%s", r.ended)
-		if len(running) > 0 {
+		switch {
+		case len(running) > 0:
 			line(1, "running %s", running[len(running)-1])
+		case timers > 0 && !done:
+			line(1, "waiting for %d timers the tests started; clear them, or give the test sanitizeOps: false", timers)
 		}
 	case !done && !failed:
 		failed = true

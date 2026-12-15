@@ -759,8 +759,8 @@ func TestTreePath_Validation(t *testing.T) {
 	}
 }
 
-func TestMap_Head_Own(t *testing.T) {
-	made := importmap.Map{Imports: map[string]string{}, Own: map[string]string{"udone:test": "test.js"}}
+func TestMap_Head_Tests(t *testing.T) {
+	made := importmap.Map{Imports: map[string]string{}, Tests: true}
 
 	got, err := made.Head("https://cdn.test/npm/", below("/@udone/"), "development")
 

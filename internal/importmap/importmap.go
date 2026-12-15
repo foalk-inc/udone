@@ -96,10 +96,10 @@ type Map struct {
 	// such CommonJS file and all it requires. A page can declare them up front
 	// too, so they need not wait until the modules have loaded.
 	Fetch []string `json:"fetch,omitempty"`
-	// Own maps the specifiers of udone's own modules, which no package
-	// provides, to their paths below udone's own files. Only udone test has
-	// one, testapi.Specifier; no record keeps it.
-	Own map[string]string `json:"-"`
+	// Tests maps testapi.Specifier, which no package provides, to
+	// testapi.Path below udone's own files. Only udone test's map has it; no
+	// record keeps it.
+	Tests bool `json:"-"`
 }
 
 // CommonJSPlugin is the plugin that lets packages be CommonJS.
@@ -172,8 +172,8 @@ func (r *Map) Head(prefix string, udone func(path string) string, nodeEnv string
 	for _, specifier := range r.Styles {
 		imports[specifier] = udone(StylePath(specifier))
 	}
-	for specifier, path := range r.Own {
-		imports[specifier] = udone(path)
+	if r.Tests {
+		imports[testapi.Specifier] = udone(testapi.Path)
 	}
 	for written, file := range r.Redirects {
 		imports[prefix+written] = prefix + file
@@ -249,11 +249,12 @@ func Make(ctx context.Context, development, production compiler, appDir, pkgDir 
 }
 
 // MakeTests is the development map of Make for the app with its tests, the
-// files named by tests relative to appDir, as entries too, and with Own
-// pointing testapi.Specifier at testapi.Path. It is udone test's alone:
-// what only the tests import is no part of the app's record. A test that
-// fails the walk, as one that imports what the lock does not have, is left
-// out, with why, in skipped, so that the others still run.
+// files named by tests relative to appDir, as entries too, and with Tests.
+// It is udone test's alone: what only the tests import is no part of the
+// app's record. A test that fails the walk, as one that imports what the
+// lock does not have, is left out, with why, in skipped, so that the others
+// still run; the walk is made again without it. Another file that fails the
+// walk, as a helper the tests import, fails it all.
 func MakeTests(ctx context.Context, c compiler, appDir, pkgDir string, packages []npm.Package, plugins, tests []string) (made *Map, skipped map[string]error, err error) {
 	tests = slices.Clone(tests)
 	for {
@@ -267,10 +268,13 @@ func MakeTests(ctx context.Context, c compiler, appDir, pkgDir string, packages 
 			tests = slices.DeleteFunc(tests, func(t string) bool { return t == at.File })
 			continue
 		}
+		if errors.As(err, &at) {
+			return nil, nil, fmt.Errorf("%s: %w", at.File, err)
+		}
 		if err != nil {
 			return nil, nil, err
 		}
-		made.Own = map[string]string{testapi.Specifier: testapi.Path}
+		made.Tests = true
 		return made, skipped, nil
 	}
 }

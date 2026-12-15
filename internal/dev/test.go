@@ -93,6 +93,8 @@ func (s *server) handleTests(mux *http.ServeMux, t *Tests, prefix string) {
 		}
 		defer conn.CloseNow() //nolint:errcheck // the page has gone either way
 		conn.SetReadLimit(-1) // a stack, or what a test logs, can be long
+		// Read until the page goes, done or not: an error after done, as one
+		// a timer throws, fails the file too.
 		for {
 			var e testapi.Event
 			if err := wsjson.Read(r.Context(), conn, &e); err != nil {
@@ -100,10 +102,6 @@ func (s *server) handleTests(mux *http.ServeMux, t *Tests, prefix string) {
 				return
 			}
 			t.Report(file, e)
-			if e.Type == "done" {
-				_ = conn.Close(websocket.StatusNormalClosure, "") // not actionable: every result is in
-				return
-			}
 		}
 	})
 }

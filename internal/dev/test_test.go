@@ -117,18 +117,43 @@ func TestServe_Tests(t *testing.T) {
 
 	conn, _, err := websocket.Dial(ctx, strings.Replace(base, "http", "ws", 1)+"/@udone/test/ws?file=src/a_test.ts", nil) //nolint:bodyclose // the library closes it
 	require.NoError(t, err)
-	sent := []testapi.Event{{Type: "start", Name: "hi"}, {Type: "pass", Name: "hi", Ms: 1}, {Type: "done"}}
+	sent := []testapi.Event{
+		{Type: "start", Name: "hi"}, {Type: "pass", Name: "hi", Ms: 1}, {Type: "done"},
+		{Type: "uncaught", Error: &testapi.Error{Message: "Error: from a timer"}},
+	}
 	for _, e := range sent {
 		require.NoError(t, wsjson.Write(ctx, conn, e))
 	}
-	_, _, err = conn.Read(ctx) // the server closes it after done
-	assert.Equal(t, websocket.StatusNormalClosure, websocket.CloseStatus(err))
-	assert.Equal(t, sent, got.of("src/a_test.ts"))
+	require.NoError(t, conn.Close(websocket.StatusNormalClosure, ""))
+	assert.Eventually(t, func() bool { return len(got.of("src/a_test.ts")) == len(sent)+1 }, 10*time.Second, 10*time.Millisecond)
+	assert.Equal(t, append(sent, testapi.Event{Type: "closed"}), got.of("src/a_test.ts"), "what comes after done is reported too, until the page goes")
 
 	_, err = os.Stat(filepath.Join(app, "js.importmap.json"))
 	assert.ErrorIs(t, err, os.ErrNotExist, "udone test does not write the app's record")
 	cancel()
 	assert.NoError(t, <-served)
+}
+
+func TestServe_Tests_BrokenHelper(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	app := apptest.App(t, map[string]string{
+		"index.html":    `<html><!-- importmap --><script type="module" src="/src/main.ts"></script></html>`,
+		"src/main.ts":   `export const main = 1;`,
+		"src/fake.ts":   `import "missing";`,
+		"src/a_test.ts": `import "./fake.ts";`,
+	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	cache := t.TempDir()
+
+	err = Serve(ctx, ln, Options{
+		Compiler: jsx.Compiler{}, Fetcher: npmtest.Client(t, ""), AppDir: app, CacheDir: cache, PkgDir: filepath.Join(cache, "tree"),
+		LockID: "lock-1", Packages: []npm.Package{}, Log: slog.New(slog.DiscardHandler),
+		Tests: &Tests{Files: []string{"src/a_test.ts"}, Report: func(string, testapi.Event) {}, Ready: func() {}},
+	})
+
+	assert.EqualError(t, err, `src/fake.ts: Could not resolve "missing"`, "a helper that fails the walk fails it all, and is named")
 }
 
 func TestServe_Tests_NotServedByDev(t *testing.T) {

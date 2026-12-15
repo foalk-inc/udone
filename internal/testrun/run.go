@@ -30,7 +30,7 @@ type Options struct {
 	Files   []string // the test files, relative to the app, slash-separated
 	Run     string   // a regular expression the names of the tests to run match
 	Browser string   // the executable; empty: found
-	// Timeout ends a test file's page that has not finished by then.
+	// Timeout ends a test file's page that has not finished by then; 0, never.
 	Timeout  time.Duration
 	Parallel int // pages at once; 0: up to 4, fewer on fewer CPUs
 	Verbose  bool
@@ -211,15 +211,19 @@ func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p
 	if err != nil {
 		r.ended = "the browser did not open the page: " + err.Error()
 	} else {
-		timeout := time.NewTimer(o.Timeout)
+		var timedOut <-chan time.Time // never, with no timeout
+		if o.Timeout > 0 {
+			timeout := time.NewTimer(o.Timeout)
+			defer timeout.Stop()
+			timedOut = timeout.C
+		}
 		select {
 		case <-p.ended:
-		case <-timeout.C:
+		case <-timedOut:
 			r.ended = fmt.Sprintf("timed out after %s", o.Timeout)
 		case <-ctx.Done():
 			r.ended = "stopped"
 		}
-		timeout.Stop()
 		closePage()
 	}
 	r.elapsed = time.Since(start)
