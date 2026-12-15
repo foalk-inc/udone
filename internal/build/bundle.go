@@ -195,8 +195,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 	}
 	for _, entry := range relEntries {
 		out := made.entries[entry]
-		quotedURL, _ := json.Marshal(relativeURL(path.Dir(out), made.script))
-		code := `import ` + string(quotedURL) + `;`
+		code := `import ` + jsString(relativeURL(path.Dir(out), made.script)) + `;`
 		made.entries[entry] = contentName(out, code)
 		made.files[made.entries[entry]] = code
 	}
@@ -221,8 +220,7 @@ func appModules(ctx context.Context, c compiler, loads bool, env viteenv.Env, ap
 		b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: joinNamespace}, func(api.OnLoadArgs) (api.OnLoadResult, error) {
 			var code strings.Builder
 			for _, entry := range entries {
-				quoted, _ := json.Marshal(href(entry))
-				code.WriteString(`import(` + string(quoted) + `).catch(reportError);` + "\n")
+				code.WriteString(`import(` + jsString("./"+entry) + `).catch(reportError);` + "\n")
 			}
 			joined := code.String()
 			return api.OnLoadResult{Contents: &joined, ResolveDir: appDir, Loader: api.LoaderJS}, nil
@@ -360,8 +358,8 @@ func ownURL(code, built string) (string, error) {
 		return "", errors.New(result.Errors[0].Text)
 	}
 	// A bare specifier is the import map's to resolve.
-	quotedMark, _ := json.Marshal(pathMark + built)
-	return `const ` + url + `=/* @__PURE__ */new URL(` + string(quotedMark) + `,import.meta.url).href;` +
+	quotedMark := jsString(pathMark + built)
+	return `const ` + url + `=/* @__PURE__ */new URL(` + quotedMark + `,import.meta.url).href;` +
 		`const ` + resolve + `=s=>/^\.{0,2}\//.test(s)?new URL(s,` + url + `).href:import.meta.resolve(s);` +
 		string(result.Code), nil
 }
@@ -440,12 +438,20 @@ func bundleError(appDir string, m api.Message) error {
 	return fmt.Errorf("%s: %s", filepath.ToSlash(file), text)
 }
 
+// jsString formats s as a JSON string literal.
+func jsString(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
 // relativePaths replaces each marked app file with its URL relative to dir,
 // the directory of the file the code is written into.
 func relativePaths(code, dir string) string {
 	return marked.ReplaceAllStringFunc(code, func(found string) string {
-		quoted, _ := json.Marshal(relativeURL(dir, marked.FindStringSubmatch(found)[1])) // not actionable: a string always marshals
-		return string(quoted)
+		return jsString(relativeURL(dir, marked.FindStringSubmatch(found)[1]))
 	})
 }
 

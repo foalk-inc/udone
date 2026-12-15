@@ -53,6 +53,9 @@ type styleCompiler interface {
 //
 // It returns what the user should know of the build that did not stop it.
 func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir, pkgDir, cacheDir, lockID string, plugins []string) (warnings []string, err error) {
+	if err := validateOut(appDir, outDir); err != nil {
+		return nil, err
+	}
 	minifiedDir, pack := "", ""
 	if cacheDir != "" {
 		// The pack of one app, by its directory: builds of two apps at once
@@ -70,13 +73,15 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	// The packages are minified meanwhile: they need nothing of the bundle,
 	// which leaves cores idle. Their errors come after the bundle's, as
 	// they would if they were minified after it.
+	hostCtx, cancelHost := context.WithCancel(ctx)
 	var hosted *hostedPackages
 	var hostErr error
 	var minifying sync.WaitGroup
-	minifying.Go(func() {
-		hosted, hostErr = hostPackages(pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
-	})
 	defer minifying.Wait()
+	defer cancelHost()
+	minifying.Go(func() {
+		hosted, hostErr = hostPackages(hostCtx, pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
+	})
 	// The bundle finds the packages the app imports, which spares a walk of
 	// the app's modules to check the record, but for when it cannot tell, or
 	// fails: then the walk's error comes first, as it would without the
@@ -93,18 +98,18 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 		}
 	}
 	cc.keep()
-	if err := clearOut(appDir, outDir); err != nil {
-		return nil, err
-	}
 	if bundleErr != nil {
 		return nil, bundleErr
-	}
-	if err := scripts.write(outDir); err != nil {
-		return nil, err
 	}
 	minifying.Wait()
 	if hostErr != nil {
 		return nil, hostErr
+	}
+	if err := clearOut(appDir, outDir); err != nil {
+		return nil, err
+	}
+	if err := scripts.write(outDir); err != nil {
+		return nil, err
 	}
 	if err := hosted.write(outDir); err != nil {
 		return nil, err
@@ -257,7 +262,9 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 		if err != nil || rel == "." {
 			return err
 		}
-		if skipped(rel) || name == outDir {
+		slashRel := filepath.ToSlash(rel)
+		outRel, outErr := filepath.Rel(outDir, name)
+		if compat.HiddenAppPath(slashRel) || (outErr == nil && outRel == ".") {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
@@ -268,16 +275,15 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 		}
 		target := filepath.Join(outDir, rel)
 		if prior, ok := written[target]; ok {
-			if prior == filepath.ToSlash(rel) {
+			if prior == slashRel {
 				return nil // an entry, which bundle wrote
 			}
-			return fmt.Errorf("%s and %s both build to %s", prior, filepath.ToSlash(rel), filepath.ToSlash(filepath.Join(filepath.Dir(rel), filepath.Base(target))))
+			return fmt.Errorf("%s and %s both build to %s", prior, slashRel, filepath.ToSlash(filepath.Join(filepath.Dir(rel), filepath.Base(target))))
 		}
 		content, err := os.ReadFile(name)
 		if err != nil {
 			return err
 		}
-		slashRel := filepath.ToSlash(rel)
 		sheet := filepath.Ext(rel) == ".css" && strings.HasPrefix(slashRel, "src/")
 		usesTailwind := false
 		if sheet {
@@ -339,9 +345,9 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
-		if filepath.Ext(rel) == ".css" && strings.HasPrefix(filepath.ToSlash(rel), "src/") {
-			hashed[filepath.ToSlash(rel)] = contentName(filepath.ToSlash(rel), string(content))
-			if err := writeFile(outDir, hashed[filepath.ToSlash(rel)], string(content)); err != nil {
+		if sheet {
+			hashed[slashRel] = contentName(slashRel, string(content))
+			if err := writeFile(outDir, hashed[slashRel], string(content)); err != nil {
 				return err
 			}
 		}
@@ -438,21 +444,24 @@ func walkedRecord(ctx context.Context, c compiler, appDir string, entries []stri
 	return nil
 }
 
-// skipped reports whether rel, relative to the app, stays out of the output.
-func skipped(rel string) bool {
-	return compat.HiddenAppPath(filepath.ToSlash(rel))
-}
-
-// clearOut empties outDir when it is inside the app. One outside the app may
-// hold files that are not a previous build, so it is only written over. A
-// directory that holds the app is refused.
-func clearOut(appDir, outDir string) error {
+// validateOut refuses an outDir that contains the app or lies inside src.
+func validateOut(appDir, outDir string) error {
 	// On different Windows volumes, Rel fails: neither holds the other.
 	if rel, err := filepath.Rel(outDir, appDir); err == nil && (rel == "." || filepath.IsLocal(rel)) {
 		return fmt.Errorf("-out %s contains the app; choose a directory of its own", outDir)
 	}
 	if inSrc, err := filepath.Rel(filepath.Join(appDir, "src"), outDir); err == nil && (inSrc == "." || filepath.IsLocal(inSrc)) {
 		return fmt.Errorf("-out %s is inside src", outDir)
+	}
+	return nil
+}
+
+// clearOut empties outDir when it is inside the app. One outside the app may
+// hold files that are not a previous build, so it is only written over. A
+// directory that holds the app is refused.
+func clearOut(appDir, outDir string) error {
+	if err := validateOut(appDir, outDir); err != nil {
+		return err
 	}
 	if inApp, err := filepath.Rel(appDir, outDir); err == nil && filepath.IsLocal(inApp) {
 		if err := os.RemoveAll(outDir); err != nil {
@@ -463,7 +472,7 @@ func clearOut(appDir, outDir string) error {
 }
 
 // Root-relative URLs in src and href attributes.
-var rootURL = regexp.MustCompile(`\b(src|href)="/([^"/][^"]*)"`)
+var rootURL = regexp.MustCompile(`(?i)\b(src|href)\s*=\s*(?:"/([^"/][^"]*)"|'/([^'/][^']*)')`)
 
 // builtPage inserts head and makes the page's own URLs relative, pointing
 // those of hashed, the entries and style sheets, at the files named by their
@@ -474,11 +483,15 @@ func builtPage(page, head string, hashed map[string]string) (string, error) {
 	}
 	page = rootURL.ReplaceAllStringFunc(page, func(attr string) string {
 		m := rootURL.FindStringSubmatch(attr)
-		built, ok := hashed[m[2]]
-		if !ok {
-			built = builtName(m[2])
+		target, quote := m[2], `"`
+		if m[3] != "" {
+			target, quote = m[3], `'`
 		}
-		return m[1] + `="` + href(built) + `"`
+		built, ok := hashed[target]
+		if !ok {
+			built = builtName(target)
+		}
+		return m[1] + `=` + quote + href(built) + quote
 	})
 	return strings.Replace(page, "<!-- importmap -->", head, 1), nil
 }
@@ -537,11 +550,27 @@ func relativeImports(appDir, file, code string, styleModules map[string]bool) ([
 						changed = true
 						mu.Unlock()
 					case strings.HasSuffix(specifier, ".css.js"):
+						if strings.Contains(specifier, `\`) {
+							break
+						}
 						rel := path.Join(dir, specifier)
+						if !filepath.IsLocal(filepath.FromSlash(rel)) || !strings.HasPrefix(rel, "src/") {
+							break
+						}
 						if _, err := os.Stat(filepath.Join(appDir, filepath.FromSlash(rel))); errors.Is(err, fs.ErrNotExist) {
-							mu.Lock()
-							styleModules[strings.TrimSuffix(rel, ".js")] = true
-							mu.Unlock()
+							sheet := strings.TrimSuffix(rel, ".js")
+							sheetPath := filepath.Join(appDir, filepath.FromSlash(sheet))
+							if info, err := os.Lstat(sheetPath); err == nil && info.Mode().IsRegular() {
+								realSrc, srcErr := filepath.EvalSymlinks(filepath.Join(appDir, "src"))
+								realSheet, sheetErr := filepath.EvalSymlinks(sheetPath)
+								if srcErr == nil && sheetErr == nil {
+									if relReal, err := filepath.Rel(realSrc, realSheet); err == nil && filepath.IsLocal(relReal) {
+										mu.Lock()
+										styleModules[sheet] = true
+										mu.Unlock()
+									}
+								}
+							}
 						}
 					}
 				}

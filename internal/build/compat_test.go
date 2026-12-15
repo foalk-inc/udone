@@ -30,18 +30,12 @@ func TestBuild_Compat(t *testing.T) {
 		"src/img/icon.ts":  `import logo from "../logo.svg"; console.log(logo);`,
 		"src/logo.svg":     `<svg/>`,
 	})
-	var plugins []string
-	recordPath := filepath.Join(app, "js.importmap.json")
-	made, err := importmap.Read(recordPath)
-	require.NoError(t, err)
-	made.Plugins = plugins
-	_, err = importmap.Write(recordPath, &made)
-	require.NoError(t, err)
 	out := filepath.Join(app, "dist")
 
-	require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, made.Lock, plugins))
+	require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil))
 
 	read := func(name string) string {
+		t.Helper()
 		content, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(name)))
 		require.NoError(t, err)
 		return string(content)

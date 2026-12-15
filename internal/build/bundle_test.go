@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/foalk-inc/udone/internal/apptest"
 	"github.com/foalk-inc/udone/internal/jsx"
+	"github.com/foalk-inc/udone/internal/viteenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -143,4 +145,23 @@ func TestCachedCompiler_Compile_NoCacheKey(t *testing.T) {
 	kept, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	assert.Empty(t, kept, "what a compiler without a cache key gives is not kept")
+}
+
+func TestBundle_MultipleEntriesWithAtSign(t *testing.T) {
+	app := apptest.App(t, map[string]string{
+		"src/@admin/main.ts": `console.log("admin");`,
+		"src/main.ts":        `console.log("main");`,
+	})
+	entries := []string{
+		filepath.Join(app, "src", "@admin", "main.ts"),
+		filepath.Join(app, "src", "main.ts"),
+	}
+
+	made, err := bundle(t.Context(), jsx.Compiler{ImportSource: "react", Production: true}, viteenv.Env{}, app, filepath.Join(app, "dist"), entries)
+
+	require.NoError(t, err)
+	assert.Contains(t, made.entries, "src/@admin/main.ts")
+	assert.Contains(t, made.entries, "src/main.ts")
+	assert.Contains(t, made.files, made.entries["src/@admin/main.ts"])
+	assert.Contains(t, made.files, made.entries["src/main.ts"])
 }

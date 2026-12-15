@@ -1,6 +1,7 @@
 package build
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
@@ -44,11 +45,14 @@ import (
 //
 // Minifying keeps what esbuild calls legal comments, such as React's
 // @license header. Files that are not JavaScript are copied as they are.
-func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackages, error) {
+func hostPackages(ctx context.Context, pkgDir string, m minifier, made *importmap.Map) (*hostedPackages, error) {
 	files := slices.Sorted(maps.Keys(made.Integrity))
 	codes := make(map[string][]byte, len(files))
 	bodies := map[string][]byte{} // each CommonJS file's code, minified
 	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		treePath, err := importmap.TreePath(file)
 		if err != nil {
 			return nil, fmt.Errorf("package file %s: %w", file, err)
@@ -77,6 +81,9 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 	required := requiredFiles(hosted)
 	modules := joinedFiles(hosted)
 	for file, joined := range modules {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var err error
 		if codes[file], err = commonJSModule(m, append([]string{file}, joined...), bodies, hosted, required[file]); err != nil {
 			return nil, err
@@ -89,7 +96,7 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 			delete(hosted.Requires, f)
 		}
 	}
-	removed, err := joinESModules(codes, hosted)
+	removed, err := joinESModules(ctx, codes, hosted)
 	if err != nil {
 		return nil, err
 	}
@@ -562,7 +569,7 @@ func commonJSModule(m minifier, files []string, bodies map[string][]byte, made *
 		var cases strings.Builder
 		for _, specifier := range slices.Sorted(maps.Keys(requires)) {
 			target := requires[specifier]
-			quotedSpec, _ := json.Marshal(specifier)
+			quotedSpec := jsString(specifier)
 			if j, ok := index[target]; ok {
 				fmt.Fprintf(&cases, "case %s: return __udone_run_%d();\n", quotedSpec, j)
 				continue
@@ -572,7 +579,7 @@ func commonJSModule(m minifier, files []string, bodies map[string][]byte, made *
 			if !ok {
 				local = fmt.Sprintf("__udone_import_%d", len(imported))
 				imported[target] = local
-				quotedURL, _ := json.Marshal(relativeURL(path.Dir(hostedPath(file)), hostedPath(target)))
+				quotedURL := jsString(relativeURL(path.Dir(hostedPath(file)), hostedPath(target)))
 				switch {
 				case commonJS:
 					fmt.Fprintf(&head, "import { r as %s } from %s;\n", local, quotedURL)
@@ -588,10 +595,7 @@ func commonJSModule(m minifier, files []string, bodies map[string][]byte, made *
 				fmt.Fprintf(&cases, "case %s: return %s;\n", quotedSpec, local)
 			}
 		}
-		name, err := json.Marshal(f)
-		if err != nil {
-			return nil, err
-		}
+		name := jsString(f)
 		fmt.Fprintf(&b, `function __udone_require_%[1]d(specifier) {
 switch (specifier) {
 %[2]s}
@@ -613,10 +617,7 @@ return __udone_module_%[1]d.exports;
 			fmt.Fprintf(&b, "function __udone_code_%d(module, exports, require, process) {\n%s\n}\n", i, body)
 			continue
 		}
-		quoted, err := json.Marshal(string(body))
-		if err != nil {
-			return nil, err
-		}
+		quoted := jsString(string(body))
 		fmt.Fprintf(&b, `function __udone_code_%d(module, exports, require, process) {
 return new Function("module", "exports", "require", "process", %s).call(this, module, exports, require, process);
 }

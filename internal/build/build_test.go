@@ -97,11 +97,15 @@ func TestBuild(t *testing.T) {
 
 	var built []string
 	require.NoError(t, filepath.WalkDir(out, func(name string, entry os.DirEntry, err error) error {
-		if err == nil && !entry.IsDir() {
-			rel, _ := filepath.Rel(out, name)
-			built = append(built, filepath.ToSlash(rel))
+		if err != nil || entry.IsDir() {
+			return err
 		}
-		return err
+		rel, relErr := filepath.Rel(out, name)
+		if relErr != nil {
+			return relErr
+		}
+		built = append(built, filepath.ToSlash(rel))
+		return nil
 	}))
 	script, main := readHashed(t, out, "src/main.js")
 	hashedStyle, hashedStyleCode := readHashed(t, out, "src/style.css")
@@ -1063,4 +1067,190 @@ func TestBuild_CSSModule(t *testing.T) {
 	compiled, err := os.ReadFile(filepath.Join(out, "src", "card.module.css"))
 	require.NoError(t, err)
 	assert.Contains(t, string(compiled), name, "what the copied module links has the same names")
+}
+
+func TestRelativeImports_StyleModules(t *testing.T) {
+	tests := map[string]struct {
+		specifier string
+		want      map[string]bool
+	}{
+		"stylesheet in src": {
+			specifier: `./style.css.js`,
+			want:      map[string]bool{"src/style.css": true},
+		},
+		"escape outside app": {
+			specifier: `../../escape.css.js`,
+			want:      map[string]bool{},
+		},
+		"outside src": {
+			specifier: `../outside.css.js`,
+			want:      map[string]bool{},
+		},
+		"backslash traversal": {
+			specifier: `./..\\outside.css.js`,
+			want:      map[string]bool{},
+		},
+		"missing stylesheet": {
+			specifier: `./missing.css.js`,
+			want:      map[string]bool{},
+		},
+		"directory stylesheet": {
+			specifier: `./dir.css.js`,
+			want:      map[string]bool{},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			appDir := filepath.Join(root, "app")
+			apptest.Write(t, filepath.Join(root, "escape.css"), "p{}")
+			apptest.Write(t, filepath.Join(appDir, "outside.css"), "p{}")
+			apptest.Write(t, filepath.Join(appDir, "src", "style.css"), "p{}")
+			apptest.Write(t, filepath.Join(appDir, "src", "worker.js"), "")
+			require.NoError(t, os.MkdirAll(filepath.Join(appDir, "src", "dir.css"), 0o755))
+
+			got := map[string]bool{}
+			_, err := relativeImports(appDir, "src/worker.js", `import "`+tt.specifier+`";`, got)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+
+	t.Run("symlinked dir outside src", func(t *testing.T) {
+		root := t.TempDir()
+		appDir := filepath.Join(root, "app")
+		outside := filepath.Join(root, "outside")
+		apptest.Write(t, filepath.Join(outside, "secret.css"), "p{}")
+		apptest.Write(t, filepath.Join(appDir, "src", "worker.js"), "")
+		if err := os.Symlink(outside, filepath.Join(appDir, "src", "link")); err != nil {
+			t.Skip("cannot make a link here:", err)
+		}
+
+		got := map[string]bool{}
+		_, err := relativeImports(appDir, "src/worker.js", `import "./link/secret.css.js";`, got)
+
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+}
+
+func TestBuild_FailedBuildKeepsOutDir(t *testing.T) {
+	tests := map[string]struct {
+		files   map[string]string
+		corrupt bool
+		wantErr string
+	}{
+		"bundle error": {
+			files: map[string]string{
+				"index.html":  `<script type="module" src="/src/main.ts"></script><!-- importmap -->`,
+				"src/main.ts": `import "greet"; console.log(import.meta.env.VITE_X);`,
+				"dist/keep":   "keep",
+			},
+			wantErr: `import.meta.env`,
+		},
+		"host packages error": {
+			files: map[string]string{
+				"index.html":  `<script type="module" src="/src/main.ts"></script><!-- importmap -->`,
+				"src/main.ts": `import { file } from "greet"; console.log(file);`,
+				"dist/keep":   "keep",
+			},
+			corrupt: true,
+			wantErr: `does not match js.importmap.json`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := testBuildApp(t, tt.files)
+			pkgDir := packageTree(t, app, nil)
+			if tt.corrupt {
+				apptest.Write(t, filepath.Join(pkgDir, "greet", "index.js"), "tampered")
+			}
+			out := filepath.Join(app, "dist")
+
+			_, err := Build(t.Context(), jsx.Compiler{ImportSource: "react", Production: true}, nil, app, out, pkgDir, "", importmap.LockID([]byte(testLock)), nil)
+
+			assert.ErrorContains(t, err, tt.wantErr)
+			assert.FileExists(t, filepath.Join(out, "keep"))
+		})
+	}
+}
+
+func TestBuild_OutDirTrailingSlashAndCase(t *testing.T) {
+	run := func(tb testing.TB, makeOut func(app string) string) {
+		tb.Helper()
+		app := testBuildApp(tb, map[string]string{
+			"index.html":  `<script type="module" src="/src/main.ts"></script><!-- importmap -->`,
+			"src/main.ts": `import { file } from "greet"; console.log(file);`,
+		})
+		out := makeOut(app)
+
+		_, err := Build(tb.Context(), jsx.Compiler{ImportSource: "react", Production: true}, nil, app, out, packageTree(tb, app, nil), "", importmap.LockID([]byte(testLock)), nil)
+
+		require.NoError(tb, err)
+		assert.NoDirExists(tb, filepath.Join(out, "out"), "outDir must not be copied recursively into itself")
+	}
+
+	t.Run("trailing separator", func(t *testing.T) {
+		run(t, func(app string) string {
+			return filepath.Join(app, "out") + string(filepath.Separator)
+		})
+	})
+
+	if runtime.GOOS == "windows" {
+		t.Run("windows drive case", func(t *testing.T) {
+			run(t, func(app string) string {
+				out := filepath.Join(app, "out")
+				if strings.ToUpper(out[:1]) == out[:1] {
+					return strings.ToLower(out[:1]) + out[1:]
+				}
+				return strings.ToUpper(out[:1]) + out[1:]
+			})
+		})
+	}
+}
+
+func TestBuiltPage(t *testing.T) {
+	hashed := map[string]string{
+		"src/main.tsx":  "src/main.11111111.js",
+		"src/style.css": "src/style.22222222.css",
+	}
+	tests := map[string]struct {
+		page    string
+		want    string
+		wantErr bool
+	}{
+		"double quotes": {
+			page: `<link rel="stylesheet" href="/src/style.css"><!-- importmap --><script type="module" src="/src/main.tsx"></script>`,
+			want: `<link rel="stylesheet" href="./src/style.22222222.css"><HEAD><script type="module" src="./src/main.11111111.js"></script>`,
+		},
+		"single quotes": {
+			page: `<link rel='stylesheet' href='/src/style.css'><!-- importmap --><script type='module' src='/src/main.tsx'></script>`,
+			want: `<link rel='stylesheet' href='./src/style.22222222.css'><HEAD><script type='module' src='./src/main.11111111.js'></script>`,
+		},
+		"uppercase and spaces": {
+			page: `<link rel="stylesheet" HREF = "/src/style.css"><!-- importmap --><script type="module" SRC = '/src/main.tsx'></script>`,
+			want: `<link rel="stylesheet" HREF="./src/style.22222222.css"><HEAD><script type="module" SRC='./src/main.11111111.js'></script>`,
+		},
+		"leaves external and root untouched": {
+			page: `<!-- importmap --><a href="//cdn.example/a.js">a</a><a href="https://example.test/">b</a><a href="/">c</a>`,
+			want: `<HEAD><a href="//cdn.example/a.js">a</a><a href="https://example.test/">b</a><a href="/">c</a>`,
+		},
+		"missing marker": {
+			page:    `<script type="module" src="/src/main.tsx"></script>`,
+			wantErr: true,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := builtPage(tt.page, "<HEAD>", hashed)
+
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }

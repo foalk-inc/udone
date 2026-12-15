@@ -16,6 +16,8 @@ import (
 // fakeStyles stands in for Tailwind.
 type fakeStyles struct{}
 
+var _ styleCompiler = fakeStyles{}
+
 func (fakeStyles) Compile(_ context.Context, file string, minify bool) ([]byte, error) {
 	if !minify {
 		return []byte("/* not minified */"), nil

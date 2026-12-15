@@ -1,6 +1,7 @@
 package build
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -138,6 +139,16 @@ func TestJoinESModules(t *testing.T) {
 			},
 			imports: map[string]string{"a": "a@1.0.0/index.js"},
 		},
+		"dual .js and .mjs with same stem": {
+			codes: map[string]string{
+				"a@1.0.0/index.js":  `import{x}from"./x.js";export const a=x;`,
+				"a@1.0.0/index.mjs": `export const m=1;`,
+				"a@1.0.0/x.js":      `export const x=1;`,
+			},
+			imports: map[string]string{"a": "a@1.0.0/index.js", "a/mjs": "a@1.0.0/index.mjs"},
+			want:    []string{"a@1.0.0/x.js"},
+			entry:   "export",
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -148,7 +159,7 @@ func TestJoinESModules(t *testing.T) {
 				made.Integrity[file] = ""
 			}
 
-			removed, err := joinESModules(codes, made)
+			removed, err := joinESModules(t.Context(), codes, made)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, removed)
@@ -234,4 +245,28 @@ func TestHostFiles_Clash(t *testing.T) {
 	err := hostFiles(&importmap.Map{}, codes)
 
 	assert.ErrorContains(t, err, "would both be written as a/1.0.0/2.0.0/x.js")
+}
+
+func TestJoinESModules_CanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	codes := map[string][]byte{"a@1.0.0/index.js": []byte(`export const a = 1;`)}
+	made := &importmap.Map{Imports: map[string]string{"a": "a@1.0.0/index.js"}, Integrity: map[string]string{"a@1.0.0/index.js": ""}}
+
+	_, err := joinESModules(ctx, codes, made)
+
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestHostPackages_CanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	made := &importmap.Map{
+		Imports:   map[string]string{"a": "a@1.0.0/index.js"},
+		Integrity: map[string]string{"a@1.0.0/index.js": "sha384-x"},
+	}
+
+	_, err := hostPackages(ctx, t.TempDir(), minifier{}, made)
+
+	assert.ErrorIs(t, err, context.Canceled)
 }

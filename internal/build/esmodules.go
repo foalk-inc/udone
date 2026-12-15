@@ -2,10 +2,12 @@ package build
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -45,7 +47,10 @@ type esImport struct {
 // bundler that splits code does. A module that is in a cycle of imports with
 // another module keeps its files apart, since there the order would change
 // more than that.
-func joinESModules(codes map[string][]byte, made *importmap.Map) ([]string, error) {
+func joinESModules(ctx context.Context, codes map[string][]byte, made *importmap.Map) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var files []string
 	for file := range codes {
 		if _, commonJS := made.Requires[file]; !commonJS && isScript(file) {
@@ -108,6 +113,9 @@ func joinESModules(codes map[string][]byte, made *importmap.Map) ([]string, erro
 	}
 	var removed []string
 	for _, module := range slices.Sorted(maps.Keys(modules)) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		joined := modules[module]
 		if len(joined) == 0 {
 			continue
@@ -186,13 +194,17 @@ func relativeFile(made *importmap.Map, importer, specifier string) (string, bool
 func esImports(files []string, codes map[string][]byte, made *importmap.Map) (map[string][]esImport, error) {
 	var mu sync.Mutex
 	imports := map[string][]esImport{}
+	entryPoints := make([]api.EntryPoint, len(files))
+	for i, file := range files {
+		entryPoints[i] = api.EntryPoint{InputPath: file, OutputPath: strconv.Itoa(i)}
+	}
 	result := api.Build(api.BuildOptions{
-		EntryPoints: files,
-		Bundle:      true,
-		Write:       false,
-		Format:      api.FormatESModule,
-		Outdir:      "out",
-		LogLevel:    api.LogLevelSilent,
+		EntryPointsAdvanced: entryPoints,
+		Bundle:              true,
+		Write:               false,
+		Format:              api.FormatESModule,
+		Outdir:              "out",
+		LogLevel:            api.LogLevelSilent,
 		Plugins: []api.Plugin{{Name: "udone-imports", Setup: func(b api.PluginBuild) {
 			b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				if args.Kind == api.ResolveEntryPoint {

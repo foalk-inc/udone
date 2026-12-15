@@ -24,16 +24,17 @@ func TestBuild_ViteEnv(t *testing.T) {
 		"src/main.tsx":    `import "greet"; console.log(import.meta.env.VITE_API, import.meta.env.PROD, import.meta.env.VITE_MISSING ?? "none");`,
 		"src/plain.js":    `console.log(import.meta.env.MODE);`,
 	}
-	run := func(t *testing.T, plugins []string) (string, []string, error) {
-		app := testBuildApp(t, files)
+	run := func(tb testing.TB, plugins []string) (string, []string, error) {
+		tb.Helper()
+		app := testBuildApp(tb, files)
 		recordPath := filepath.Join(app, "js.importmap.json")
 		made, err := importmap.Read(recordPath)
-		require.NoError(t, err)
+		require.NoError(tb, err)
 		made.Plugins = plugins
 		_, err = importmap.Write(recordPath, &made)
-		require.NoError(t, err)
+		require.NoError(tb, err)
 		out := filepath.Join(app, "dist")
-		warnings, err := Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, packageTree(t, app, nil), "", made.Lock, plugins)
+		warnings, err := Build(ctx, wasmtest.Helper(tb).Production(), nil, app, out, packageTree(tb, app, nil), "", made.Lock, plugins)
 		return out, warnings, err
 	}
 
