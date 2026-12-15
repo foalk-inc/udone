@@ -716,6 +716,32 @@ export const lazy = () => import("./Lazy.tsx");`
 	assert.Equal(t, map[string][]string{"pkg": {"hello", "other"}, "whole": {"*"}, "side": nil}, got.Names)
 }
 
+// A package's name as a string is not an import of it.
+func TestReadModule_String(t *testing.T) {
+	app := apptest.App(t, map[string]string{"src/main.tsx": ``})
+	code := `import { hello } from "pkg";
+import { other } from "whole";
+console.log(hello, "pkg", "whole", import("whole"));`
+
+	got, err := importmap.ReadModule(app, "src/main.tsx", code)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]string{"pkg": {"hello"}, "whole": {"*", "other"}}, got.Names)
+}
+
+// esbuild keeps a comment in import() or require(), before the name.
+func TestReadModule_Comment(t *testing.T) {
+	app := apptest.App(t, map[string]string{"src/main.tsx": ``})
+	code := `import { hello } from "pkg";
+import { other } from "whole";
+console.log(hello, other, import(/* @vite-ignore */ "whole"), require(/* x */ "pkg"));`
+
+	got, err := importmap.ReadModule(app, "src/main.tsx", code)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]string{"pkg": {"*", "hello"}, "whole": {"*", "other"}}, got.Names)
+}
+
 func TestReadModule_Unresolved(t *testing.T) {
 	tests := map[string]string{
 		"a file that is not there": `import "./gone.ts";`,
