@@ -292,6 +292,21 @@ console.log(A, "one");`,
 console.log(A, "one", import("one"));`,
 			want: []string{"*", "A"}, whole: true,
 		},
+		"import() with a comment before the name": {
+			main: `import { A } from "one";
+console.log(A, import(/* webpackChunkName: "x" */ "one"));`,
+			want: []string{"*", "A"}, whole: true,
+		},
+		"import() with @vite-ignore": {
+			main: `import { A } from "one";
+console.log(A, import(/* @vite-ignore */ "one"));`,
+			want: []string{"*", "A"}, whole: true,
+		},
+		"require with a comment before the name": {
+			main: `import { A } from "one";
+console.log(A, require(/* x */ "one"));`,
+			want: []string{"*", "A"}, whole: true,
+		},
 		"a string and require": {
 			main: `import { A } from "one";
 console.log(A, "one", require("one"));`,
