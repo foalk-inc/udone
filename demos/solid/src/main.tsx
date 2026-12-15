@@ -1,4 +1,3 @@
-throw new Error("TEMP: the render check must catch this");
 import { render } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
 
