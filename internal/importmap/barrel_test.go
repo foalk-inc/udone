@@ -105,6 +105,21 @@ func TestMake_NotABarrel(t *testing.T) {
 			entry:    barrelEntry + `export default function make() { return 1; }`,
 			main:     `import make, { A } from "icons"; console.log(make, A);`,
 		},
+		"a name the entry changes": {
+			manifest: marked,
+			entry:    `import A from "./a.js"; A.Item = 1; export { A }; export { default as B } from "./b.js";`,
+			main:     named,
+		},
+		"a name the entry gives a property": {
+			manifest: marked,
+			entry:    barrelEntry + `import { helper } from "./helper.js"; helper.displayName = "h";`,
+			main:     `import { helper } from "icons"; console.log(helper);`,
+		},
+		"a name the entry's kept code uses": {
+			manifest: marked,
+			entry:    `import a from "./a.js"; export { a as A }; export { default as B } from "./b.js"; export const own = [a].map(String);`,
+			main:     named,
+		},
 		"a name of export * from": {
 			manifest: marked,
 			entry:    `export { default as A } from "./a.js"; export * from "./b.js"; export * from "./helper.js";`,
@@ -139,9 +154,15 @@ func TestMake_Barrel_CodeOfItsOwn(t *testing.T) {
 			loaded: []string{"icons@1.0.0/a.js", "icons@1.0.0/helper.js"},
 		},
 		"imported, then exported": {
-			entry:  `import a from "./a.js"; import * as all from "./helper.js"; export { a as A, all }; export const own = [a].map(String);`,
+			entry:  `import a from "./a.js"; import * as all from "./helper.js"; export { a as A, all }; export const own = [1].map(String);`,
 			main:   `import { A, all } from "icons"; console.log(A, all);`,
 			module: []string{`export*as all from"udone:icons/helper.js";`, `export{default as A}from"udone:icons/a.js";`},
+			loaded: []string{"icons@1.0.0/a.js", "icons@1.0.0/helper.js"},
+		},
+		"code of its own, unused, that uses names it re-exports": {
+			entry:  `import * as icons from "./helper.js"; export { icons }; export { default as A } from "./a.js"; export const createIcons = () => Object.keys(icons).map(String);`,
+			main:   `import { A, icons } from "icons"; console.log(A, icons);`,
+			module: []string{`export*as icons from"udone:icons/helper.js";`, `export{default as A}from"udone:icons/a.js";`},
 			loaded: []string{"icons@1.0.0/a.js", "icons@1.0.0/helper.js"},
 		},
 		"beside export * from": {
@@ -269,6 +290,21 @@ console.log(A, "one");`,
 		"a string and import()": {
 			main: `import { A } from "one";
 console.log(A, "one", import("one"));`,
+			want: []string{"*", "A"}, whole: true,
+		},
+		"import() with a comment before the name": {
+			main: `import { A } from "one";
+console.log(A, import(/* webpackChunkName: "x" */ "one"));`,
+			want: []string{"*", "A"}, whole: true,
+		},
+		"import() with @vite-ignore": {
+			main: `import { A } from "one";
+console.log(A, import(/* @vite-ignore */ "one"));`,
+			want: []string{"*", "A"}, whole: true,
+		},
+		"require with a comment before the name": {
+			main: `import { A } from "one";
+console.log(A, require(/* x */ "one"));`,
 			want: []string{"*", "A"}, whole: true,
 		},
 		"a string and require": {

@@ -24,7 +24,8 @@ import (
 // apart, so the files the wrapper imports are the ones a bundler would keep.
 // The entry may have code of its own too, as lucide's does: "sideEffects":
 // false is what makes skipping it safe, for its code has nothing to run that
-// an app importing only the names it re-exports could miss. An app that
+// an app importing only the names it re-exports could miss, as long as that
+// code does not use those names, such as by Menu.Item = MenuItem. An app that
 // imports a name the entry defines itself loads the entry, which imports
 // every file it re-exports, so the package loads as published then. The
 // package files stay as published.
@@ -49,6 +50,10 @@ var (
 	// file. A name as a string literal is left out, so that the name loads
 	// from the entry.
 	fileImport = regexp.MustCompile(`import\s*([^"'();]*?)\s*from\s*"(` + barrelFile + `[^"]*)"`)
+	// namespaceGetters matches esbuild's call that gives the entry's
+	// namespace object, which it makes for export * from, a getter for each
+	// name, as __export(ns,{A:()=>a}).
+	namespaceGetters = regexp.MustCompile(`\b__export\([\w$]+,\{[^{}]*\}\)`)
 	// lastExport matches the export that ends esbuild's output.
 	lastExport = regexp.MustCompile(`export\s*\{([^{}]*)\}\s*;?\s*$`)
 )
@@ -207,7 +212,9 @@ func reexports(pkgDir, specifier, source string, conditions []string, define map
 // file, as the specifier by which a wrapper imports it, and the name the file
 // exports, or wholeModule for its namespace. The file is "" for a name the
 // entry defines itself, as code of its own or through export * from, which
-// esbuild cannot follow into a file it leaves unbundled.
+// esbuild cannot follow into a file it leaves unbundled, and for a name the
+// entry's code uses, such as by Menu.Item = MenuItem: the wrapper would skip
+// what that code does to it.
 type origin struct{ file, name string }
 
 // exportsOf reads, from esbuild's output, where each name it exports comes
@@ -220,22 +227,47 @@ func exportsOf(output string) map[string]origin {
 		}
 	}
 	exports := map[string]origin{}
-	if last := lastExport.FindStringSubmatch(output); last != nil {
-		for item := range strings.SplitSeq(last[1], ",") {
-			local, exported, renamed := strings.Cut(strings.TrimSpace(item), " as ")
-			if !renamed {
-				exported = local
-			}
-			exports[exported] = bound[local]
+	last := lastExport.FindStringSubmatchIndex(output)
+	if last == nil {
+		return exports
+	}
+	// The entry's code is what remains without the imports of files, the
+	// export, and the getters esbuild makes for export * from. A file whose
+	// local name it mentions, even in a string, counts as used, for the code
+	// could change what the file exports through any of its names.
+	code := fileImport.ReplaceAllString(output[:last[0]], ";")
+	code = namespaceGetters.ReplaceAllString(code, ";")
+	used := map[string]bool{} // files, by the specifier
+	for local, o := range bound {
+		if mentions(code, local) {
+			used[o.file] = true
+		}
+	}
+	for item := range strings.SplitSeq(output[last[2]:last[3]], ",") {
+		local, exported, renamed := strings.Cut(strings.TrimSpace(item), " as ")
+		if !renamed {
+			exported = local
+		}
+		if o := bound[local]; !used[o.file] {
+			exports[exported] = o
+		} else {
+			exports[exported] = origin{}
 		}
 	}
 	return exports
 }
 
+// mentions reports whether code has the identifier name, not as part of a
+// longer one.
+func mentions(code, name string) bool {
+	return regexp.MustCompile(`(?:^|[^\w$])` + regexp.QuoteMeta(name) + `(?:[^\w$]|$)`).MatchString(code)
+}
+
 // wrapper is the module that re-exports what esbuild's output for an entry
 // exports, each name from the package file it comes from. It reports false
-// when the entry defines a name itself, for the wrapper would have to load
-// the entry, which imports every file it re-exports.
+// when the entry defines a name itself, or its code uses one, as by
+// Menu.Item = MenuItem: the wrapper would have to load the entry, which
+// imports every file it re-exports.
 func wrapper(output string) (string, bool) {
 	exports := exportsOf(output)
 	byFile := map[string][]string{} // what each file exports, as name as exported
@@ -310,25 +342,34 @@ var (
 	// as an import and a local export.
 	importFrom = regexp.MustCompile(`(?m)^import ([A-Za-z_$][\w$]*\s*,\s*\{[^}]*\}|\{[^}]*\}|[^\n;]+) from ("[^"]+");$`)
 	importOnly = regexp.MustCompile(`(?m)^import ("[^"]+");$`)
-	// moduleLoad matches a specifier where it loads a module: after from, as
-	// in import and export ... from, after import, and in import() and
-	// require(), which esbuild writes as __require() in an ES module. A
-	// specifier loaded beyond the imports importFrom and importOnly read,
-	// such as by export * from, import() or require(), is used whole. The
-	// same name as a string anywhere else, such as a class name, loads
-	// nothing.
-	moduleLoad = regexp.MustCompile(`(?:\bfrom\s*|\bimport\s*\(?\s*|\b(?:__)?require\s*\(\s*)("(?:[^"\\\n]|\\.)*")`)
+	// staticLoad matches a specifier where an import or export statement
+	// loads it: after from, or right after import. A specifier loaded beyond
+	// the imports importFrom and importOnly read, such as by export * from,
+	// is used whole. The same name as a string anywhere else, such as a class
+	// name, loads nothing. import() and require() are read from esbuild's
+	// metafile instead, for esbuild keeps the comments in them.
+	staticLoad = regexp.MustCompile(`(?:\bfrom\s*|\bimport\s*)("(?:[^"\\\n]|\\.)*")`)
 	// esbuild heads the code of each file with a comment naming it.
 	fileComment = regexp.MustCompile(`(?m)^// (.+)$`)
 )
 
-// importedNames reads, from esbuild's output for the app, the names imported
-// from each specifier, a file that uses it as a whole if one does, and, by
-// specifier and name, a file that imports the name. A specifier that a file
-// loads other than by the imports read, as by import() or export * from,
-// counts as used whole.
-func importedNames(outputs []api.OutputFile, inputs map[string]bool, specifiers map[string]bool) (names map[string][]string, whole map[string]string, namedIn map[string]map[string]string) {
+// importedNames reads, from esbuild's output for the app and its metafile,
+// the names imported from each specifier, a file that uses it as a whole if
+// one does, and, by specifier and name, a file that imports the name. A
+// specifier that a file loads other than by the imports read, as by import()
+// or export * from, counts as used whole.
+func importedNames(outputs []api.OutputFile, meta metafile, specifiers map[string]bool) (names map[string][]string, whole map[string]string, namedIn map[string]map[string]string) {
 	names, whole, namedIn = map[string][]string{}, map[string]string{}, map[string]map[string]string{}
+	inputs := make(map[string]bool, len(meta.Inputs))
+	for _, file := range slices.Sorted(maps.Keys(meta.Inputs)) {
+		inputs[file] = true
+		for _, specifier := range meta.loads(file, specifiers) {
+			names[specifier] = append(names[specifier], wholeModule)
+			if whole[specifier] == "" {
+				whole[specifier] = file
+			}
+		}
+	}
 	for _, output := range outputs {
 		var headers [][]int
 		for _, h := range fileComment.FindAllSubmatchIndex(output.Contents, -1) {
@@ -383,8 +424,8 @@ func fileNames(code []byte, specifiers map[string]bool) map[string][]string {
 	for _, m := range importOnly.FindAllSubmatch(code, -1) {
 		add(m[1])
 	}
-	loads := map[string]int{} // the mentions that load a module, by specifier
-	for _, m := range moduleLoad.FindAllSubmatch(code, -1) {
+	loads := map[string]int{} // the statements that load a module, by specifier
+	for _, m := range staticLoad.FindAllSubmatch(code, -1) {
 		var specifier string
 		if json.Unmarshal(m[1], &specifier) == nil {
 			loads[specifier]++
@@ -396,6 +437,18 @@ func fileNames(code []byte, specifiers map[string]bool) map[string][]string {
 		}
 	}
 	return names
+}
+
+// loads are the specifiers among specifiers that file, an input of m, loads
+// by import() or require(), which take the module as a whole.
+func (m metafile) loads(file string, specifiers map[string]bool) []string {
+	var whole []string
+	for _, imp := range m.Inputs[file].Imports {
+		if imp.External && specifiers[imp.Path] && (imp.Kind == "dynamic-import" || imp.Kind == "require-call") {
+			whole = append(whole, imp.Path)
+		}
+	}
+	return whole
 }
 
 // clauseNames are the names an import clause takes, such as D, { a as b, c }:
