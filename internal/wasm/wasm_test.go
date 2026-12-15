@@ -3,9 +3,12 @@ package wasm_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -89,6 +92,59 @@ func TestHelper_Close(t *testing.T) {
 
 	_, err = h.Compile(ctx, "a.tsx", []byte(`export const a = 1;`))
 	assert.Error(t, err, "a closed helper must refuse work")
+}
+
+func TestHelper_Compile_ColdCacheConcurrently(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // each helper compiles the WASM
+	defer cancel()
+	path, _ := wasmtest.Paths(t)
+	binary, err := os.ReadFile(path)
+	require.NoError(t, err)
+	cacheDir := t.TempDir()
+
+	errs := make([]error, 8)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() {
+			h := wasm.New(ctx, binary, cacheDir, slog.New(slog.DiscardHandler))
+			_, errs[i] = h.Compile(ctx, "a.tsx", []byte(`export const a = 1;`))
+			errs[i] = errors.Join(errs[i], h.Close(ctx))
+		})
+	}
+	wg.Wait()
+
+	for i, err := range errs {
+		assert.NoError(t, err, "helper %d: helpers that write the same cache entry at once must all load", i)
+	}
+}
+
+func TestHelper_Compile_CacheEntryUnusable(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the helpers compile the WASM
+	defer cancel()
+	path, _ := wasmtest.Paths(t)
+	binary, err := os.ReadFile(path)
+	require.NoError(t, err)
+	warmDir := t.TempDir()
+	warm := wasm.New(ctx, binary, warmDir, slog.New(slog.DiscardHandler))
+	_, err = warm.Compile(ctx, "a.tsx", []byte(`export const a = 1;`))
+	require.NoError(t, err)
+	require.NoError(t, warm.Close(ctx))
+	entries, err := filepath.Glob(filepath.Join(warmDir, "wazero-*", strings.Repeat("?", 64)))
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "wazero's cache entry for the module")
+	// A directory where the entry goes can be neither read nor replaced.
+	cacheDir := t.TempDir()
+	entry := filepath.Join(cacheDir, filepath.Base(filepath.Dir(entries[0])), filepath.Base(entries[0]))
+	require.NoError(t, os.MkdirAll(entry, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(entry, "x"), nil, 0o644))
+	h := wasm.New(ctx, binary, cacheDir, slog.New(slog.DiscardHandler))
+	defer func() { assert.NoError(t, h.Close(ctx)) }()
+
+	code, err := h.Compile(ctx, "a.tsx", []byte(`export const a: number = 1;`))
+
+	require.NoError(t, err, "a cache that cannot be used must not fail the load")
+	assert.Contains(t, code, "export const a = 1;")
+	assert.NoFileExists(t, filepath.Join(cacheDir, h.ID()+".cached"), "the machine code is not cached")
 }
 
 func TestHelper_Resolve(t *testing.T) {
