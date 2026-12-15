@@ -96,20 +96,25 @@ func TestImports_Rewrite_Refused(t *testing.T) {
 	}
 }
 
-// The rest of the module is what the compiler made of it.
+// The rest of the module is what the compiler made of it, byte for byte:
+// only the specifiers change.
 func TestImports_Rewrite_KeepsTheModule(t *testing.T) {
-	code := `import { a } from "./lib/utils";
+	code := `import { a } from './lib/utils';
+// what it says
 const unused = 1;
 import.meta.hot?.accept();
-export default function App() { return a; }
+export default function App() { return import(` + "`./App`" + `).then(() => a); }
 `
 
 	got, err := Rewrite(NewResolver(testApp(t)), "src/main.tsx", code, false)
 
 	require.NoError(t, err)
-	for _, want := range []string{`from "./lib/utils.ts"`, "unused = 1", "import.meta.hot?.accept()", "function App()", "as default"} {
-		assert.Contains(t, got, want)
-	}
+	assert.Equal(t, `import { a } from "./lib/utils.ts";
+// what it says
+const unused = 1;
+import.meta.hot?.accept();
+export default function App() { return import("./App.tsx").then(() => a); }
+`, got)
 }
 
 // A module whose imports all name their files is left as it is, but an

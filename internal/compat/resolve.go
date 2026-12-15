@@ -116,6 +116,20 @@ func (r *Resolver) For(b api.PluginBuild) func(api.OnResolveArgs) (string, bool)
 }
 
 func (r *Resolver) resolve(b api.PluginBuild, args api.OnResolveArgs) (string, bool) {
+	file, ok, _ := r.lookup(&b, args)
+	return file, ok
+}
+
+// resolveAlone is what resolve finds without an esbuild build, and known
+// is false where it would need one: an import that only esbuild resolves,
+// unless it has been asked of esbuild before.
+func (r *Resolver) resolveAlone(args api.OnResolveArgs) (file string, ok, known bool) {
+	return r.lookup(nil, args)
+}
+
+// lookup resolves args, through b where esbuild must; with no b, known is
+// false where it must.
+func (r *Resolver) lookup(b *api.PluginBuild, args api.OnResolveArgs) (file string, ok, known bool) {
 	p := args.Path
 	switch args.Kind {
 	case api.ResolveCSSImportRule, api.ResolveCSSURLToken, api.ResolveCSSComposesFrom:
@@ -129,18 +143,19 @@ func (r *Resolver) resolve(b api.PluginBuild, args api.OnResolveArgs) (string, b
 	}
 	if targets, ok := r.match(p); ok {
 		for _, target := range targets {
-			if file, ok := r.load(b, args, target); ok {
-				return file, true
+			file, ok, known := r.load(b, args, target)
+			if ok || !known {
+				return file, ok, known
 			}
 		}
 		if strings.HasPrefix(p, "/") {
-			return "", false
+			return "", false, true
 		}
 	}
 	if strings.HasPrefix(p, "#") || bare(p) && r.selfReferencing(args.ResolveDir, p) {
 		return r.esbuild(b, args)
 	}
-	return "", false // a package, or a URL
+	return "", false, true // a package, or a URL
 }
 
 // match is where p leads through Paths, as tsconfig.json's paths: a pattern
@@ -173,29 +188,31 @@ func (r *Resolver) match(p string) ([]string, bool) {
 }
 
 // load finds the file or folder base names, for the import of args.
-func (r *Resolver) load(b api.PluginBuild, args api.OnResolveArgs, base string) (string, bool) {
+func (r *Resolver) load(b *api.PluginBuild, args api.OnResolveArgs, base string) (file string, ok, known bool) {
 	// An import that ends in a folder's name and a slash means the folder,
 	// though a file of the same name is there.
 	p := args.Path
 	folder := p == "." || p == ".." || strings.HasSuffix(p, "/") || strings.HasSuffix(p, "/.") || strings.HasSuffix(p, "/..")
 	if !folder {
 		if file, ok := r.loadFile(base); ok {
-			return r.inApp(file)
+			file, ok = r.inApp(file)
+			return file, ok, true
 		}
 	}
 	entries := r.list(base)
 	if entries == nil {
-		return "", false
+		return "", false, true
 	}
 	if mode, ok := entries["package.json"]; ok && mode.IsRegular() {
 		return r.esbuild(b, args)
 	}
 	for _, ext := range extensionOrder {
 		if r.isFile(base, "index"+ext) {
-			return r.inApp(filepath.Join(base, "index"+ext))
+			file, ok = r.inApp(filepath.Join(base, "index"+ext))
+			return file, ok, true
 		}
 	}
-	return "", false
+	return "", false, true
 }
 
 // loadFile finds the file base names, as written, with an extension, or as
@@ -359,14 +376,18 @@ type selfName struct {
 
 // esbuild resolves args through b, once for each specifier, folder and kind
 // of import: each resolution esbuild does for a plugin starts with nothing
-// cached, and lists every folder from the importer's up.
-func (r *Resolver) esbuild(b api.PluginBuild, args api.OnResolveArgs) (string, bool) {
+// cached, and lists every folder from the importer's up. With no b, known
+// is false unless esbuild has been asked before.
+func (r *Resolver) esbuild(b *api.PluginBuild, args api.OnResolveArgs) (file string, ok, known bool) {
 	k := esbuildKey{args.Path, args.ResolveDir, args.Namespace, args.Kind}
 	r.mu.Lock()
-	f, ok := r.asked[k]
+	f, asked := r.asked[k]
 	r.mu.Unlock()
-	if ok {
-		return f.file, f.ok
+	if asked {
+		return f.file, f.ok, true
+	}
+	if b == nil {
+		return "", false, false
 	}
 	found := b.Resolve(args.Path, api.ResolveOptions{
 		Kind: args.Kind, Importer: args.Importer, Namespace: args.Namespace, ResolveDir: args.ResolveDir, PluginData: probe{},
@@ -377,7 +398,7 @@ func (r *Resolver) esbuild(b api.PluginBuild, args api.OnResolveArgs) (string, b
 	r.mu.Lock()
 	r.asked[k] = f
 	r.mu.Unlock()
-	return f.file, f.ok
+	return f.file, f.ok, true
 }
 
 func inNodeModules(rel string) bool {
