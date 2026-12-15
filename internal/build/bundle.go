@@ -181,7 +181,11 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		return nil, err
 	}
 	made.styles = styles
-	code := dynamicStyleImport.ReplaceAllString(string(result.OutputFiles[0].Contents), "Promise.resolve({})")
+	code, err := shareImports(string(result.OutputFiles[0].Contents), options)
+	if err != nil {
+		return nil, err
+	}
+	code = dynamicStyleImport.ReplaceAllString(code, "Promise.resolve({})")
 	code = relativePaths(code, path.Dir(script))
 	made.script = contentName(script, code)
 	made.files[made.script] = code
@@ -247,6 +251,8 @@ func appModules(ctx context.Context, c compiler, loads bool, env viteenv.Env, ap
 					mu.Lock()
 					made.imports[args.Path] = true
 					mu.Unlock()
+					// Marked, for shareImports to find.
+					return api.OnResolveResult{Path: packageMark + args.Path, External: true}, nil
 				}
 				return api.OnResolveResult{Path: args.Path, External: true}, nil
 			}
