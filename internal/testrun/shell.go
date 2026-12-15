@@ -90,6 +90,12 @@ func (s shell) fetch(ctx context.Context, cacheDir string, downloading func()) (
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
+	// Unpacking makes dir whole or not at all, so a dir without the program
+	// has lost it since, to an antivirus say: downloading again would not
+	// put it back.
+	if _, err := os.Stat(dir); err == nil {
+		return "", fmt.Errorf("the chrome-headless-shell in the cache is incomplete: %s has no %s; delete that directory, and udone fetches it again", dir, filepath.Base(exe))
+	}
 	if downloading != nil {
 		downloading()
 	}

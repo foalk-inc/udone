@@ -11,17 +11,20 @@ import (
 )
 
 // cdp is a connection to a Chromium browser over the Chrome DevTools
-// Protocol, enough to open pages and close them: what the tests say comes
-// back over udone's own WebSocket, not over this one.
+// Protocol, enough to open pages, hear which of their requests failed, and
+// close them: what the tests say comes back over udone's own WebSocket, not
+// over this one.
 type cdp struct {
 	conn *websocket.Conn
 
-	mu      sync.Mutex
-	next    int64
-	waiting map[int64]chan cdpReply
-	err     error // why the connection ended, once it has
+	mu        sync.Mutex
+	next      int64
+	waiting   map[int64]chan cdpReply
+	listeners map[string]func(method string, params json.RawMessage) // by session
+	err       error                                                  // why the connection ended, once it has
 }
 
+// cdpReply is a reply to a call, or, with no ID, an event.
 type cdpReply struct {
 	ID     int64           `json:"id"`
 	Result json.RawMessage `json:"result"`
@@ -29,6 +32,9 @@ type cdpReply struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
+	Method    string          `json:"method"`
+	Params    json.RawMessage `json:"params"`
+	SessionID string          `json:"sessionId"`
 }
 
 // dialCDP connects to the browser's endpoint, ws://…/devtools/browser/….
@@ -39,13 +45,13 @@ func dialCDP(ctx context.Context, url string) (*cdp, error) {
 		return nil, fmt.Errorf("connect to the browser: %w", err)
 	}
 	conn.SetReadLimit(-1)
-	c := &cdp{conn: conn, waiting: map[int64]chan cdpReply{}}
+	c := &cdp{conn: conn, waiting: map[int64]chan cdpReply{}, listeners: map[string]func(string, json.RawMessage){}}
 	go c.read(context.WithoutCancel(ctx))
 	return c, nil
 }
 
-// read hands each reply to its call, and drops the events, until the
-// connection ends.
+// read hands each reply to its call, and each event of a session to its
+// listener, until the connection ends.
 func (c *cdp) read(ctx context.Context) {
 	for {
 		var r cdpReply
@@ -59,8 +65,14 @@ func (c *cdp) read(ctx context.Context) {
 			c.mu.Unlock()
 			return
 		}
-		if r.ID == 0 {
-			continue // an event
+		if r.ID == 0 { // an event
+			c.mu.Lock()
+			listener := c.listeners[r.SessionID]
+			c.mu.Unlock()
+			if listener != nil && r.SessionID != "" {
+				listener(r.Method, r.Params)
+			}
+			continue
 		}
 		c.mu.Lock()
 		ch := c.waiting[r.ID]
@@ -72,9 +84,28 @@ func (c *cdp) read(ctx context.Context) {
 	}
 }
 
+// listen hands the events of the session to listener, one at a time, until
+// the returned function is called.
+func (c *cdp) listen(session string, listener func(method string, params json.RawMessage)) func() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.listeners[session] = listener
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		delete(c.listeners, session)
+	}
+}
+
 // call sends the command method with params and decodes its result into
 // result, which may be nil.
 func (c *cdp) call(ctx context.Context, method string, params, result any) error {
+	return c.callIn(ctx, "", method, params, result)
+}
+
+// callIn is call in the session, one of a target attached to; "" is the
+// browser's own.
+func (c *cdp) callIn(ctx context.Context, session, method string, params, result any) error {
 	ch := make(chan cdpReply, 1)
 	c.mu.Lock()
 	if c.err != nil {
@@ -89,7 +120,11 @@ func (c *cdp) call(ctx context.Context, method string, params, result any) error
 	if params == nil {
 		params = struct{}{}
 	}
-	if err := wsjson.Write(ctx, c.conn, map[string]any{"id": id, "method": method, "params": params}); err != nil {
+	message := map[string]any{"id": id, "method": method, "params": params}
+	if session != "" {
+		message["sessionId"] = session
+	}
+	if err := wsjson.Write(ctx, c.conn, message); err != nil {
 		c.mu.Lock()
 		delete(c.waiting, id)
 		c.mu.Unlock()

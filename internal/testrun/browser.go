@@ -2,6 +2,7 @@ package testrun
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -105,16 +106,26 @@ func (b *browser) endpoint(ctx context.Context) (string, error) {
 		}
 		select {
 		case <-b.exited:
-			said := strings.TrimSpace(b.stderr.String())
-			if said != "" {
-				said = ":\n" + said
-			}
-			return "", fmt.Errorf("the browser exited (%s) before it listened%s", b.cmd.ProcessState, said)
+			return "", exitedEarly(b.cmd.ProcessState.String(), b.stderr.String())
 		case <-ctx.Done():
 			return "", fmt.Errorf("the browser did not listen for the DevTools protocol: %w", ctx.Err())
 		case <-tick.C:
 		}
 	}
+}
+
+// exitedEarly is the error of a browser that exited, as state says, before
+// it listened, having printed stderr.
+func exitedEarly(state, stderr string) error {
+	said := strings.TrimSpace(stderr)
+	hint := ""
+	if strings.Contains(said, "No usable sandbox") {
+		hint = "\n" + noSandboxHint
+	}
+	if said != "" {
+		said = ":\n" + said
+	}
+	return fmt.Errorf("the browser exited (%s) before it listened%s%s", state, said, hint)
 }
 
 // activePort is the WebSocket URL of the browser in the content of
@@ -133,24 +144,92 @@ func activePort(content string) (string, bool) {
 }
 
 // open opens url in a page of a browser context of its own, so that pages
-// share no storage, and returns a function that closes both.
-func (b *browser) open(ctx context.Context, url string) (func(), error) {
+// share no storage, and returns a function that closes both. failed is told
+// of each request of the page that fails in the browser, as
+// "url: net::ERR_…", which says why a module did not load when the server
+// saw nothing wrong. A page that does not load at all is an error.
+//
+// The browser disposes of the context when udone's connection ends, so that
+// a browser UDONE_BROWSER names keeps no pages of a run stopped by Ctrl-C.
+func (b *browser) open(ctx context.Context, url string, failed func(string)) (func(), error) {
 	var bc struct {
 		BrowserContextID string `json:"browserContextId"`
 	}
-	if err := b.cdp.call(ctx, "Target.createBrowserContext", nil, &bc); err != nil {
+	if err := b.cdp.call(ctx, "Target.createBrowserContext", map[string]any{"disposeOnDetach": true}, &bc); err != nil {
 		return nil, err
 	}
+	unlisten := func() {}
 	dispose := func() {
+		unlisten()
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		_ = b.cdp.call(ctx, "Target.disposeBrowserContext", map[string]any{"browserContextId": bc.BrowserContextID}, nil) // closes its pages; not actionable
 	}
-	if err := b.cdp.call(ctx, "Target.createTarget", map[string]any{"url": url, "browserContextId": bc.BrowserContextID}, nil); err != nil {
+	// The page starts blank, so that its requests are heard from the first.
+	var target struct {
+		TargetID string `json:"targetId"`
+	}
+	var attached struct {
+		SessionID string `json:"sessionId"`
+	}
+	var navigated struct {
+		ErrorText string `json:"errorText"`
+	}
+	err := b.cdp.call(ctx, "Target.createTarget", map[string]any{"url": "about:blank", "browserContextId": bc.BrowserContextID}, &target)
+	if err == nil {
+		err = b.cdp.call(ctx, "Target.attachToTarget", map[string]any{"targetId": target.TargetID, "flatten": true}, &attached)
+	}
+	if err == nil {
+		unlisten = b.cdp.listen(attached.SessionID, requestFailures(failed))
+		err = b.cdp.callIn(ctx, attached.SessionID, "Network.enable", nil, nil)
+	}
+	if err == nil {
+		err = b.cdp.callIn(ctx, attached.SessionID, "Page.navigate", map[string]any{"url": url}, &navigated)
+	}
+	if err == nil && navigated.ErrorText != "" {
+		err = &loadError{text: navigated.ErrorText}
+	}
+	if err != nil {
 		dispose()
 		return nil, err
 	}
 	return dispose, nil
+}
+
+// loadError is why the browser could not load a page, as net::ERR_….
+type loadError struct{ text string }
+
+func (e *loadError) Error() string { return "the browser could not load the page: " + e.text }
+
+// requestFailures is a listener of a page's Network events that tells
+// failed of each request that fails, but those the page canceled.
+func requestFailures(failed func(string)) func(method string, params json.RawMessage) {
+	urls := map[string]string{} // by request; the listener is called one event at a time
+	return func(method string, params json.RawMessage) {
+		var e struct {
+			RequestID string `json:"requestId"`
+			Request   struct {
+				URL string `json:"url"`
+			} `json:"request"`
+			ErrorText string `json:"errorText"`
+			Canceled  bool   `json:"canceled"`
+		}
+		switch method {
+		case "Network.requestWillBeSent":
+			if json.Unmarshal(params, &e) == nil {
+				urls[e.RequestID] = e.Request.URL
+			}
+		case "Network.loadingFinished":
+			if json.Unmarshal(params, &e) == nil {
+				delete(urls, e.RequestID)
+			}
+		case "Network.loadingFailed":
+			if json.Unmarshal(params, &e) == nil && !e.Canceled {
+				failed(urls[e.RequestID] + ": " + e.ErrorText)
+				delete(urls, e.RequestID)
+			}
+		}
+	}
 }
 
 // browserStopTimeout is how long a browser has to close by itself before

@@ -74,12 +74,20 @@ func Find(appDir string) ([]string, error) {
 	return files, err
 }
 
-// page holds what the page of one test file has said.
+// page holds what the page of one test file has said, and which of its
+// requests failed in the browser.
 type page struct {
-	mu     sync.Mutex
-	events []testapi.Event
-	ended  chan struct{} // closed on done or closed
-	once   sync.Once
+	mu       sync.Mutex
+	events   []testapi.Event
+	requests []string
+	ended    chan struct{} // closed on done or closed
+	once     sync.Once
+}
+
+func (p *page) failed(request string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.requests = append(p.requests, request)
 }
 
 func (p *page) add(e testapi.Event) {
@@ -91,10 +99,70 @@ func (p *page) add(e testapi.Event) {
 	}
 }
 
-func (p *page) said() []testapi.Event {
+func (p *page) said() ([]testapi.Event, []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return slices.Clone(p.events)
+	return slices.Clone(p.events), slices.Clone(p.requests)
+}
+
+// reachTimeout is how long the first page has to reach udone's test server
+// before udone gives up on the browser.
+const reachTimeout = 10 * time.Second
+
+// reach watches whether the browser reaches udone's test server at all: a
+// browser elsewhere, as one UDONE_BROWSER names in another container, would
+// otherwise time out each file in turn.
+type reach struct {
+	reached event // a page has connected to the server
+	opened  event // a page has been opened
+	failed  event // a page did not load
+}
+
+func newReach() *reach {
+	return &reach{reached: newEvent(), opened: newEvent(), failed: newEvent()}
+}
+
+// event is something that happens once, or more but counts once.
+type event struct {
+	ch   chan struct{}
+	once *sync.Once
+}
+
+func newEvent() event { return event{ch: make(chan struct{}), once: &sync.Once{}} }
+
+func (e event) happen() { e.once.Do(func() { close(e.ch) }) }
+
+// watch returns, once a page has been opened, the error that the browser did
+// not reach origin: when a page fails to load before any has reached it, or
+// none has within reachTimeout; nil once one has, or ctx is done.
+func (r *reach) watch(ctx context.Context, origin, endpoint string) error {
+	select {
+	case <-r.opened.ch:
+	case <-r.reached.ch:
+		return nil
+	case <-ctx.Done():
+		return nil
+	}
+	timer := time.NewTimer(reachTimeout)
+	defer timer.Stop()
+	select {
+	case <-r.reached.ch:
+		return nil
+	case <-ctx.Done():
+		return nil
+	case <-r.failed.ch:
+	case <-timer.C:
+	}
+	select {
+	case <-r.reached.ch: // meanwhile
+		return nil
+	default:
+	}
+	err := fmt.Errorf("the browser did not reach udone's test server at %s", origin)
+	if endpoint != "" {
+		err = fmt.Errorf("%w: the browser UDONE_BROWSER names, at %s, must run on this machine, where udone listens on 127.0.0.1 only", err, endpoint)
+	}
+	return err
 }
 
 // Run runs the tests of o.Files, printing how each file went to o.Out in
@@ -114,6 +182,7 @@ func Run(ctx context.Context, o Options) (err error) {
 		parallel = min(4, runtime.NumCPU())
 	}
 	pages := make(map[string]*page, len(o.Files))
+	reach := newReach()
 	for _, file := range o.Files {
 		pages[file] = &page{ended: make(chan struct{})}
 	}
@@ -131,7 +200,12 @@ func Run(ctx context.Context, o Options) (err error) {
 	serveOptions := o.Dev
 	serveOptions.Tests = &dev.Tests{
 		Files:  o.Files,
-		Report: func(file string, e testapi.Event) { pages[file].add(e) },
+		Report: func(file string, e testapi.Event) {
+			if e.Type == "open" {
+				reach.reached.happen()
+			}
+			pages[file].add(e)
+		},
 		Ready:  func() { close(ready) },
 	}
 	go func() { served <- dev.Serve(ctx, ln, serveOptions) }()
@@ -165,6 +239,17 @@ func Run(ctx context.Context, o Options) (err error) {
 		return ctx.Err()
 	}
 
+	unreached := make(chan error, 1)
+	go func() {
+		where := ""
+		if endpoint != nil {
+			where = endpoint.Host
+		}
+		if err := reach.watch(ctx, origin, where); err != nil {
+			unreached <- err
+			cancel()
+		}
+	}()
 	results := make([]chan fileResult, len(o.Files))
 	for i := range results {
 		results[i] = make(chan fileResult, 1)
@@ -179,7 +264,7 @@ func Run(ctx context.Context, o Options) (err error) {
 			}
 			go func() {
 				defer func() { <-slots }()
-				results[i] <- o.runFile(ctx, b, origin, file, pages[file])
+				results[i] <- o.runFile(ctx, b, origin, file, pages[file], reach)
 			}()
 		}
 	}()
@@ -189,7 +274,12 @@ func Run(ctx context.Context, o Options) (err error) {
 		select {
 		case r = <-results[i]:
 		case <-ctx.Done():
-			return ctx.Err()
+			select {
+			case err := <-unreached:
+				return err
+			default:
+				return ctx.Err()
+			}
 		}
 		text, ok := report(r, origin, o.Verbose)
 		failed = failed || !ok
@@ -237,7 +327,7 @@ func (o Options) browser(ctx context.Context, endpoint *url.URL) (*browser, erro
 
 // runFile runs the test file named file in a page of b, and waits until it
 // ends, times out or ctx is done.
-func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p *page) fileResult {
+func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p *page, reach *reach) fileResult {
 	start := time.Now()
 	q := url.Values{"file": {file}}
 	if o.Run != "" {
@@ -246,14 +336,21 @@ func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p
 	r := fileResult{file: file}
 	select {
 	case <-p.ended: // the server could not serve it
-		r.events = p.said()
+		r.events, r.requests = p.said()
 		return r
 	default:
 	}
-	closePage, err := b.open(ctx, origin+dev.PagePath+"?"+q.Encode())
-	if err != nil {
+	closePage, err := b.open(ctx, origin+dev.PagePath+"?"+q.Encode(), p.failed)
+	var notLoaded *loadError
+	switch {
+	case errors.As(err, &notLoaded):
+		reach.opened.happen()
+		reach.failed.happen()
+		r.ended = err.Error()
+	case err != nil:
 		r.ended = "the browser did not open the page: " + err.Error()
-	} else {
+	default:
+		reach.opened.happen()
 		var timedOut <-chan time.Time // never, with no timeout
 		if o.Timeout > 0 {
 			timeout := time.NewTimer(o.Timeout)
@@ -270,7 +367,7 @@ func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p
 		closePage()
 	}
 	r.elapsed = time.Since(start)
-	r.events = p.said()
+	r.events, r.requests = p.said()
 	return r
 }
 

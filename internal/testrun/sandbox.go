@@ -42,8 +42,24 @@ func noSandbox(goos string, euid int, readFile func(string) ([]byte, error)) str
 			return "this system forbids unprivileged user namespaces (" + s.name + "=" + s.forbids + ")"
 		}
 	}
+	// A container's seccomp filter, as Docker's default one, refuses the
+	// namespaces to a user without CAP_SYS_ADMIN, whatever the settings say.
+	if status, err := readFile("/proc/self/status"); err == nil {
+		for line := range strings.SplitSeq(string(status), "\n") {
+			if mode, ok := strings.CutPrefix(line, "Seccomp:"); ok && strings.TrimSpace(mode) != "0" {
+				return "udone runs under a seccomp filter, as in a container, which may forbid user namespaces"
+			}
+		}
+	}
 	return ""
 }
+
+// noSandboxHint is what to do when the browser exits saying it has no
+// sandbox it can use: what udone found did not forbid the sandbox, and the
+// browser could not have it.
+const noSandboxHint = "the browser found no sandbox it can use: this system does not let it make user namespaces. " +
+	"Allow them (in Docker, --security-opt seccomp=unconfined, or a profile that allows clone with CLONE_NEWUSER), " +
+	"or start a Chromium with --no-sandbox and set UDONE_BROWSER to its DevTools endpoint"
 
 // sandboxArgs are the browser's arguments for its sandbox on this machine,
 // and why it runs without it, if it does.

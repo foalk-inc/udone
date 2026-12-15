@@ -66,7 +66,9 @@ export default function Testing() {
         running at the end. Start it with the flags your tests need, such as{" "}
         <code>--autoplay-policy=no-user-gesture-required</code> for audio, and{" "}
         <code>--lang=en-US</code> for what <code>Intl</code> gives. It must reach udone's test
-        server, which listens on <code>127.0.0.1</code>, so it runs on the same machine.
+        server, which listens on <code>127.0.0.1</code>, so it runs on the same machine; one that
+        does not reach it stops the run within seconds, saying so. Pages a run leaves when it is
+        stopped are closed with udone's connection.
       </p>
       <CodeBlock code={remote} label="A browser of your own" />
 
@@ -86,8 +88,12 @@ export default function Testing() {
         comes with no setuid helper and no AppArmor profile to stand in for them. Ubuntu 24.04,
         and GitHub's <code>ubuntu-latest</code>{" "}
         with it, allows those namespaces only to programs with a profile, so the shell would crash
-        at once. Where the system forbids them, or udone runs as root, as in many containers,
-        udone starts the browser with <code>--no-sandbox</code> and says so in one line.
+        at once. Where the system forbids them, or udone runs as root, as in many containers, or
+        under a seccomp filter, as in a Docker container, whose default filter refuses the
+        namespaces to a user who is not root, udone starts the browser with{" "}
+        <code>--no-sandbox</code> and says so in one line. Should the browser still find no
+        sandbox it can use, udone says how to allow the namespaces, or to start a browser of your
+        own for <code>UDONE_BROWSER</code>.
         Elsewhere, as on Windows, macOS and most Linux desktops, the sandbox stays.
       </p>
       <p>
@@ -99,7 +105,9 @@ export default function Testing() {
       </p>
       <p>
         A slim container may also lack libraries the shell links to. If it exits before it
-        listens, udone prints what it said, which names the missing library.
+        listens, udone prints what it said, which names the missing library. When a module does
+        not load, udone prints the requests of its page that failed in the browser, with why, such
+        as <code>net::ERR_CONNECTION_RESET</code>.
       </p>
     </>
   );

@@ -29,8 +29,8 @@ type Event struct {
 	// what the page logs; uncaught for an error no test caught; load when the
 	// file does not load; run when the page cannot read -run's pattern; only
 	// when a test has only; timers when the tests have ended but timers they
-	// started have not; done when every test has ended. udone test adds closed
-	// when the page goes, before done or after.
+	// started have not; done when every test has ended. udone test adds open
+	// when the page connects, and closed when it goes, before done or after.
 	Type string `json:"type"`
 	// Name is the test's, and a step's below it after a slash, as Go names
 	// subtests.

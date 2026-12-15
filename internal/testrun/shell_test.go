@@ -187,6 +187,21 @@ func TestShell_Fetch_Offline(t *testing.T) {
 	assert.ErrorIs(t, missing, offline.Err)
 }
 
+func TestShell_Fetch_Incomplete(t *testing.T) {
+	archive := shellZip(t, "linux64")
+	server, requests := shellServer(t, archive)
+	s := shell{base: server.URL, version: "159.0.1", platform: "linux64", sha256: sum(archive)}
+	cache := t.TempDir()
+	exe, err := s.fetch(t.Context(), cache, nil)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(exe)) // quarantined
+
+	_, err = s.fetch(t.Context(), cache, nil)
+
+	assert.ErrorContains(t, err, "the chrome-headless-shell in the cache is incomplete: "+filepath.Join(cache, "chrome-headless-shell", s.sha256)+" has no chrome-headless-shell; delete that directory")
+	assert.Equal(t, int32(1), requests.Load(), "it is not downloaded again")
+}
+
 func TestShell_Fetch_NotAHash(t *testing.T) {
 	s := shell{base: "http://127.0.0.1:1", version: "1", platform: "linux64", sha256: "../../x"}
 

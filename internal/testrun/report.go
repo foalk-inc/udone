@@ -16,6 +16,9 @@ type fileResult struct {
 	// ended says why the page stopped, if not by itself: it timed out, or the
 	// browser failed to open it.
 	ended string
+	// requests are those of the page that failed in the browser, as
+	// "url: net::ERR_…".
+	requests []string
 }
 
 // report prints r as go test prints a package: in verbose, each test as
@@ -119,6 +122,12 @@ func report(r fileResult, origin string, verbose bool) (string, bool) {
 	case !done && !failed:
 		failed = true
 		line(0, "the page ended before its tests did")
+	}
+	if failed && len(r.requests) > 0 {
+		line(0, "requests that failed in the browser:")
+		for _, request := range r.requests {
+			line(1, "%s", strings.ReplaceAll(request, origin+"/", ""))
+		}
 	}
 	status, note := "ok  ", ""
 	if failed {

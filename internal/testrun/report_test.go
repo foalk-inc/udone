@@ -103,6 +103,19 @@ func TestReport(t *testing.T) {
 			want: "-run: the browser does not read the pattern; use the syntax Go and JavaScript share:\n" +
 				"    SyntaxError: Invalid regular expression: /(?i)a/: Invalid group\nFAIL\tsrc/a_test.ts\t0.250s\n",
 		},
+		"requests that failed": {
+			r: fileResult{events: []testapi.Event{
+				{Type: "start", Name: "a"}, {Type: "fail", Name: "a", Error: &testapi.Error{Message: "TypeError: Failed to fetch dynamically imported module: " + testOrigin + "/src/b.ts"}},
+				{Type: "done"},
+			}, requests: []string{testOrigin + "/src/b.ts: net::ERR_CONNECTION_RESET"}},
+			want: "--- FAIL: a (0.00s)\n    TypeError: Failed to fetch dynamically imported module: " + testOrigin + "/src/b.ts\n" +
+				"requests that failed in the browser:\n    src/b.ts: net::ERR_CONNECTION_RESET\nFAIL\tsrc/a_test.ts\t0.250s\n",
+		},
+		"requests that failed, of a file that passed": {
+			r: fileResult{events: []testapi.Event{{Type: "start", Name: "a"}, {Type: "pass", Name: "a"}, {Type: "done"}}, requests: []string{testOrigin + "/x: net::ERR_FAILED"}},
+			want:   "ok  \tsrc/a_test.ts\t0.250s\n",
+			passed: true,
+		},
 		"the page closed": {
 			r:    fileResult{events: []testapi.Event{{Type: "start", Name: "a"}, {Type: "closed"}}},
 			want: "the page closed before its tests ended\nFAIL\tsrc/a_test.ts\t0.250s\n",

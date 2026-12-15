@@ -110,8 +110,9 @@ func TestServe_Tests(t *testing.T) {
 		require.NoError(t, wsjson.Write(ctx, conn, e))
 	}
 	require.NoError(t, conn.Close(websocket.StatusNormalClosure, ""))
-	assert.Eventually(t, func() bool { return len(got.of("src/a_test.ts")) == len(sent)+1 }, 10*time.Second, 10*time.Millisecond)
-	assert.Equal(t, append(sent, testapi.Event{Type: "closed"}), got.of("src/a_test.ts"), "what comes after done is reported too, until the page goes")
+	assert.Eventually(t, func() bool { return len(got.of("src/a_test.ts")) == len(sent)+2 }, 10*time.Second, 10*time.Millisecond)
+	want := append(append([]testapi.Event{{Type: "open"}}, sent...), testapi.Event{Type: "closed"})
+	assert.Equal(t, want, got.of("src/a_test.ts"), "what comes after done is reported too, until the page goes")
 
 	_, err = os.Stat(filepath.Join(app, "js.importmap.json"))
 	assert.ErrorIs(t, err, os.ErrNotExist, "udone test does not write the app's record")

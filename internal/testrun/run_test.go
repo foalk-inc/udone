@@ -3,7 +3,10 @@ package testrun
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +18,7 @@ import (
 	"github.com/foalk-inc/udone/internal/jsx"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/npm/npmtest"
+	"github.com/foalk-inc/udone/internal/offline"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -45,7 +49,8 @@ func TestFind_NoSrc(t *testing.T) {
 
 // testShell is chrome-headless-shell in udone's cache, where udone test
 // keeps it, fetched first if it is not there. The test is skipped if it
-// cannot be.
+// cannot be reached, offline say, and fails if what it fetched is not the
+// pinned zip or does not unpack.
 func testShell(t *testing.T) string {
 	t.Helper()
 	cache := os.Getenv("UDONE_CACHE")
@@ -62,10 +67,29 @@ func testShell(t *testing.T) string {
 	}
 	s := shell{base: shellBase, version: shellVersion, platform: platform, sha256: shellSHA256[platform]}
 	exe, err := s.fetch(t.Context(), cache, func() { t.Logf("downloading chrome-headless-shell %s into %s", s.version, cache) })
-	if err != nil {
+	if unreachable(err) {
 		t.Skip(err)
 	}
+	require.NoError(t, err)
 	return exe
+}
+
+// unreachable reports whether err is the network's, not the download's.
+func unreachable(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) || errors.Is(err, offline.Err)
+}
+
+func TestUnreachable(t *testing.T) {
+	_, dial := net.Dial("tcp", "127.0.0.1:1")
+	s := shell{base: "http://127.0.0.1:1", version: "1", platform: "linux64", sha256: sum(nil)}
+	_, refused := s.fetch(t.Context(), t.TempDir(), nil)
+
+	assert.True(t, unreachable(dial), "%v", dial)
+	assert.True(t, unreachable(refused), "%v", refused)
+	assert.True(t, unreachable(fmt.Errorf("x: %w", offline.Err)))
+	assert.False(t, unreachable(errors.New("https://x/a.zip has the hash 1, not the pinned 2, so it was not unpacked")), "a wrong pin fails the test")
+	assert.False(t, unreachable(nil))
 }
 
 // startTestShell starts chrome-headless-shell as udone test does, and
@@ -97,6 +121,10 @@ test("fails", () => { throw new Error("on purpose"); });
 test({ name: "ignored", ignore: true, fn: () => { throw new Error("ran"); } });
 test("steps", async (t) => { await t.step("one", async () => { await new Promise((r) => setTimeout(r, 5)); }); });
 `,
+		"src/net_test.ts": `import { test } from "udone:test";
+const gone = ["http://127.0.0.1:1", "gone.js"].join("/");
+test("imports from where nothing answers", async () => { await import(gone); });
+`,
 		"src/dom_test.ts": `import { test } from "udone:test";
 test("a real DOM and AudioContext", async () => {
 	document.body.append(document.createElement("p"));
@@ -114,7 +142,7 @@ test("a real DOM and AudioContext", async () => {
 			Compiler: jsx.Compiler{}, Fetcher: npmtest.Client(t, ""), AppDir: app, CacheDir: cache, PkgDir: filepath.Join(cache, "tree"),
 			LockID: "lock-1", Packages: []npm.Package{}, Log: slog.New(slog.DiscardHandler),
 		},
-		Files: []string{"src/a_test.ts", "src/dom_test.ts"}, Browser: endpoint, Timeout: time.Minute, Out: &out,
+		Files: []string{"src/a_test.ts", "src/dom_test.ts", "src/net_test.ts"}, Browser: endpoint, Timeout: time.Minute, Out: &out,
 	})
 
 	assert.ErrorIs(t, err, ErrFailed)
@@ -125,6 +153,8 @@ test("a real DOM and AudioContext", async () => {
 	assert.NotContains(t, got, "ran")
 	assert.Contains(t, got, "FAIL\tsrc/a_test.ts\t")
 	assert.Contains(t, got, "ok  \tsrc/dom_test.ts\t")
+	assert.Contains(t, got, "requests that failed in the browser:\n    http://127.0.0.1:1/gone.js: net::ERR_UNSAFE_PORT\nFAIL\tsrc/net_test.ts\t",
+		"why a module did not load, as the browser says")
 	assert.NoError(t, shell.cdp.call(ctx, "Browser.getVersion", nil, nil), "the browser udone connected to is still running")
 }
 

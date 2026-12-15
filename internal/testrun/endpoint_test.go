@@ -1,16 +1,26 @@
 package testrun
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/foalk-inc/udone/internal/apptest"
+	"github.com/foalk-inc/udone/internal/dev"
+	"github.com/foalk-inc/udone/internal/jsx"
+	"github.com/foalk-inc/udone/internal/npm"
+	"github.com/foalk-inc/udone/internal/npm/npmtest"
 	"github.com/foalk-inc/udone/internal/offline"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,15 +58,26 @@ func TestParseEndpoint(t *testing.T) {
 
 // fakeBrowser answers /json/version as Chrome does, naming the host it
 // listens at, and takes a CDP connection at /devtools/browser/1 that answers
-// every command, counting Browser.close.
+// every command, counting Browser.close and keeping the parameters of
+// each. Its pages load nothing: Page.navigate answers with navigateError.
 type fakeBrowser struct {
-	server *httptest.Server
-	closed chan struct{}
+	server        *httptest.Server
+	closed        chan struct{}
+	navigateError string
+
+	mu     sync.Mutex
+	params map[string][]json.RawMessage // by method
+}
+
+func (f *fakeBrowser) called(method string) []json.RawMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.params[method]
 }
 
 func newFakeBrowser(t *testing.T) *fakeBrowser {
 	t.Helper()
-	f := &fakeBrowser{closed: make(chan struct{}, 1)}
+	f := &fakeBrowser{closed: make(chan struct{}, 1), params: map[string][]json.RawMessage{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/json/version", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"Browser":"HeadlessChrome/159.0.8154.59","webSocketDebuggerUrl":"ws://0.0.0.0:9222/devtools/browser/1"}`))
@@ -69,16 +90,24 @@ func newFakeBrowser(t *testing.T) *fakeBrowser {
 		defer func() { _ = conn.CloseNow() }()
 		for {
 			var call struct {
-				ID     int64  `json:"id"`
-				Method string `json:"method"`
+				ID     int64           `json:"id"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
 			}
 			if wsjson.Read(r.Context(), conn, &call) != nil {
 				return
 			}
+			f.mu.Lock()
+			f.params[call.Method] = append(f.params[call.Method], call.Params)
+			f.mu.Unlock()
 			if call.Method == "Browser.close" {
 				f.closed <- struct{}{}
 			}
-			if wsjson.Write(r.Context(), conn, map[string]any{"id": call.ID, "result": map[string]any{"product": "HeadlessChrome/159.0.8154.59"}}) != nil {
+			result := map[string]any{"product": "HeadlessChrome/159.0.8154.59"}
+			if call.Method == "Page.navigate" && f.navigateError != "" {
+				result = map[string]any{"frameId": "1", "errorText": f.navigateError}
+			}
+			if wsjson.Write(r.Context(), conn, map[string]any{"id": call.ID, "result": result}) != nil {
 				return
 			}
 		}
@@ -113,6 +142,59 @@ func TestConnectBrowser(t *testing.T) {
 				t.Fatal("stop closed a browser udone did not start")
 			case <-time.After(50 * time.Millisecond):
 			}
+		})
+	}
+}
+
+func TestBrowser_Open_DisposedOnDetach(t *testing.T) {
+	f := newFakeBrowser(t)
+	u, err := parseEndpoint(f.server.URL)
+	require.NoError(t, err)
+	b, err := connectBrowser(t.Context(), u)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, b.stop()) }()
+
+	closePage, err := b.open(t.Context(), "http://127.0.0.1:1/page", func(string) {})
+
+	require.NoError(t, err)
+	closePage()
+	assert.JSONEq(t, `{"disposeOnDetach":true}`, string(f.called("Target.createBrowserContext")[0]), "Ctrl-C leaves no pages in the browser")
+	assert.JSONEq(t, `{"url":"http://127.0.0.1:1/page"}`, string(f.called("Page.navigate")[0]))
+}
+
+// TestRun_Unreached runs with a browser whose pages never reach udone's
+// test server, as one in another container: the run stops at once, saying
+// why, rather than each file timing out.
+func TestRun_Unreached(t *testing.T) {
+	tests := map[string]string{
+		"the page does not load": "net::ERR_CONNECTION_REFUSED",
+		"the page never answers": "",
+	}
+	for name, navigateError := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeBrowser(t)
+			f.navigateError = navigateError
+			app := apptest.App(t, map[string]string{
+				"index.html":    `<html><!-- importmap --><script type="module" src="/src/main.ts"></script></html>`,
+				"src/main.ts":   ``,
+				"src/a_test.ts": `import { test } from "udone:test"; test("a", () => {});`,
+				"src/b_test.ts": `import { test } from "udone:test"; test("b", () => {});`,
+			})
+			cache := t.TempDir()
+			var out bytes.Buffer
+			start := time.Now()
+
+			err := Run(t.Context(), Options{
+				Dev: dev.Options{
+					Compiler: jsx.Compiler{}, Fetcher: npmtest.Client(t, ""), AppDir: app, CacheDir: cache, PkgDir: filepath.Join(cache, "tree"),
+					LockID: "lock-1", Packages: []npm.Package{}, Log: slog.New(slog.DiscardHandler),
+				},
+				Files: []string{"src/a_test.ts", "src/b_test.ts"}, Browser: f.server.URL, Timeout: 30 * time.Second, Parallel: 1, Out: &out,
+			})
+
+			assert.ErrorContains(t, err, "the browser did not reach udone's test server at http://127.0.0.1:")
+			assert.ErrorContains(t, err, "the browser UDONE_BROWSER names, at "+strings.TrimPrefix(f.server.URL, "http://")+", must run on this machine")
+			assert.Less(t, time.Since(start), reachTimeout+10*time.Second, "not the timeout of each file in turn")
 		})
 	}
 }
