@@ -647,12 +647,12 @@ func (f faceSheet) attributes() string {
 // so that they need not hold up the page's first paint. The sheet is joined
 // from the package tree, checked against the hash js.importmap.json records,
 // and the two parts are written below udone's own files, as
-// @udone/css/<specifier>, named by their content, with the hash of what was
+// udone/css/<specifier> (see ownPath), named by their content, with the hash of what was
 // written for their links' integrity. faces is nil if no rule could be taken
 // out, and then the page links the hosted sheet as before; rest names no file
 // if all that is left is comments, which the faces' sheet holds too.
 func splitPackageSheet(sheets sheetJoiner, outDir, specifier string) (rest faceSheet, faces *faceSheet, err error) {
-	name := udone + "/css/" + specifier
+	name := udone + "/" + ownPath("css/"+specifier)
 	css, hoisted, err := sheets.joinPackage(specifier, name)
 	if err != nil || hoisted != "" {
 		return faceSheet{}, nil, err

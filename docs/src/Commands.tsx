@@ -217,7 +217,7 @@ export default function Commands() {
           The same goes for a package's sheet that a module imports, as{" "}
           <code>import "@fontsource/inter/700.css"</code>, which the head would link: once it
           matches the hash <code>js.importmap.json</code> records, its <code>@font-face</code>{" "}
-          rules are written to <code>@udone/css/@fontsource/inter/700.fonts.1a2b3c4d.css</code>,
+          rules are written to <code>udone/css/fontsource/inter/700.fonts.1a2b3c4d.css</code>,
           and the head links what is left of it, if anything. Each of these links carries the
           integrity of the file it names.
           This is done only on a page that shows something before its scripts run, as a splash or
