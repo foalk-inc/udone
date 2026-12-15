@@ -65,10 +65,10 @@ func checkDeclaration(name, declared string) error {
 		return nil
 	}
 	if isJSR && name == own {
-		return fmt.Errorf(`%q: %q: give the range, as "%s": "npm:%s@^1.0.0"`, name, declared, own, published)
+		return fmt.Errorf(`%q: %q: give the range, as "%s": "npm:%s@<range>"`, name, declared, own, published)
 	}
 	if version == "" {
-		version = "^1.0.0"
+		version = "<range>" // none was given, so none is suggested
 	}
 	if isJSR {
 		return fmt.Errorf(`%q: %q: declare a JSR package by its own name, as "%s": "jsr:%s" or "%s": "npm:%s@%s"`, name, declared, own, version, own, published, version)

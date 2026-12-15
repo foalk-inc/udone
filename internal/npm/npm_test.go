@@ -355,11 +355,19 @@ func TestParseManifest_Invalid(t *testing.T) {
 		},
 		"npm alias of JSR without a range": {
 			content: `{"dependencies":{"@qumo/moq":"npm:@jsr/qumo__moq"}}`,
-			want:    `"@qumo/moq": "npm:@jsr/qumo__moq": give the range, as "@qumo/moq": "npm:@jsr/qumo__moq@^1.0.0"`,
+			want:    `"@qumo/moq": "npm:@jsr/qumo__moq": give the range, as "@qumo/moq": "npm:@jsr/qumo__moq@<range>"`,
 		},
 		"npm alias of another package": {
 			content: `{"dependencies":{"react18":"npm:react@^18.3.0"}}`,
 			want:    `"react18": "npm:react@^18.3.0": udone reads no npm aliases but those of JSR packages; declare react by its own name, as "react": "^18.3.0"`,
+		},
+		"npm alias of another package without a range": {
+			content: `{"dependencies":{"react18":"npm:react"}}`,
+			want:    `"react18": "npm:react": udone reads no npm aliases but those of JSR packages; declare react by its own name, as "react": "<range>"`,
+		},
+		"npm alias of JSR by another name without a range": {
+			content: `{"dependencies":{"moq":"npm:@jsr/qumo__moq"}}`,
+			want:    `as "@qumo/moq": "jsr:<range>" or "@qumo/moq": "npm:@jsr/qumo__moq@<range>"`,
 		},
 		"npm alias of a scoped package": {
 			content: `{"devDependencies":{"@x/y":"npm:@other/y@2"}}`,
