@@ -96,7 +96,11 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	for _, name := range slices.Sorted(maps.Keys(scripts.files)) {
 		app = append(app, []byte(scripts.files[name]))
 	}
-	dir, packages, err := hostPackages(outDir, pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production, app)
+	page, err := os.ReadFile(filepath.Join(appDir, "index.html"))
+	if err != nil {
+		return nil, err
+	}
+	dir, packages, err := hostPackages(outDir, pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production, app, string(page))
 	if err != nil {
 		return nil, err
 	}

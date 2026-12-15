@@ -888,7 +888,7 @@ func ReadModule(appDir, file, code string) (*Module, error) {
 	read := fileNames(result.OutputFiles[0].Contents, found) // with the imports of files of the app
 	for input := range meta.Inputs { // the module alone
 		for _, specifier := range meta.loads(input, found) {
-			read[specifier] = append(read[specifier], wholeModule)
+			read[specifier] = append(read[specifier], WholeModule)
 		}
 	}
 	names := map[string][]string{}

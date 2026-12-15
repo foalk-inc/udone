@@ -44,11 +44,13 @@ import (
 //
 // The modules of packages that declare their side effects in package.json
 // hold only what the modules that import them take, the app's scripts in
-// app among them: see shaker.
+// app among them: see shaker. What each kept is written as
+// @udone/shaken.json. page is index.html, whose inline module scripts must
+// import none of them.
 //
 // Minifying keeps what esbuild calls legal comments, such as React's
 // @license header. Files that are not JavaScript are copied as they are.
-func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map, app [][]byte) (dir string, hosted *importmap.Map, err error) {
+func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map, app [][]byte, page string) (dir string, hosted *importmap.Map, err error) {
 	files := slices.Sorted(maps.Keys(made.Integrity))
 	effects, err := readSideEffects(pkgDir, files)
 	if err != nil {
@@ -101,8 +103,15 @@ func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map, app []
 		}
 	}
 	hosted.Barrels = maps.Clone(hosted.Barrels) // joinESModules writes files into wrappers
-	removed, err := joinESModules(codes, hosted, &shaker{effects: effects, app: app})
+	if err := checkInlineImports(page, hosted, effects); err != nil {
+		return "", nil, err
+	}
+	shake := &shaker{effects: effects, app: app}
+	removed, err := joinESModules(codes, hosted, shake)
 	if err != nil {
+		return "", nil, err
+	}
+	if err := writeShakeReport(outDir, shake.decided); err != nil {
 		return "", nil, err
 	}
 	for _, f := range removed {

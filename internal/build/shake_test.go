@@ -112,7 +112,7 @@ func TestReadSideEffects(t *testing.T) {
 	tree := t.TempDir()
 	apptest.Write(t, filepath.Join(tree, "none", "package.json"), `{"name":"none"}`)
 	apptest.Write(t, filepath.Join(tree, "all", "package.json"), `{"sideEffects":false}`)
-	apptest.Write(t, filepath.Join(tree, "some", "package.json"), `{"sideEffects":["./polyfill.js","*.css","./dist/**/setup-*.js"]}`)
+	apptest.Write(t, filepath.Join(tree, "some", "package.json"), `{"sideEffects":["./polyfill.js","*.css","./dist/**/setup-*.js","./src/{a,b}.js"]}`)
 	apptest.Write(t, filepath.Join(tree, "every", "package.json"), `{"sideEffects":true}`)
 	apptest.Write(t, filepath.Join(tree, "empty", "package.json"), `{"sideEffects":[]}`)
 	apptest.Write(t, filepath.Join(tree, "@scope", "pkg", "package.json"), `{"sideEffects":["./setup.js"]}`)
@@ -135,6 +135,9 @@ func TestReadSideEffects(t *testing.T) {
 		"some@1.0.0/dist/setup-a.js":           {declared: true},
 		"some@1.0.0/dist/esm/deep/setup-b.js":  {declared: true},
 		"some@1.0.0/dist/esm/deep/teardown.js": {declared: true, free: true},
+		// esbuild reads braces as themselves, not as a list.
+		"some@1.0.0/src/a.js":     {declared: true, free: true},
+		"some@1.0.0/src/{a,b}.js": {declared: true},
 	}
 	for file, tt := range tests {
 		t.Run(file, func(t *testing.T) {
@@ -224,7 +227,7 @@ func TestJoinESModules_Shaken(t *testing.T) {
 // module keeps only what the entries take from it once they are shaken
 // themselves. A name an entry still imports and never reads, as esbuild
 // keeps such an import of a module outside the one it writes, is there with
-// none of its code.
+// its code, as the package wrote it.
 func TestJoinESModules_ShakenShared(t *testing.T) {
 	codes := map[string]string{
 		"p@1.0.0/a.js":      `import{x,unusedByA}from"./shared.js";export const a=x;export const a2=()=>unusedByA;`,
@@ -251,7 +254,8 @@ func TestJoinESModules_ShakenShared(t *testing.T) {
 	assert.Contains(t, shared, "y-mark")
 	assert.NotContains(t, shared, "z-mark", "no entry imports z")
 	assert.Contains(t, shared, "unusedByA", "a still imports it, so that it links")
-	assert.NotContains(t, shared, "a2-mark", "a no longer reads it")
+	assert.Contains(t, shared, "a2-mark", "a still imports it, and gets the value the package exports")
+	assert.NotContains(t, shared, "void 0", "no name is exported as undefined")
 }
 
 // A module that the module of a CommonJS file imports, or that the app
@@ -282,11 +286,14 @@ func TestJoinESModules_ShakenWhole(t *testing.T) {
 				files[file] = []byte(code)
 			}
 
-			_, err := joinESModules(files, made, &shaker{effects: sideEffects{"p@1.0.0": {all: true}}, app: [][]byte{[]byte(tt.app)}})
+			shake := &shaker{effects: sideEffects{"p@1.0.0": {all: true}}, app: [][]byte{[]byte(tt.app)}}
+
+			_, err := joinESModules(files, made, shake)
 
 			require.NoError(t, err)
 			assert.Contains(t, string(files["p@1.0.0/index.js"]), "a-mark")
 			assert.Contains(t, string(files["p@1.0.0/index.js"]), "b-mark")
+			assert.Equal(t, shakeDecision{Everything: keptWhole}, shake.decided["p@1.0.0/index.js"])
 		})
 	}
 }
@@ -331,4 +338,137 @@ export const number = /* @__PURE__ */ make("number-mark");`,
 	require.NoError(t, err)
 	assert.Contains(t, string(module), "string-mark")
 	assert.NotContains(t, string(module), "number-mark", "the app reads no z.number")
+	report, err := os.ReadFile(filepath.Join(out, "@udone", "shaken.json"))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"z@1.0.0/index.js": {"names": ["z"], "members": {"z": ["string"]}}}`, string(report))
+}
+
+// An inline module script that imports a package build shakes fails the
+// build, which cannot read it.
+func TestBuild_TreeShakingInlineScript(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	made := &importmap.Record{
+		Lock: importmap.LockID([]byte(testLock)),
+		Production: importmap.Map{
+			Imports:   map[string]string{"z": "z@1.0.0/index.js"},
+			Integrity: map[string]string{"z@1.0.0/index.js": ""},
+		},
+	}
+	app := apptest.App(t, map[string]string{
+		"index.html":   testPage + `<script type="module">import { z } from "z"; z.number();</script>`,
+		"src/main.tsx": `import { z } from "z"; console.log(z.string());`,
+	})
+	_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
+	require.NoError(t, err)
+	tree := packageTree(t, app, map[string]string{"z@1.0.0/index.js": `export const z = { string() {}, number() {} };`})
+	apptest.Write(t, filepath.Join(tree, "z", "package.json"), `{"name":"z","sideEffects":false}`)
+
+	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, filepath.Join(app, "dist"), tree, "", made.Lock, made.Plugins)
+
+	assert.ErrorContains(t, err, `index.html imports "z" in a <script type="module"> of its own, which build does not read`)
+}
+
+// What build decides of each module it shakes is written beside the
+// packages: the names a module kept and, of a namespace, the members.
+func TestJoinESModules_ShakenDecided(t *testing.T) {
+	files := map[string][]byte{
+		"z@1.0.0/index.js":   []byte(`import*as z from"./schemas.js";export{z};export const own=1,other=2;`),
+		"z@1.0.0/schemas.js": []byte(`export const string=()=>"s",number=()=>"n";`),
+	}
+	made := &importmap.Map{
+		Imports:   map[string]string{"z": "z@1.0.0/index.js"},
+		Integrity: map[string]string{"z@1.0.0/index.js": "", "z@1.0.0/schemas.js": ""},
+	}
+	shake := &shaker{effects: sideEffects{"z@1.0.0": {all: true}}, app: [][]byte{[]byte(`import{z,own}from"z";console.log(z.string(),own);`)}}
+
+	_, err := joinESModules(files, made, shake)
+
+	require.NoError(t, err)
+	assert.Equal(t, shakeReport{
+		"z@1.0.0/index.js": {Names: []string{"own", "z"}, Members: map[string][]string{"z": {"string"}}},
+	}, shake.decided)
+}
+
+func TestCheckInlineImports(t *testing.T) {
+	made := &importmap.Map{
+		Imports: map[string]string{"z": "z@1.0.0/index.js", "plain": "plain@1.0.0/index.js", "icons": "icons@1.0.0/index.js"},
+		Barrels: map[string]importmap.Barrel{"icons": {Names: []string{"Star"}}},
+	}
+	effects := sideEffects{"z@1.0.0": {all: true}}
+	tests := map[string]struct {
+		page    string
+		wantErr string
+	}{
+		"a declaring package": {
+			page:    `<script type="module">import { z } from "z"; z.string();</script>`,
+			wantErr: `index.html imports "z" in a <script type="module"> of its own`,
+		},
+		"a barrel": {
+			page:    `<script type="module">import { Heart } from "icons";</script>`,
+			wantErr: `index.html imports "icons"`,
+		},
+		"by import()": {
+			page:    `<script type="module">import("z");</script>`,
+			wantErr: `index.html imports "z"`,
+		},
+		"a package that declares nothing": {
+			page: `<script type="module">import "plain";</script>`,
+		},
+		"a module script with a src": {
+			page: `<script type="module" src="/src/main.tsx">import "z";</script>`,
+		},
+		"a classic script": {
+			page: `<script>const s = 'import "z"';</script>`,
+		},
+		"a script in a comment": {
+			page: `<!-- <script type="module">import "z";</script> -->`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := checkInlineImports(tt.page, made, effects)
+
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+}
+
+// A module that no module imports, as a worker loaded by its URL, keeps
+// everything: it runs whole, whatever its package declares.
+func TestJoinESModules_ShakenByURL(t *testing.T) {
+	tests := map[string]struct {
+		entry string
+		want  string
+	}{
+		"by new URL":       {entry: `export const start=()=>new Worker(new URL("./worker.js",import.meta.url),{type:"module"});`, want: keptWhole},
+		"by single quotes": {entry: `export const start=()=>new Worker(new URL('./worker.js',import.meta.url));`, want: keptWhole},
+		"by no import":     {entry: `export const start=()=>new Worker("w.js");`, want: keptUnimported},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			files := map[string][]byte{
+				"p@1.0.0/index.js":  []byte(tt.entry),
+				"p@1.0.0/worker.js": []byte(`import{handle}from"./handle.js";self.onmessage=e=>handle(e);`),
+				"p@1.0.0/handle.js": []byte(`export const handle=e=>console.log("handle-mark",e);`),
+			}
+			made := &importmap.Map{
+				Imports:   map[string]string{"p": "p@1.0.0/index.js"},
+				Integrity: map[string]string{"p@1.0.0/index.js": "", "p@1.0.0/worker.js": "", "p@1.0.0/handle.js": ""},
+			}
+			shake := &shaker{effects: sideEffects{"p@1.0.0": {all: true}}, app: [][]byte{[]byte(`import{start}from"p";start();`)}}
+
+			_, err := joinESModules(files, made, shake)
+
+			require.NoError(t, err)
+			worker := string(files["p@1.0.0/worker.js"])
+			assert.Contains(t, worker, "onmessage")
+			assert.Contains(t, string(files["p@1.0.0/handle.js"]), "handle-mark", "the worker imports it")
+			assert.Equal(t, shakeDecision{Everything: tt.want}, shake.decided["p@1.0.0/worker.js"])
+		})
+	}
 }
