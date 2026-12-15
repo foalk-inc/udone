@@ -5,6 +5,7 @@ import (
 	"testing/fstest"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestWellKnown(t *testing.T) {
@@ -15,6 +16,7 @@ func TestWellKnown(t *testing.T) {
 		"favicon.ico":                      {rel: "favicon.ico", want: true},
 		"robots.txt":                       {rel: "robots.txt", want: true},
 		"the host's headers":               {rel: "_headers", want: true},
+		"Cloudflare Pages' worker":         {rel: "_worker.js", want: true},
 		"404.html":                         {rel: "404.html", want: true},
 		"below .well-known":                {rel: ".well-known/assetlinks.json", want: true},
 		"deeper below .well-known":         {rel: ".well-known/acme-challenge/token", want: true},
@@ -83,7 +85,9 @@ func TestHTML(t *testing.T) {
 		},
 		"what names no file": {
 			page: `<a href="https://example.test/">x</a><a href="#top">top</a><img src="data:image/gif;base64,AA==">`,
-			want: []string{""}, // the root of example.test
+		},
+		"a link to another site, by an absolute URL": {
+			page: `<a href="https://example.com/README.md">readme</a><img src="https://cdn.example/x.png">`,
 		},
 		"character references": {
 			page: `<img src="/a&amp;b.svg">`,
@@ -94,19 +98,9 @@ func TestHTML(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			got := HTML("index.html", []byte(tt.page))
 
-			assert.ElementsMatch(t, nonEmpty(tt.want), got)
+			assert.ElementsMatch(t, tt.want, got)
 		})
 	}
-}
-
-func nonEmpty(files []string) []string {
-	var out []string
-	for _, f := range files {
-		if f != "" {
-			out = append(out, f)
-		}
-	}
-	return out
 }
 
 func TestCSS(t *testing.T) {
@@ -118,6 +112,15 @@ func TestCSS(t *testing.T) {
 	got := CSS("src/style.css", []byte(sheet))
 
 	assert.Equal(t, []string{"src/base.css", "src/theme.css", "src/fonts/a.woff2", "src/img/x.png"}, got)
+}
+
+func TestCSS_ImageSet(t *testing.T) {
+	sheet := `.a { background-image: image-set("a.png" 1x, 'b.png' 2x, "c.avif" type("image/avif")) }
+.b { background-image: -webkit-image-set(url(d.png) 1x, "e.png" 2x) } .c { content: "f.png" }`
+
+	got := CSS("src/style.css", []byte(sheet))
+
+	assert.Equal(t, []string{"src/a.png", "src/b.png", "src/c.avif", "src/d.png", "src/e.png"}, got)
 }
 
 func TestOf(t *testing.T) {
@@ -144,6 +147,16 @@ func TestOf(t *testing.T) {
 		"another file": {
 			rel:     "data.json",
 			content: `{"src":"x.png"}`,
+		},
+		"a style sheet named in capitals": {
+			rel:     "MAIN.CSS",
+			content: `body { background: url(bg.png) }`,
+			want:    []string{"bg.png"},
+		},
+		"a page named in capitals": {
+			rel:     "ABOUT.HTM",
+			content: `<img src="/a.png">`,
+			want:    []string{"a.png"},
 		},
 	}
 	for name, tt := range tests {
@@ -179,6 +192,14 @@ func TestModule(t *testing.T) {
 			code:         "new URL(`./[x]/${name}.svg`, import.meta.url)",
 			wantPatterns: []string{`src/parts/\[x]/*.svg`},
 		},
+		"a template with a query": {
+			code:         "new URL(`./icons/${n}.svg?inline`, import.meta.url); new URL(`./tags/${n}.svg#i`, import.meta.url)",
+			wantPatterns: []string{"src/parts/icons/*.svg", "src/parts/tags/*.svg"},
+		},
+		"a template with a query after a value": {
+			code:         "new URL(`./icons/${n}?v=${v}`, import.meta.url)",
+			wantPatterns: []string{"src/parts/icons/*"},
+		},
 		"a template that starts with a value": {
 			code: "new URL(`${base}/x.svg`, import.meta.url)",
 		},
@@ -194,6 +215,93 @@ func TestModule(t *testing.T) {
 			assert.Equal(t, tt.wantPatterns, patterns)
 		})
 	}
+}
+
+func TestWalk(t *testing.T) {
+	tests := map[string]struct {
+		files map[string]string
+		seeds []string
+		want  []string // the files visited that the app has
+	}{
+		"what the well-known files refer to": {
+			files: map[string]string{
+				"robots.txt":  "Sitemap: https://x.example/sitemap.xml\n",
+				"sitemap.xml": "<urlset/>",
+				"404.html":    `<link rel="stylesheet" href="/404.css">`,
+				"404.css":     `p { background: url(404.png) }`,
+				"404.png":     "png",
+				"unused.css":  "p {}",
+			},
+			want: []string{"robots.txt", "sitemap.xml", "404.html", "404.css", "404.png"},
+		},
+		"a manifest the page links, whatever its name": {
+			files: map[string]string{
+				"index.html":    `<link rel="manifest" href="/site.json"><script src="/data.json"></script>`,
+				"site.json":     `{"icons":[{"src":"icons/192.png"}]}`,
+				"icons/192.png": "png",
+				"data.json":     `{"icons":[{"src":"icons/512.png"}]}`,
+				"icons/512.png": "png",
+			},
+			seeds: []string{"index.html"},
+			want:  []string{"index.html", "site.json", "icons/192.png", "data.json"},
+		},
+		"what a seed refers to, each once": {
+			files: map[string]string{
+				"src/a.css": `@import "./b.css"; p { background: url(x.png) }`,
+				"src/b.css": `@import "./a.css";`,
+				"src/x.png": "png",
+			},
+			seeds: []string{"src/a.css", "src/a.css"},
+			want:  []string{"src/a.css", "src/b.css", "src/x.png"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := fstest.MapFS{}
+			for name, content := range tt.files {
+				app[name] = &fstest.MapFile{Data: []byte(content)}
+			}
+			var visited []string
+
+			err := Walk(app, tt.seeds, func(file string, read bool) (File, error) {
+				content, ok := tt.files[file]
+				if !ok {
+					return File{}, nil
+				}
+				assert.NotContains(t, visited, file, "visited once")
+				visited = append(visited, file)
+				if !read {
+					return File{}, nil
+				}
+				return File{Content: []byte(content)}, nil
+			})
+
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tt.want, visited)
+		})
+	}
+}
+
+func TestWalk_Refs(t *testing.T) {
+	app := fstest.MapFS{
+		"src/w.js":  {Data: []byte(`import "./x.css"`)},
+		"src/x.css": {Data: []byte(`p { background: url(y.png) }`)},
+	}
+	var visited []string
+
+	err := Walk(app, []string{"src/w.js"}, func(file string, read bool) (File, error) {
+		visited = append(visited, file)
+		if file == "src/w.js" {
+			return File{Content: []byte("not read"), Refs: []string{"src/x.css"}}, nil
+		}
+		if f, ok := app[file]; ok && read {
+			return File{Content: f.Data}, nil
+		}
+		return File{}, nil
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"src/w.js", "src/x.css", "src/y.png"}, visited)
 }
 
 func TestLoads(t *testing.T) {

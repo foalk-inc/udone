@@ -221,8 +221,8 @@ export default function Commands() {
           which browsers fetch when the page names no icon; <code>robots.txt</code>, with the
           sitemaps it names, <code>ads.txt</code> and <code>app-ads.txt</code>, which crawlers
           fetch; <code>_headers</code>, <code>_redirects</code>, <code>_routes.json</code>,{" "}
-          <code>404.html</code> and <code>CNAME</code>, which Cloudflare Pages, Netlify and GitHub
-          Pages read; and everything below <code>.well-known</code>, such as{" "}
+          <code>_worker.js</code>, <code>404.html</code> and <code>CNAME</code>, which Cloudflare
+          Pages, Netlify and GitHub Pages read; and everything below <code>.well-known</code>, such as{" "}
           <code>security.txt</code> and <code>assetlinks.json</code>.
         </p>
         <p>
@@ -241,6 +241,13 @@ export default function Commands() {
           <code>/manifest.webmanifest</code>, which goes beside <code>index.html</code>; or a file
           udone reads, as <code>package.json</code>. It warns of a file the app does not have, as
           your host may serve it. <code>dev</code> warns of both, once each.
+        </p>
+        <p>
+          A URL in a string is not followed, as <code>register("/sw.js")</code>'s. To register a
+          service worker for the whole site, put <code>sw.js</code> beside{" "}
+          <code>index.html</code> and name it from a module under <code>src</code>, as{" "}
+          <code>{'register(new URL("../sw.js", import.meta.url))'}</code>, which resolves to{" "}
+          <code>/sw.js</code>, so that its scope is the root.
         </p>
       </div>
 

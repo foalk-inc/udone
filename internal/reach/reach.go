@@ -7,7 +7,10 @@ package reach
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	stdhtml "html"
+	"io/fs"
 	"net/url"
 	"path"
 	"regexp"
@@ -33,15 +36,16 @@ const wellKnownDir = ".well-known"
 //   - a crawler: robots.txt (RFC 9309), and ads.txt and app-ads.txt (IAB Tech
 //     Lab);
 //   - the host: _headers and _redirects (Cloudflare Pages and Netlify),
-//     _routes.json (Cloudflare Pages), 404.html, which those and GitHub Pages
-//     serve for a path that has no file, and CNAME (GitHub Pages).
+//     _routes.json and _worker.js (Cloudflare Pages), 404.html, which those
+//     and GitHub Pages serve for a path that has no file, and CNAME (GitHub
+//     Pages).
 //
 // A web app manifest is not one of them: a browser finds it by the page's
 // <link rel="manifest">, which build follows, to the manifest's icons too.
 var wellKnown = []string{
 	"favicon.ico", "apple-touch-icon.png", "apple-touch-icon-precomposed.png",
 	"robots.txt", "ads.txt", "app-ads.txt",
-	"_headers", "_redirects", "_routes.json", "404.html", "CNAME",
+	"_headers", "_redirects", "_routes.json", "_worker.js", "404.html", "CNAME",
 }
 
 // WellKnown reports whether the file at rel is one that something asks for
@@ -62,30 +66,151 @@ func WellKnown(rel string) bool {
 	return true
 }
 
-// Followed reports whether Of reads the file at rel for what it refers to.
-func Followed(rel string) bool {
+// kind is how Of reads a file for what it refers to.
+type kind int
+
+const (
+	kindOther kind = iota
+	kindPage
+	kindSheet
+	kindManifest
+	kindRobots
+)
+
+// kindOf is how Of reads the file at rel, by its name: a page or style sheet
+// by its extension, whatever its case, a manifest by .webmanifest or the name
+// manifest.json, and robots.txt. A page's <link rel="manifest"> makes a file
+// a manifest whatever its name, which Walk knows.
+func kindOf(rel string) kind {
 	switch strings.ToLower(path.Ext(rel)) {
-	case ".html", ".htm", ".css", ".webmanifest":
-		return true
+	case ".html", ".htm":
+		return kindPage
+	case ".css":
+		return kindSheet
+	case ".webmanifest":
+		return kindManifest
 	}
-	return path.Base(rel) == "manifest.json" || rel == "robots.txt"
+	switch {
+	case path.Base(rel) == "manifest.json":
+		return kindManifest
+	case rel == "robots.txt":
+		return kindRobots
+	}
+	return kindOther
 }
 
 // Of returns the files that the file at rel, holding content, refers to: an
 // HTML page's, a style sheet's, a web app manifest's (.webmanifest or
 // manifest.json) and robots.txt's sitemaps. Other files refer to none.
 func Of(rel string, content []byte) []string {
-	switch {
-	case !Followed(rel):
-		return nil
-	case rel == "robots.txt":
-		return sitemaps(content)
-	case path.Ext(rel) == ".css":
-		return CSS(rel, content)
-	case strings.HasPrefix(strings.ToLower(path.Ext(rel)), ".htm"):
-		return HTML(rel, content)
+	files, _ := of(rel, kindOf(rel), content)
+	return files
+}
+
+// of is Of, reading the file as k, and the files of those that a page links
+// as its web app manifests.
+func of(rel string, k kind, content []byte) (files, manifests []string) {
+	switch k {
+	case kindPage:
+		return htmlRefs(rel, content)
+	case kindSheet:
+		return CSS(rel, content), nil
+	case kindManifest:
+		return manifest(rel, content), nil
+	case kindRobots:
+		return sitemaps(content), nil
 	}
-	return manifest(rel, content)
+	return nil, nil
+}
+
+// A File is what Walk's visit gives of a file.
+type File struct {
+	// Content is what the file holds, as the output has it, which Walk reads
+	// for what it refers to (Of) if Walk asked to read it. nil is a file
+	// that is not there, or is not read.
+	Content []byte
+	// Refs, if not nil, are the files it refers to, which the caller found
+	// itself, as build does in a module: Walk reads no Content then.
+	Refs []string
+}
+
+// Walk visits the files of the app in app that the page refers to: seeds,
+// such as index.html and what the modules name, and the well-known files the
+// app has (WellKnown), then what each refers to in turn, breadth first, each
+// once. visit gives what Walk reads of each file; read reports whether Walk
+// reads its Content, which it does for a page, a style sheet, robots.txt and
+// a web app manifest, by its name or a page's <link rel="manifest">. build
+// and dev both walk with it, so that what dev serves is what build writes.
+func Walk(app fs.FS, seeds []string, visit func(file string, read bool) (File, error)) error {
+	known, err := wellKnownFiles(app)
+	if err != nil {
+		return err
+	}
+	queue := slices.Concat(seeds, known)
+	manifests := map[string]bool{}
+	seen := map[string]bool{}
+	for len(queue) > 0 {
+		file := queue[0]
+		queue = queue[1:]
+		if seen[file] {
+			continue
+		}
+		seen[file] = true
+		k := kindOf(file)
+		if manifests[file] {
+			k = kindManifest
+		}
+		got, err := visit(file, k != kindOther)
+		if err != nil {
+			return err
+		}
+		if got.Refs != nil {
+			queue = append(queue, got.Refs...)
+			continue
+		}
+		files, linked := of(file, k, got.Content)
+		for _, m := range linked {
+			manifests[m] = true
+		}
+		queue = append(queue, files...)
+	}
+	return nil
+}
+
+// wellKnownFiles are the well-known files that app has.
+func wellKnownFiles(app fs.FS) ([]string, error) {
+	top, err := fs.ReadDir(app, ".")
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, entry := range top {
+		if entry.Type().IsRegular() && WellKnown(entry.Name()) {
+			files = append(files, entry.Name())
+		}
+	}
+	err = fs.WalkDir(app, wellKnownDir, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.Type().IsRegular() && WellKnown(name) {
+			files = append(files, name)
+		}
+		return nil
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
+	return files, err
+}
+
+// Glob returns the files of app that pattern, one of Module's, matches.
+func Glob(app fs.FS, pattern string) ([]string, error) {
+	files, err := fs.Glob(app, pattern)
+	if err != nil {
+		return nil, fmt.Errorf("the pattern %q of a new URL(): %w", pattern, err)
+	}
+	return files, nil
 }
 
 // urlAttributes are the attributes of HTML that hold a URL, or with srcset,
@@ -95,18 +220,24 @@ var urlAttributes = []string{"src", "href", "xlink:href", "poster", "data", "src
 // HTML returns the files that the page at rel refers to: the URLs in its
 // elements' attributes, such as src, href and srcset, and in its <style>
 // elements and style attributes. A <meta> that names an image, as og:image
-// must, does so by an absolute URL, so an absolute URL names the file at its
-// path, whatever the host.
+// must, does so by an absolute URL, so an absolute URL in a <meta>'s content
+// names the file at its path, whatever the host.
 func HTML(rel string, page []byte) []string {
-	var found []string
+	files, _ := htmlRefs(rel, page)
+	return files
+}
+
+// htmlRefs is HTML, and the files of those that the page links with
+// <link rel="manifest">.
+func htmlRefs(rel string, page []byte) (found, manifests []string) {
 	add := func(u string) {
-		if parsed, err := url.Parse(strings.TrimSpace(u)); err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") {
-			u = parsed.EscapedPath()
-		}
 		if file, ok := Resolve(rel, u); ok {
 			found = append(found, file)
 		}
 	}
+	// What the tag being read links, and how.
+	var linkHref, linkRel string
+	isLink := false
 	// A copy: the lexer writes into what it reads.
 	l := html.NewLexer(parse.NewInputBytes(bytes.Clone(page)))
 	inStyle := false
@@ -114,21 +245,38 @@ func HTML(rel string, page []byte) []string {
 		tt, data := l.Next()
 		switch tt {
 		case html.ErrorToken:
-			return found
+			return found, manifests
 		case html.StartTagToken:
 			inStyle = bytes.EqualFold(l.Text(), []byte("style"))
+			isLink, linkHref, linkRel = bytes.EqualFold(l.Text(), []byte("link")), "", ""
+		case html.StartTagCloseToken, html.StartTagVoidToken:
+			if isLink && slices.Contains(strings.Fields(strings.ToLower(linkRel)), "manifest") {
+				if file, ok := Resolve(rel, linkHref); ok {
+					manifests = append(manifests, file)
+				}
+			}
+			isLink = false
 		case html.EndTagToken:
 			inStyle = false
 		case html.SVGToken, html.MathToken:
 			// The lexer gives the whole element: read what is inside it,
 			// past its <.
-			found = append(found, HTML(rel, data[1:])...)
+			inner, innerManifests := htmlRefs(rel, data[1:])
+			found, manifests = append(found, inner...), append(manifests, innerManifests...)
 		case html.TextToken:
 			if inStyle {
 				found = append(found, CSS(rel, data)...)
 			}
 		case html.AttributeToken:
 			key, value := strings.ToLower(string(l.AttrKey())), unquoteAttr(l.AttrVal())
+			if isLink {
+				switch key {
+				case "href":
+					linkHref = value
+				case "rel":
+					linkRel = value
+				}
+			}
 			switch {
 			case key == "style":
 				found = append(found, CSS(rel, []byte(value))...)
@@ -141,7 +289,10 @@ func HTML(rel string, page []byte) []string {
 				}
 			case key == "content":
 				// Most of <meta>'s contents are not URLs: only what reads as one.
-				if v := strings.TrimSpace(value); strings.HasPrefix(v, "/") || strings.HasPrefix(v, "./") || strings.HasPrefix(v, "../") || strings.HasPrefix(v, "http://") || strings.HasPrefix(v, "https://") {
+				v := strings.TrimSpace(value)
+				if parsed, err := url.Parse(v); err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") {
+					add(parsed.EscapedPath())
+				} else if strings.HasPrefix(v, "/") || strings.HasPrefix(v, "./") || strings.HasPrefix(v, "../") {
 					add(v)
 				}
 			default:
@@ -161,7 +312,7 @@ func unquoteAttr(value []byte) string {
 }
 
 // CSS returns the files that the style sheet at rel refers to: by url(),
-// src() and @import.
+// src(), @import, and the strings of image-set() and -webkit-image-set().
 func CSS(rel string, sheet []byte) []string {
 	var found []string
 	add := func(u string) {
@@ -173,6 +324,7 @@ func CSS(rel string, sheet []byte) []string {
 	l := css.NewLexer(parse.NewInputBytes(bytes.Clone(sheet)))
 	var last css.TokenType // the last token read that is not white space or a comment
 	var lastData string
+	var open []string // the functions and parentheses the token is in, innermost last
 	for {
 		tt, data := l.Next()
 		switch tt {
@@ -182,8 +334,23 @@ func CSS(rel string, sheet []byte) []string {
 			continue
 		case css.URLToken:
 			add(urlToken(string(data)))
+		case css.FunctionToken:
+			open = append(open, strings.ToLower(string(data)))
+		case css.LeftParenthesisToken:
+			open = append(open, "(")
+		case css.RightParenthesisToken:
+			if len(open) > 0 {
+				open = open[:len(open)-1]
+			}
 		case css.StringToken:
-			if (last == css.FunctionToken && (lastData == "url(" || lastData == "src(")) || (last == css.AtKeywordToken && lastData == "@import") {
+			in := ""
+			if len(open) > 0 {
+				in = open[len(open)-1]
+			}
+			switch {
+			case last == css.FunctionToken && (lastData == "url(" || lastData == "src("),
+				last == css.AtKeywordToken && lastData == "@import",
+				in == "image-set(" || in == "-webkit-image-set(":
 				add(cssString(string(data)))
 			}
 		}
@@ -290,6 +457,13 @@ func Module(rel, code string) (files, patterns []string) {
 				continue // where the files are depends on the values
 			}
 			parts := templateValue.Split(m[3], -1)
+			for i, part := range parts {
+				// A query or fragment, as ?inline, names no other file.
+				if end := strings.IndexAny(part, "?#"); end >= 0 {
+					parts = append(parts[:i], part[:end])
+					break
+				}
+			}
 			for i, part := range parts {
 				parts[i] = escapeMatch(part)
 			}
