@@ -1,286 +1,191 @@
 package dev
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
-	"github.com/foalk-inc/udone/internal/files"
 	"github.com/foalk-inc/udone/internal/importmap"
 )
 
-// walkCache keeps the last walk of the app in a file, with what it depended
-// on as it was then, so that dev can start without walking the app again
-// when none of it has changed. Key says what else the walk depends on, as
-// the compiler that compiled the modules; a walk kept with another key is
-// not used. A zero walkCache keeps nothing.
+// walkCache keeps the walk of the app at the start of dev in a file, so that
+// the next start can take it instead of walking the app again. Without a
+// path or key it keeps nothing.
+//
+// A kept walk is taken only when no file or folder in the app's roots
+// (walkRoots) has changed its size, time, kind or where it links, and
+// package.json, the entries, the lock and key, which names udone and the
+// compiler, are as they were. A file put back with the same size and time
+// counts as unchanged, as it does for make and go test. A walk is kept only
+// when every file it read is in those roots, and none of them changed within
+// racyWindow before the start.
 type walkCache struct {
-	path string
-	key  string
+	path     string
+	key      string
+	cacheDir string // left out of the roots
 }
 
-// walkFormat is the version of the file's format.
-const walkFormat = 1
+// walkFormat is the version of the file's format, part of its key.
+const walkFormat = "2"
 
 // racyWindow is how close to the start of a walk a change may be for the walk
-// not to be kept: a file written that soon may have changed after the walk
-// read it, with a time that does not tell, as on a file system that keeps
-// whole seconds, or even seconds as FAT does.
+// not to be kept: a file written that soon may change again with no change of
+// its time, on a file system that keeps whole seconds, or even seconds as FAT
+// does.
 const racyWindow = 3 * time.Second
 
-// configNames are the files of a folder that the walk reads by name: esbuild
-// looks for package.json and tsconfig.json in the folder of each module and
-// above, and udone reads the app's own files.
-var configNames = []string{"package.json", "tsconfig.json", "jsconfig.json", "node_modules", "index.html", "js.lock", "js.importmap.json"}
-
 type keptWalk struct {
-	Format  int
-	Key     string
-	AppDir  string
-	Entries []string
-	App     *importmap.App
-	Folders []folder
+	Key, Lock, Print string
+	Entries          []string
+	App              *importmap.App
 }
 
-// folder is a folder as the walk's result depends on it: its entries, each
-// with its kind, and the size and modification time of the files the walk
-// read. Of a folder above all the app's (partial), only what esbuild reads by
-// name, and the next folder down.
-type folder struct {
-	Path    string
-	Partial bool    `json:",omitempty"`
-	Missing bool    `json:",omitempty"` // it could not be listed, as one that does not exist
-	Entries []entry `json:",omitempty"`
+// walkRoots are the folders whose files a kept walk may have read: the app's.
+func walkRoots(appDir string) []string {
+	return []string{appDir}
 }
 
-type entry struct {
-	Name string
-	Type fs.FileMode
-	Link string `json:",omitempty"` // where a link points
-	Size int64  `json:",omitempty"`
-	Mod  int64  `json:",omitempty"` // in nanoseconds since 1970
-}
-
-// load returns the kept walk of the app at appDir with entries, if nothing
-// it depended on has changed since, or nil.
-func (c walkCache) load(appDir string, entries []string) *importmap.App {
-	if c.path == "" {
-		return nil
+// leftOut reports whether the file or folder at path stays out of the
+// fingerprint of root, one of the app's roots: what is not in root, what a
+// walk does not read, and the app's own files that are compared apart or not
+// read at all.
+func (c walkCache) leftOut(appDir, root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel != "." && !filepath.IsLocal(rel) {
+		return true
 	}
-	data, err := os.ReadFile(c.path)
+	rel = filepath.ToSlash(rel)
+	switch rel {
+	case "dist", "package.json", "index.html", "js.lock", "js.importmap.json":
+		if root == appDir {
+			return true
+		}
+	}
+	return path == c.cacheDir || slices.ContainsFunc(strings.Split(rel, "/"), func(part string) bool {
+		return part == "node_modules" || strings.HasPrefix(part, ".") && part != "."
+	})
+}
+
+// load returns the kept walk of the app at appDir, if it may be taken, or
+// nil and the walk to keep, without its App, once the app is walked: nil
+// when it may not be kept.
+func (c walkCache) load(appDir, lock string, entries []string) (*importmap.App, *keptWalk) {
+	if c.path == "" || c.key == "" {
+		return nil, nil
+	}
+	start := time.Now()
+	stamp, newest, err := c.fingerprint(appDir)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
+	now := &keptWalk{Key: walkFormat + " " + c.key, Lock: lock, Print: stamp, Entries: entries}
 	var kept keptWalk
-	if err := json.Unmarshal(data, &kept); err != nil || kept.Format != walkFormat || kept.Key != c.key ||
-		kept.AppDir != appDir || !slices.Equal(kept.Entries, entries) || kept.App == nil {
-		return nil
+	if data, err := os.ReadFile(c.path); err == nil && json.Unmarshal(data, &kept) == nil && kept.App != nil &&
+		kept.Key == now.Key && kept.Lock == now.Lock && kept.Print == now.Print && slices.Equal(kept.Entries, now.Entries) {
+		return kept.App, nil
 	}
-	tracked, paths := trackedFiles(kept.App), folderPaths(kept.Folders)
-	for _, f := range kept.Folders {
-		now, err := listFolder(f.Path, f.Partial, tracked, paths)
-		if err != nil || !now.equal(f) {
-			return nil
-		}
+	if !newest.Before(start.Add(-racyWindow)) {
+		return nil, nil
 	}
-	return kept.App
+	return nil, now
 }
 
-// above lists the folders above appDir, partial, before a walk. Their times
-// move for many reasons besides the app, so save checks that they are listed
-// alike after the walk rather than by their times.
-func (c walkCache) above(appDir string) map[string]folder {
-	if c.path == "" {
-		return nil
+// fingerprint hashes the entries of the app's roots and package.json, and
+// gives the newest time of the files among them. Folders count by their
+// entries, not their times, which the files left out move too.
+func (c walkCache) fingerprint(appDir string) (stamp string, newest time.Time, err error) {
+	h := sha256.New()
+	manifest, err := os.ReadFile(filepath.Join(appDir, "package.json"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", newest, err
 	}
-	appDir = filepath.Clean(appDir)
-	paths := map[string]bool{appDir: true}
-	for dir := appDir; filepath.Dir(dir) != dir; {
-		dir = filepath.Dir(dir)
-		paths[dir] = true
-	}
-	listed := make(map[string]folder, len(paths))
-	for dir := range paths {
-		if dir != appDir {
-			if f, err := listFolder(dir, true, nil, paths); err == nil {
-				listed[dir] = f
+	sum := sha256.Sum256(manifest)
+	h.Write(sum[:])
+	for _, root := range walkRoots(appDir) {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
 			}
-		}
-	}
-	return listed
-}
-
-// save keeps app, the walk of the app at appDir from entries that started
-// at start, unless a file or folder it depends on may have changed after it
-// read it: a folder above the app's, unless it is listed as before, of
-// above; another, unless the times of the folder and of the files it keeps
-// are before start, by racyWindow.
-func (c walkCache) save(appDir string, entries []string, app *importmap.App, start time.Time, above map[string]folder) (bool, error) {
-	if c.path == "" || app.Opaque {
-		return false, nil
-	}
-	tracked := trackedFiles(app)
-	folders := walkFolders(appDir, app)
-	paths := folderPaths(folders)
-	racy := start.Add(-racyWindow)
-	for i, f := range folders {
-		before, listedBefore := above[f.Path]
-		// A folder's time moves when an entry is added, removed or renamed.
-		if !f.Partial || !listedBefore {
-			if info, err := os.Stat(f.Path); err == nil && !info.ModTime().Before(racy) {
-				return false, nil
+			if c.leftOut(appDir, root, path) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
-		}
-		listed, err := listFolder(f.Path, f.Partial, tracked, paths)
-		if err != nil {
-			return false, err
-		}
-		if f.Partial && listedBefore {
-			if !listed.equal(before) {
-				return false, nil
-			}
-		} else {
-			for _, e := range listed.Entries {
-				if e.Mod != 0 && !time.Unix(0, e.Mod).Before(racy) {
-					return false, nil
+			var size int64
+			var mod time.Time
+			var link string
+			if !d.IsDir() {
+				info, err := d.Info()
+				if err != nil {
+					return err
+				}
+				size, mod = info.Size(), info.ModTime()
+				if mod.After(newest) {
+					newest = mod
+				}
+				if d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+					// A link, or a Windows junction: where it points.
+					if link, err = os.Readlink(path); err != nil {
+						return err
+					}
 				}
 			}
-		}
-		folders[i] = listed
-	}
-	for _, file := range app.Read {
-		// Each must be a plain file that the listing of its folder has, by
-		// its name exactly.
-		if !tracked[file].found {
-			return false, nil
+			_, _ = fmt.Fprintf(h, "%s\x00%v\x00%d\x00%d\x00%s\n", path, d.Type(), size, mod.UnixNano(), link)
+			return nil
+		})
+		if err != nil {
+			return "", newest, err
 		}
 	}
-	data, err := json.Marshal(keptWalk{Format: walkFormat, Key: c.key, AppDir: appDir, Entries: entries, App: app, Folders: folders})
+	return hex.EncodeToString(h.Sum(nil)), newest, nil
+}
+
+// holds reports whether every file of app, walked in appDir, is in the
+// fingerprint.
+func (c walkCache) holds(appDir string, app *importmap.App) bool {
+	for name := range app.Files {
+		path := importmap.InputPath(appDir, name)
+		if !slices.ContainsFunc(walkRoots(appDir), func(root string) bool { return !c.leftOut(appDir, root, path) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// save writes kept to the file.
+func (c walkCache) save(kept *keptWalk) error {
+	data, err := json.Marshal(kept)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(c.path), 0o755); err != nil {
-		return false, err
-	}
-	_, err = files.Replace(c.path, data)
-	return err == nil, err
-}
-
-type trackedFile struct{ found bool }
-
-// trackedFiles are the files the walk read, by full path.
-func trackedFiles(app *importmap.App) map[string]*trackedFile {
-	tracked := make(map[string]*trackedFile, len(app.Read))
-	for _, file := range app.Read {
-		tracked[file] = &trackedFile{}
-	}
-	return tracked
-}
-
-// walkFolders are the folders the walk of app depends on: those of its files
-// and the folders its imports name, and the folders above them. Those above
-// the lowest folder that holds all of them and the app are partial.
-func walkFolders(appDir string, app *importmap.App) []folder {
-	appDir = filepath.Clean(appDir)
-	paths := map[string]bool{}
-	low := appDir
-	add := func(dir string) {
-		low = common(low, dir)
-		for {
-			if paths[dir] {
-				return
-			}
-			paths[dir] = true
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				return
-			}
-			dir = parent
+	dir := filepath.Dir(c.path)
+	f, err := os.CreateTemp(dir, ".walk-*")
+	if errors.Is(err, fs.ErrNotExist) {
+		if err = os.MkdirAll(dir, 0o755); err == nil {
+			f, err = os.CreateTemp(dir, ".walk-*")
 		}
 	}
-	add(appDir)
-	for _, file := range app.Read {
-		add(filepath.Dir(file))
-	}
-	for _, dir := range app.Looked {
-		add(dir)
-	}
-	folders := make([]folder, 0, len(paths))
-	for _, dir := range slices.Sorted(maps.Keys(paths)) {
-		folders = append(folders, folder{Path: dir, Partial: !within(low, dir)})
-	}
-	return folders
-}
-
-// common is the lowest folder that holds both a and b.
-func common(a, b string) string {
-	for !within(a, b) {
-		parent := filepath.Dir(a)
-		if parent == a {
-			return a
-		}
-		a = parent
-	}
-	return a
-}
-
-// within reports whether dir is base or below it.
-func within(base, dir string) bool {
-	rel, err := filepath.Rel(base, dir)
-	return err == nil && (rel == "." || filepath.IsLocal(rel))
-}
-
-func folderPaths(folders []folder) map[string]bool {
-	paths := make(map[string]bool, len(folders))
-	for _, f := range folders {
-		paths[f.Path] = true
-	}
-	return paths
-}
-
-// listFolder lists dir as folder keeps it. The files of tracked it holds are
-// marked found. Of a partial folder, it keeps only the names esbuild reads and
-// the folders of paths.
-func listFolder(dir string, partial bool, tracked map[string]*trackedFile, paths map[string]bool) (folder, error) {
-	f := folder{Path: dir, Partial: partial}
-	listed, err := os.ReadDir(dir)
 	if err != nil {
-		f.Missing = true // as a folder that is not there, or a file
-		return f, nil
+		return err
 	}
-	for _, d := range listed {
-		name := d.Name()
-		path := filepath.Join(dir, name)
-		t, track := tracked[path]
-		if partial && !slices.Contains(configNames, name) && !paths[path] {
-			continue
-		}
-		e := entry{Name: name, Type: d.Type()}
-		switch {
-		case d.Type()&fs.ModeSymlink != 0 || d.Type()&fs.ModeIrregular != 0:
-			// A link, or a Windows junction: where it points.
-			if e.Link, err = os.Readlink(path); err != nil {
-				return f, err
-			}
-		case d.Type().IsRegular() && (track || slices.Contains(configNames, name)):
-			info, err := d.Info()
-			if err != nil {
-				return f, err
-			}
-			e.Size, e.Mod = info.Size(), info.ModTime().UnixNano()
-			if track {
-				t.found = true
-			}
-		}
-		f.Entries = append(f.Entries, e)
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
-	return f, nil
-}
-
-func (f folder) equal(g folder) bool {
-	return f.Path == g.Path && f.Partial == g.Partial && f.Missing == g.Missing && slices.Equal(f.Entries, g.Entries)
+	if err == nil {
+		err = os.Rename(f.Name(), c.path)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
 }

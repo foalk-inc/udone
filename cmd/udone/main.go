@@ -357,6 +357,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
+	// What the cache keeps of one app is named by its directory.
+	appSum := sha256.Sum256([]byte(appDir))
+	appKey := hex.EncodeToString(appSum[:8])
 	binary, err := solidCompiler(cfg.wasm)
 	if err != nil {
 		return err
@@ -393,9 +396,8 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	jsxSource := importmap.JSXImportSource(runtime) // for the types
 	var development, production compiler
 	if cfg.command != "env" && cfg.command != "check" {
-		// The pack of one app, by its directory, as a build keeps its own.
-		sum := sha256.Sum256([]byte(appDir))
-		devPack := filepath.Join(cacheDir, "compiled", hex.EncodeToString(sum[:8])+".dev.pack")
+		// The pack of one app, as a build keeps its own.
+		devPack := filepath.Join(cacheDir, "compiled", appKey+".dev.pack")
 		development, err = compilerFor(declared, h, false, devPack)
 		if err != nil {
 			return err
@@ -591,11 +593,10 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 				return devCheck(ctx, ls, env)
 			}
 		}
-		walkCache, walkKey := walkKept(cacheDir, appDir, h)
 		return dev.Serve(ctx, ln, dev.Options{
 			Compiler: development, Production: production, Styles: watched, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir, PkgDir: pkgDir,
 			LockID: lockID, Packages: packages, Declared: declared, CDN: cfg.cdn, Log: log,
-			Check: checkApp, Out: os.Stdout, WalkCache: walkCache, WalkKey: walkKey,
+			Check: checkApp, Out: os.Stdout, WalkCache: filepath.Join(cacheDir, "walks", appKey+".json"), WalkKey: walkKey(h),
 		})
 	}
 
@@ -684,22 +685,20 @@ func compilerFor(m npm.Manifest, h *wasm.Helper, production bool, devPack string
 	}, nil
 }
 
-// walkKept is where dev keeps its last walk of the app at appDir, and what
-// the walk depends on beside the app's files: this udone, by its executable,
-// and the Solid compiler, which -wasm may change alone. Both are empty when
-// the executable cannot be found, so that no walk is kept.
-func walkKept(cacheDir, appDir string, h *wasm.Helper) (file, key string) {
+// walkKey names what dev's walk of the app depends on beside the app's files:
+// this udone, by its executable, and the Solid compiler, which -wasm may
+// change alone. It is empty when the executable cannot be found, so that no
+// walk is taken.
+func walkKey(h *wasm.Helper) string {
 	exe, err := os.Executable()
 	if err != nil {
-		return "", ""
+		return ""
 	}
 	info, err := os.Stat(exe)
 	if err != nil {
-		return "", ""
+		return ""
 	}
-	sum := sha256.Sum256([]byte(appDir))
-	file = filepath.Join(cacheDir, "walks", hex.EncodeToString(sum[:8])+".json")
-	return file, fmt.Sprintf("%s %d %d %s", exe, info.Size(), info.ModTime().UnixNano(), h.ID())
+	return fmt.Sprintf("%s %d %d %s", exe, info.Size(), info.ModTime().UnixNano(), h.ID())
 }
 
 // missingRuntime is a note, for an app with no runtime plugin that declares a

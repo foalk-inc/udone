@@ -61,10 +61,10 @@ type Options struct {
 	// changes. Nil checks nothing.
 	Check func(ctx context.Context) (Checked, error)
 	Out   io.Writer // for what Check finds
-	// WalkCache is the file that keeps the last walk of the app, so that dev
-	// starts without one when nothing the walk read has changed; empty keeps
-	// none. WalkKey names what else the walk depends on, such as the
-	// compiler: a walk kept with another key is not used.
+	// WalkCache is the file that keeps the walk of the app at the start of
+	// dev, so that the next start need not walk it when the app has not
+	// changed; empty keeps none. WalkKey names what else the walk depends on,
+	// udone and the compiler: a walk kept with another key is not taken.
 	WalkCache, WalkKey string
 }
 
@@ -124,7 +124,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	imports := &mapping{
 		c: o.Compiler, production: o.Production, fetcher: o.Fetcher, appDir: o.AppDir, cacheDir: o.CacheDir, pkgDir: o.PkgDir,
 		lockID: o.LockID, packages: o.Packages, declared: o.Declared, tailwind: o.Tailwind, log: o.Log,
-		walks: walkCache{path: o.WalkCache, key: o.WalkKey},
+		walks: walkCache{path: o.WalkCache, key: o.WalkKey, cacheDir: o.CacheDir},
 	}
 	if err := imports.load(); err != nil {
 		return err
@@ -226,6 +226,10 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 
 	o.Log.Info("ready", "url", "http://"+ln.Addr().String()+"/")
 	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		imports.keep()
+		return nil
+	})
 	if o.Styles != nil {
 		s.sheets = &sheets{ctx: ctx, watcher: o.Styles, log: o.Log, running: map[string]*sheet{}, changed: func(name string) {
 			s.log.Info("hmr: css", "id", "/"+name)
