@@ -1034,6 +1034,10 @@ func TestBuild_PageLinks(t *testing.T) {
 			files:   map[string]string{"index.html": `<link rel="manifest" href="/package.json">` + script},
 			wantErr: "index.html links /package.json, which build leaves out",
 		},
+		"a module build writes no file of": {
+			files:   map[string]string{"index.html": `<link rel="modulepreload" href="/src/lazy.tsx">` + script, "src/lazy.tsx": `console.log(2);`},
+			wantErr: "index.html links /src/lazy.tsx, which build bundles into the page's module scripts and does not write as a file of its own",
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

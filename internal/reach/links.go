@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/foalk-inc/udone/internal/compat"
+	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/tdewolff/parse/v2"
 	"github.com/tdewolff/parse/v2/html"
 )
@@ -38,7 +39,14 @@ var loadingRels = []string{
 // An <a>'s href is not one, as it may be a route of the app, and neither is
 // a URL with a scheme or a host, which is another site's or the host's.
 func Loads(page []byte) []Link {
-	var found []Link
+	links, _ := loads(page)
+	return links
+}
+
+// loads is Loads, and the files the page loads as module scripts, which
+// build bundles.
+func loads(page []byte) (found []Link, entries map[string]bool) {
+	entries = map[string]bool{}
 	add := func(u string) {
 		if file, ok := Resolve("index.html", u); ok {
 			found = append(found, Link{URL: strings.TrimSpace(u), File: file})
@@ -46,14 +54,14 @@ func Loads(page []byte) []Link {
 	}
 	// A copy: the lexer writes into what it reads.
 	l := html.NewLexer(parse.NewInputBytes(bytes.Clone(page)))
-	var tag, src, href, rel string
+	var tag, src, href, rel, typ string
 	for {
 		tt, _ := l.Next()
 		switch tt {
 		case html.ErrorToken:
-			return found
+			return found, entries
 		case html.StartTagToken:
-			tag, src, href, rel = strings.ToLower(string(l.Text())), "", "", ""
+			tag, src, href, rel, typ = strings.ToLower(string(l.Text())), "", "", "", ""
 		case html.AttributeToken:
 			switch strings.ToLower(string(l.AttrKey())) {
 			case "src":
@@ -62,10 +70,15 @@ func Loads(page []byte) []Link {
 				href = unquoteAttr(l.AttrVal())
 			case "rel":
 				rel = strings.ToLower(unquoteAttr(l.AttrVal()))
+			case "type":
+				typ = strings.ToLower(strings.TrimSpace(unquoteAttr(l.AttrVal())))
 			}
 		case html.StartTagCloseToken, html.StartTagVoidToken:
 			switch {
 			case src != "" && slices.Contains(loadingTags, tag):
+				if file, ok := Resolve("index.html", src); ok && tag == "script" && typ == "module" {
+					entries[file] = true
+				}
 				add(src)
 			case href != "" && tag == "link" && slices.ContainsFunc(strings.Fields(rel), func(r string) bool { return slices.Contains(loadingRels, r) }):
 				add(href)
@@ -94,17 +107,25 @@ func (m Missing) String() string {
 // MissingLinks returns the links by which page, the app's index.html, loads
 // a file that build will not write and dev does not serve: one the app does
 // not have, has under Vite's public/, or has but keeps out of the page as
-// udone and the tools before it read it, such as package.json.
+// udone and the tools before it read it, such as package.json; and a module
+// under src that is compiled, as a .tsx, but is not one of the page's module
+// scripts, which build bundles alone: it writes no .js of it.
 func MissingLinks(app fs.FS, page []byte) []Missing {
 	var missing []Missing
 	seen := map[string]bool{}
-	for _, link := range Loads(page) {
+	links, entries := loads(page)
+	for _, link := range links {
 		if seen[link.URL] {
 			continue
 		}
 		seen[link.URL] = true
 		info, err := fs.Stat(app, link.File)
 		switch {
+		case err == nil && info.Mode().IsRegular() && strings.HasPrefix(link.File, "src/") &&
+			importmap.Compiled(path.Ext(link.File)) && !entries[link.File]:
+			missing = append(missing, Missing{Link: link, Misplaced: true,
+				Fix: "build bundles into the page's module scripts and does not write as a file of its own: " +
+					"import it from a module, or load it with <script type=\"module\">"})
 		case err == nil && info.Mode().IsRegular() && (!compat.HiddenAppPath(link.File) || WellKnown(link.File)):
 		case err == nil && info.Mode().IsRegular():
 			missing = append(missing, Missing{Link: link, Misplaced: true,

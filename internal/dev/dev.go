@@ -391,8 +391,12 @@ func (s *server) page(prefix string) http.HandlerFunc {
 // some of them, and warns of the others.
 func (s *server) warnLinks(page []byte) {
 	for _, m := range reach.MissingLinks(s.app, page) {
-		if _, warned := s.warnedLinks.LoadOrStore(m.String(), true); !warned {
-			s.log.Warn(m.String())
+		said := m.String()
+		if m.Misplaced {
+			said += "; build stops for this"
+		}
+		if _, warned := s.warnedLinks.LoadOrStore(said, true); !warned {
+			s.log.Warn(said)
 		}
 	}
 }

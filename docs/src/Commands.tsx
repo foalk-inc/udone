@@ -239,8 +239,11 @@ export default function Commands() {
           the page will not find it, naming the link and where the file is: under Vite's{" "}
           <code>public/</code>, as <code>public/manifest.webmanifest</code> for{" "}
           <code>/manifest.webmanifest</code>, which goes beside <code>index.html</code>; or a file
-          udone reads, as <code>package.json</code>. It warns of a file the app does not have, as
-          your host may serve it. <code>dev</code> warns of both, once each.
+          udone reads, as <code>package.json</code>. It stops too for a link to a module under{" "}
+          <code>src</code> that is compiled but is not one of the page's module scripts, as{" "}
+          <code>&lt;link rel="modulepreload" href="/src/lazy.tsx"&gt;</code>: build bundles it and
+          writes no file of it. It warns of a file the app does not have, as your host may serve it.{" "}
+          <code>dev</code> warns of all of them, once each, saying which stop the build.
         </p>
         <p>
           A URL in a string is not followed, as <code>register("/sw.js")</code>'s. To register a

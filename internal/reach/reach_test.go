@@ -343,6 +343,8 @@ func TestMissingLinks(t *testing.T) {
 		"favicon.svg":                 {Data: []byte(`<svg/>`)},
 		"favicon.ico":                 {Data: []byte(`ico`)},
 		"src/main.tsx":                {Data: []byte(`console.log(1);`)},
+		"src/lazy.tsx":                {Data: []byte(`console.log(2);`)},
+		"src/plain.js":                {Data: []byte(`console.log(3);`)},
 		"package.json":                {Data: []byte(`{}`)},
 		"public/manifest.webmanifest": {Data: []byte(`{}`)},
 		"public/icons/192.png":        {Data: []byte(`png`)},
@@ -370,6 +372,15 @@ func TestMissingLinks(t *testing.T) {
 		"what udone reads": {
 			page: `<link rel="manifest" href="/package.json">`,
 			want: []string{"M index.html links /package.json, which build leaves out and dev does not serve, as udone and the tools before it read it to build the app: link a copy under another name"},
+		},
+		"a module the page does not load as a script": {
+			page: `<script type="module" src="/src/main.tsx"></script><link rel="modulepreload" href="/src/main.tsx">` +
+				`<link rel="modulepreload" href="/src/lazy.tsx"><link rel="modulepreload" href="/src/plain.js">`,
+			want: []string{`M index.html links /src/lazy.tsx, which build bundles into the page's module scripts and does not write as a file of its own: import it from a module, or load it with <script type="module">`},
+		},
+		"a module loaded as a classic script": {
+			page: `<script src="/src/main.tsx"></script>`,
+			want: []string{`M index.html links /src/main.tsx, which build bundles into the page's module scripts and does not write as a file of its own: import it from a module, or load it with <script type="module">`},
 		},
 		"a directory": {
 			page: `<link rel="stylesheet" href="/src">`,

@@ -385,4 +385,6 @@ func TestServer_WarnLinks(t *testing.T) {
 	assert.Equal(t, 2, strings.Count(logged.String(), "level=WARN"), logged.String())
 	assert.Equal(t, 1, strings.Count(logged.String(), "index.html links /manifest.webmanifest, which is at public/manifest.webmanifest"), logged.String())
 	assert.Equal(t, 1, strings.Count(logged.String(), "index.html links /styles.css, which the app does not have"), logged.String())
+	assert.Equal(t, 1, strings.Count(logged.String(), "move it to manifest.webmanifest, beside index.html; build stops for this"), logged.String())
+	assert.Equal(t, 1, strings.Count(logged.String(), "build stops for this"), "only for what build stops for: "+logged.String())
 }
