@@ -89,8 +89,8 @@ func readSideEffects(pkgDir string, files []string) (sideEffects, error) {
 			d := declaration{}
 			root := path.Dir(manifest)
 			for _, pattern := range list {
-				// As webpack and esbuild read it: a pattern without a slash
-				// matches a file's name in any directory.
+				// As esbuild reads it: a pattern without a slash matches a
+				// file's name in any directory.
 				if !strings.Contains(pattern, "/") {
 					pattern = "**/" + pattern
 				}
@@ -106,7 +106,8 @@ func readSideEffects(pkgDir string, files []string) (sideEffects, error) {
 }
 
 // globRegexp matches what the glob matches, as esbuild reads sideEffects: *
-// in a segment, ** for any number of them, ? for a character.
+// in a segment, ** for any number of them, ? for a character. Anything else,
+// braces among them, matches itself.
 func globRegexp(glob string) *regexp.Regexp {
 	var b strings.Builder
 	b.WriteString("^")
@@ -166,6 +167,9 @@ type uses struct {
 	// names holds each name taken, with the members read of it, or nil if
 	// its value is used.
 	names map[string]map[string]bool
+	// imported is whether a module imports it at all. One that none does
+	// is loaded another way, as a worker by its URL, and keeps everything.
+	imported bool
 }
 
 // add notes the name as taken: its value, or only the members.
@@ -190,6 +194,7 @@ func (u *uses) add(name string, members []string, value bool) {
 
 // merge adds what other takes.
 func (u *uses) merge(other *uses) {
+	u.imported = true
 	u.whole = u.whole || other.whole
 	for _, name := range slices.Sorted(maps.Keys(other.names)) {
 		read := other.names[name]
@@ -199,11 +204,11 @@ func (u *uses) merge(other *uses) {
 
 var (
 	// esbuild writes, without minifying, each import on a line of its own,
-	// its clause across several for a long list of names, an export * from
-	// as written, and the module's other exports in one list at the end.
+	// its clause across several for a long list of names, and an export *
+	// from as written. The module's other exports end it, in one list, which
+	// importmap.ExportedNames reads.
 	importClause = regexp.MustCompile(`(?m)\Aimport\s*([^"';]*?)\s*from\s*("(?:[^"\\\n]|\\.)*");?$`)
 	exportStar   = regexp.MustCompile(`(?m)^export\s*\*\s*from\s*("(?:[^"\\\n]|\\.)*");?$`)
-	exportList   = regexp.MustCompile(`(?m)^export\s*\{([^}]*)\};?\s*$`)
 )
 
 // importClauses finds each import with a clause in code, as esbuild writes
@@ -274,6 +279,9 @@ var (
 	writtenImport     = regexp.MustCompile(`import\s*([^"'();]*?)\s*from\s*("(?:[^"\\\n]|\\.)*")`)
 	writtenExportFrom = regexp.MustCompile(`export\s*\{([^}]*)\}\s*from\s*("(?:[^"\\\n]|\\.)*")`)
 	writtenExportStar = regexp.MustCompile(`export\s*\*[^"';]*?from\s*("(?:[^"\\\n]|\\.)*")`)
+	// The URL of a file relative to the module's, as new URL("./w.js",
+	// import.meta.url) makes it for a worker.
+	urlReference = regexp.MustCompile(`new\s+URL\(\s*("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')\s*,\s*import\.meta\.url\s*\)`)
 )
 
 // importsOf reads what code, a module, takes from each module it imports, by
@@ -316,8 +324,8 @@ func importsOf(code []byte, target func(specifier string) (string, bool)) map[st
 	}
 	for _, m := range writtenImport.FindAllStringSubmatch(text, -1) {
 		var names, bound []string
-		for local, name := range importBindings(m[1]) {
-			if name != wholeName {
+		for local, name := range importmap.ClauseBindings(m[1]) {
+			if name != importmap.WholeModule {
 				names = append(names, name)
 				bound = append(bound, name)
 				continue
@@ -349,6 +357,16 @@ func importsOf(code []byte, target func(specifier string) (string, bool)) map[st
 	}
 	for _, m := range writtenExportStar.FindAllStringSubmatch(text, -1) {
 		if module, ok := note(m[1]); ok {
+			whole[module] = true
+		}
+	}
+	// A module loaded by its URL, as a worker is, runs whole.
+	for _, m := range urlReference.FindAllStringSubmatch(text, -1) {
+		quoted := m[1]
+		if strings.HasPrefix(quoted, "'") {
+			quoted = quoteJS(strings.Trim(quoted, "'"))
+		}
+		if module, ok := note(quoted); ok {
 			whole[module] = true
 		}
 	}
@@ -407,6 +425,11 @@ func importsOf(code []byte, target func(specifier string) (string, bool)) map[st
 	for _, module := range order {
 		taken[module] = &uses{whole: whole[module]}
 	}
+	for module := range whole {
+		if taken[module] == nil {
+			taken[module] = &uses{whole: true} // by its URL, which esbuild does not follow
+		}
+	}
 	if len(result.Errors) > 0 || slices.ContainsFunc(result.Warnings, func(m api.Message) bool { return m.ID == "import-is-undefined" }) {
 		for _, u := range taken {
 			u.whole = true
@@ -453,38 +476,6 @@ func exportName(name string) string {
 		}
 	}
 	return name
-}
-
-// wholeName, as the name an import binding takes, is the module's namespace.
-const wholeName = "*"
-
-// importBindings are the local names an import clause, such as D, { a as b }
-// or * as ns, binds, each to the name it takes: here default, a and
-// wholeName. A name written as a string is left out, for its mention of the
-// specifier counts then.
-func importBindings(clause string) map[string]string {
-	bindings := map[string]string{}
-	before, list, braces := strings.Cut(clause, "{")
-	for part := range strings.SplitSeq(before, ",") {
-		part = strings.TrimSpace(part)
-		if ns, ok := strings.CutPrefix(part, "*"); ok {
-			bindings[strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ns), "as"))] = wholeName
-		} else if part != "" {
-			bindings[part] = "default"
-		}
-	}
-	if braces {
-		for item := range strings.SplitSeq(strings.TrimSuffix(strings.TrimSpace(list), "}"), ",") {
-			name, local, renamed := strings.Cut(strings.TrimSpace(item), " as ")
-			if !renamed {
-				local = name
-			}
-			if name, local = strings.TrimSpace(name), strings.TrimSpace(local); local != "" {
-				bindings[local] = name
-			}
-		}
-	}
-	return bindings
 }
 
 // nameReads is what is done with a name: the members read of it, as string
@@ -563,6 +554,43 @@ type shaker struct {
 
 	mu       sync.Mutex
 	readable map[string]string // by module, of its code as published
+	decided  shakeReport
+}
+
+// shakeReport is what build decided of each module it could shake, by the
+// module: a package file, or a barrel's wrapper at importmap.BarrelPath. It
+// is written into the output as shakeReportPath, for the user to read what
+// a module kept and why.
+type shakeReport map[string]shakeDecision
+
+// shakeReportPath is where the output holds the shakeReport, below udone's
+// own files.
+const shakeReportPath = "shaken.json"
+
+// shakeDecision is what a module kept: everything, and why, or the names it
+// exports and, of each namespace among them, the members.
+type shakeDecision struct {
+	Everything string              `json:"everything,omitempty"`
+	Names      []string            `json:"names,omitempty"`
+	Members    map[string][]string `json:"members,omitempty"`
+}
+
+// Why a module keeps everything, as the shakeReport says.
+const (
+	keptWhole      = "an importer takes the module as a whole: import(), export * from, export * as, an import * as used as a value, or new URL(..., import.meta.url)"
+	keptUnimported = "no module build reads imports it: it is loaded another way, as a worker by its URL"
+	keptUnwritten  = "esbuild could not write it with only the names taken, as when one is not exported"
+	keptCycle      = "it is in a cycle of imports with another module of a package that declares its side effects"
+)
+
+// decide notes what the module kept.
+func (s *shaker) decide(module string, d shakeDecision) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.decided == nil {
+		s.decided = shakeReport{}
+	}
+	s.decided[module] = d
 }
 
 // readableOf is the code of file, as published, as readable writes it.
@@ -782,6 +810,7 @@ func (s *shaker) run(app [][]byte) ([]string, error) {
 		if len(ready) == 0 {
 			// A cycle: the first keeps what it has.
 			done[pending[0]] = true
+			s.decide(pending[0], shakeDecision{Everything: keptCycle})
 			code, err := s.keep(modules[pending[0]])
 			if err != nil {
 				return nil, err
@@ -864,28 +893,32 @@ func (s *shaker) keep(m *shakeable) ([]byte, error) {
 // write what they take, as when one reads a member the module does not
 // export.
 func (s *shaker) shake(module string, m *shakeable, taken *uses) ([]byte, error) {
-	if taken.whole {
+	switch {
+	case !taken.imported:
+		s.decide(module, shakeDecision{Everything: keptUnimported})
+		return nil, nil
+	case taken.whole:
+		s.decide(module, shakeDecision{Everything: keptWhole})
 		return nil, nil
 	}
 	quotedModule := quoteJS(module)
 	var b strings.Builder
 	b.WriteString("import" + quotedModule + ";\n")
 	sh := &shape{namespaces: map[string]string{}, free: s.effects.free}
-	for i, name := range slices.Sorted(maps.Keys(taken.names)) {
-		members := taken.names[name]
-		switch {
-		case members == nil:
-		case len(members) == 0:
-			// Imported, and never read: the importer links, and needs no code.
-			fmt.Fprintf(&b, "const __udone_unread_%d=void 0;export{__udone_unread_%d as %s};\n", i, i, exportName(name))
-			continue
-		default:
+	decided := shakeDecision{Names: slices.Sorted(maps.Keys(taken.names)), Members: map[string][]string{}}
+	for _, name := range decided.Names {
+		// A name imported and never read keeps its code too: the module
+		// exports what the package does, to importers udone cannot read
+		// as well.
+		if members := taken.names[name]; len(members) > 0 {
 			file, err := s.namespaceOf(module, m, name)
 			if err != nil {
 				return nil, err
 			}
 			if file != "" {
-				sh.namespaces[name] = "export{" + strings.Join(slices.Sorted(maps.Keys(members)), ",") + "}from" + quoteJS(file) + ";"
+				kept := slices.Sorted(maps.Keys(members))
+				decided.Members[name] = kept
+				sh.namespaces[name] = "export{" + strings.Join(kept, ",") + "}from" + quoteJS(file) + ";"
 				b.WriteString("export*as " + exportName(name) + " from" + quoteJS(namespacePrefix+name) + ";\n")
 				continue
 			}
@@ -895,8 +928,13 @@ func (s *shaker) shake(module string, m *shakeable, taken *uses) ([]byte, error)
 	sh.entry = b.String()
 	code, err := m.join(sh)
 	if err != nil {
+		s.decide(module, shakeDecision{Everything: keptUnwritten})
 		return nil, nil //nolint:nilerr // esbuild could not write it shaken: it keeps what it has
 	}
+	if len(decided.Members) == 0 {
+		decided.Members = nil
+	}
+	s.decide(module, decided)
 	return code, nil
 }
 
@@ -933,10 +971,10 @@ func (s *shaker) namespaceOf(module string, m *shakeable, name string) (string, 
 		if err != nil {
 			return "", false, err
 		}
-		if local, ok := exportedNames(text)[name]; ok {
+		if local, ok := importmap.ExportedNames(text)[name]; ok {
 			for _, at := range importClauses(text) {
 				im := []string{text[at[0]:at[1]], text[at[2]:at[3]], text[at[4]:at[5]]}
-				taken, ok := importBindings(im[1])[local]
+				taken, ok := importmap.ClauseBindings(im[1])[local]
 				if !ok {
 					continue
 				}
@@ -948,7 +986,7 @@ func (s *shaker) namespaceOf(module string, m *shakeable, name string) (string, 
 				if !ok {
 					return "", true, nil // another package's
 				}
-				if taken == wholeName {
+				if taken == importmap.WholeModule {
 					return from, true, nil
 				}
 				return find(from, taken)
@@ -985,31 +1023,8 @@ func (s *shaker) namespaceOf(module string, m *shakeable, name string) (string, 
 	return ns, err
 }
 
-// exportedNames maps each name the export list at the end of code, as
-// readable writes it, exports to its local name.
-func exportedNames(code string) map[string]string {
-	names := map[string]string{}
-	m := exportList.FindStringSubmatch(code)
-	if m == nil {
-		return names
-	}
-	for item := range strings.SplitSeq(m[1], ",") {
-		local, exported, renamed := strings.Cut(strings.TrimSpace(item), " as ")
-		if !renamed {
-			exported = local
-		}
-		if local = strings.TrimSpace(local); local != "" {
-			names[strings.TrimSpace(exported)] = local
-		}
-	}
-	return names
-}
-
 // quoteJS is s as a JavaScript string literal.
-func quoteJS(s string) string {
-	b, _ := json.Marshal(s) // not actionable: a string always marshals
-	return string(b)
-}
+var quoteJS = importmap.Quote
 
 // shakeables are the modules of modules, as joinESModules groups them, that
 // a shaker may shake: the ES modules and wrappers of packages that declare
@@ -1072,4 +1087,58 @@ func importedFile(made *importmap.Map, importer, specifier string) (string, bool
 	}
 	file, ok := made.Imports[specifier]
 	return file, ok
+}
+
+// checkInlineImports fails if a module script that page, index.html, holds
+// itself imports a module that build may write with only what the modules
+// it reads take: a module of a package that declares its side effects, or a
+// barrel's wrapper. build does not read such a script, so the names it needs
+// could be missing.
+func checkInlineImports(page string, made *importmap.Map, effects sideEffects) error {
+	for _, code := range importmap.InlineModules(page) {
+		var imported []string
+		var mu sync.Mutex
+		result := api.Build(api.BuildOptions{
+			Stdin:    &api.StdinOptions{Contents: code, Loader: api.LoaderJS},
+			Bundle:   true,
+			Write:    false,
+			Format:   api.FormatESModule,
+			LogLevel: api.LogLevelSilent,
+			Plugins: []api.Plugin{{Name: "udone-inline", Setup: func(b api.PluginBuild) {
+				b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+					mu.Lock()
+					imported = append(imported, args.Path)
+					mu.Unlock()
+					return api.OnResolveResult{Path: args.Path, External: true}, nil
+				})
+			}}},
+		})
+		if len(result.Errors) > 0 {
+			return fmt.Errorf("index.html: a <script type=\"module\">: %s", result.Errors[0].Text)
+		}
+		slices.Sort(imported)
+		for _, specifier := range imported {
+			file, ok := importedFile(made, "", specifier)
+			if !ok {
+				continue
+			}
+			if _, barrel := made.Barrels[specifier]; barrel || effects.declared(file) {
+				return fmt.Errorf("index.html imports %q in a <script type=\"module\"> of its own, which build does not read: build writes %s with only what the modules it reads import from it; move that script into a module under src", specifier, specifier)
+			}
+		}
+	}
+	return nil
+}
+
+// writeShakeReport writes what build decided of the modules it could shake
+// into outDir, below udone's own files, if there were any.
+func writeShakeReport(outDir string, decided shakeReport) error {
+	if len(decided) == 0 {
+		return nil
+	}
+	report, err := json.MarshalIndent(decided, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFile(outDir, udone+"/"+shakeReportPath, string(report)+"\n")
 }

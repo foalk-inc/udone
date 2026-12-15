@@ -74,8 +74,12 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	var hosted *hostedPackages
 	var hostErr error
 	var minifying sync.WaitGroup
+	page, err := os.ReadFile(filepath.Join(appDir, "index.html"))
+	if err != nil {
+		return nil, err
+	}
 	minifying.Go(func() {
-		hosted, hostErr = hostPackages(pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
+		hosted, hostErr = hostPackages(pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production, string(page))
 	})
 	defer minifying.Wait()
 	// The bundle finds the packages the app imports, which spares a walk of

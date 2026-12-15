@@ -43,7 +43,7 @@ const handled: readonly Handled[] = [
   {
     name: 'Entries that also have code of their own, in packages marked "sideEffects": false',
     body:
-      "The same, as long as your app imports only names the entry re-exports from its files, as with lucide's icons. build writes the files those names need into that module.",
+      "The same, as long as your app imports only names the entry re-exports from its files and its code leaves alone, as with lucide's icons. build writes the files those names need into that module.",
     since: "0.5.0",
   },
   {
@@ -86,8 +86,8 @@ const handled: readonly Handled[] = [
   {
     name: 'Tree shaking in a build, for packages that declare their side effects ("sideEffects": false, or a list)',
     body:
-      "Each module of the package holds only the code that the names imported from it need, as a bundler leaves it, from what the app's modules and the other packages import: one module per entry still, apart from the app's code. Of a namespace such as zod's z it keeps the members they read, so an app that only calls z.string() loads 22 kB of zod, not 92. A module imported by import(), export * or as a whole object keeps everything; so does every module of a package that declares nothing. A name that a module imports and never reads is there with none of its code.",
-    since: "0.5.0",
+      "Each module of the package holds only the code that the names imported from it need, as a bundler leaves it, from what the app's modules and the other packages import: one module per entry still, apart from the app's code. Of a namespace such as zod's z it keeps the members they read, so an app that only calls z.string() loads 22 kB of zod, not 92. A module imported by import(), export * or as a whole object keeps everything, and so does one loaded by its URL, as a worker by new URL(\"./worker.js\", import.meta.url), or that no module imports; so does every module of a package that declares nothing. A name that a module imports and never reads keeps its code. What each module kept, and why one kept everything, is written in @udone/shaken.json in the output. build reads the app's modules and the packages', not an inline <script type=\"module\"> of index.html, so one that imports such a package fails the build; nor the specifier of an import() of a variable, which may find a name missing.",
+    since: "0.6.0",
   },
   {
     name: "React code on Preact (preact-compat plugin)",

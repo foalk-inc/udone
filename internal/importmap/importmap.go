@@ -822,7 +822,7 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 		inputs[file] = true
 	}
 	app := &App{Imports: found, Files: inputs}
-	app.Names, app.Whole = importedNames(result.OutputFiles, inputs, found)
+	app.Names, app.Whole = importedNames(result.OutputFiles, meta, found)
 	return app, nil
 }
 
@@ -851,7 +851,7 @@ func ReadModule(appDir, file, code string) (*Module, error) {
 			ResolveDir: filepath.Dir(filepath.Join(appDir, filepath.FromSlash(file))),
 		},
 		AbsWorkingDir: appDir,
-		Bundle:        true, Write: false,
+		Bundle:        true, Write: false, Metafile: true,
 		Platform: api.PlatformBrowser, Format: api.FormatESModule,
 		LogLevel:    api.LogLevelSilent,
 		TsconfigRaw: compat.Tsconfig(appDir),
@@ -881,7 +881,16 @@ func ReadModule(appDir, file, code string) (*Module, error) {
 	if len(result.Errors) > 0 {
 		return nil, errors.New(result.Errors[0].Text)
 	}
+	var meta metafile
+	if err := json.Unmarshal([]byte(result.Metafile), &meta); err != nil {
+		return nil, err
+	}
 	read := fileNames(result.OutputFiles[0].Contents, found) // with the imports of files of the app
+	for input := range meta.Inputs { // the module alone
+		for _, specifier := range meta.loads(input, found) {
+			read[specifier] = append(read[specifier], WholeModule)
+		}
+	}
 	names := map[string][]string{}
 	for specifier := range found { // each package, even one the output leaves out
 		slices.Sort(read[specifier])

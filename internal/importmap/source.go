@@ -28,7 +28,21 @@ var (
 	scriptTag   = regexp.MustCompile(`(?i)<script\b[^>]*>`)
 	moduleTag   = regexp.MustCompile(`(?i)\btype\s*=\s*["']module["']`)
 	srcAttr     = regexp.MustCompile(`(?i)\bsrc\s*=\s*["']/([^"'/][^"']*)["']`)
+	anySrc      = regexp.MustCompile(`(?i)\bsrc\s*=`)
+	scriptBody  = regexp.MustCompile(`(?is)(<script\b[^>]*>)(.*?)</script\s*>`)
 )
+
+// InlineModules are the code of the module scripts the page holds itself,
+// with no src.
+func InlineModules(page string) []string {
+	var modules []string
+	for _, m := range scriptBody.FindAllStringSubmatch(htmlComment.ReplaceAllString(page, ""), -1) {
+		if moduleTag.MatchString(m[1]) && !anySrc.MatchString(m[1]) {
+			modules = append(modules, m[2])
+		}
+	}
+	return modules
+}
 
 // Entries lists the modules index.html loads itself: the root-relative src of
 // its module scripts. The app's imports are followed from them.

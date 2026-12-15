@@ -290,7 +290,7 @@ func TestHostPackages_FirstError(t *testing.T) {
 	made.Integrity["b@1.0.0/index.js"] = "sha384-other"
 	made.Integrity["d@1.0.0/index.js"] = "sha384-other"
 
-	_, err := hostPackages(tree, minifier{}, made)
+	_, err := hostPackages(tree, minifier{}, made, "")
 
 	assert.EqualError(t, err, "b@1.0.0/index.js in the cache does not match js.importmap.json; delete "+tree+" and build again")
 }
@@ -300,7 +300,7 @@ func TestHostPackages_FirstError(t *testing.T) {
 func TestHostedPackages_Shake_Dropped(t *testing.T) {
 	codes := map[string]string{
 		"a.js":      `import{x}from"./shared.js";export const a="a-mark";export const a2=()=>x;`,
-		"b.js":      `import{x}from"./shared.js";export const b=()=>x;`,
+		"b.js":      `import{x}from"./shared.js";export const b=()=>x,b2="b2-mark";`,
 		"shared.js": `export const x="x-mark";`,
 	}
 	tree := t.TempDir()
@@ -316,10 +316,10 @@ func TestHostedPackages_Shake_Dropped(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(tree, "p", name), []byte(code), 0o644))
 		made.Integrity["p@1.0.0/"+name] = integrity([]byte(code))
 	}
-	hosted, err := hostPackages(tree, minifier{}, made)
+	hosted, err := hostPackages(tree, minifier{}, made, "")
 	require.NoError(t, err)
 
-	err = hosted.shake([][]byte{[]byte(`import{a}from"p/a";console.log(a);`)})
+	err = hosted.shake([][]byte{[]byte(`import{a}from"p/a";import{b2}from"p/b";console.log(a,b2);`)})
 
 	require.NoError(t, err)
 	assert.NotContains(t, hosted.codes, "p@1.0.0/shared.js")
