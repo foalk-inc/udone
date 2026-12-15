@@ -766,6 +766,43 @@ func (m metafile) static(roots []string) map[string]bool {
 	return reached
 }
 
+// paths gives App's Read, Looked and Opaque for a walk run in appDir.
+func (m metafile) paths(appDir string) (read, looked []string, opaque bool) {
+	full := func(name string) string {
+		if filepath.IsAbs(name) {
+			return filepath.Clean(name)
+		}
+		return filepath.Join(appDir, filepath.FromSlash(name))
+	}
+	dirs := map[string]bool{}
+	for name, input := range m.Inputs {
+		file := full(name)
+		read = append(read, file)
+		for _, imp := range input.Imports {
+			switch imp.Kind {
+			case "import-statement", "require-call", "dynamic-import", "require-resolve":
+			default:
+				continue // a style sheet's, which the walk does not follow
+			}
+			specifier := imp.Original
+			if imp.External {
+				specifier = imp.Path
+			}
+			switch {
+			case strings.HasPrefix(specifier, "./"), strings.HasPrefix(specifier, "../"), specifier == ".", specifier == "..":
+				dirs[filepath.Dir(filepath.Join(filepath.Dir(file), filepath.FromSlash(specifier)))] = true
+			case strings.HasPrefix(specifier, "/") && !strings.HasPrefix(specifier, "//"):
+				// From the app's root, as compat.Tsconfig maps it.
+				dirs[filepath.Dir(filepath.Join(appDir, filepath.FromSlash(specifier)))] = true
+			case !imp.External:
+				opaque = true
+			}
+		}
+	}
+	slices.Sort(read)
+	return read, slices.Sorted(maps.Keys(dirs)), opaque
+}
+
 // App is what a walk of the app's own modules finds.
 type App struct {
 	// Imports are the package specifiers the modules import.
@@ -780,6 +817,17 @@ type App struct {
 	// Files are the files of the app the walk read, relative to it: the
 	// entries and all they reach.
 	Files map[string]bool
+	// Read are the same files by their full paths, sorted, and Looked the
+	// folders, sorted, that the imports of the app name by their paths, such
+	// as src for "./x" from src/a.ts, whether or not they resolved. What the
+	// walk finds depends only on these files, on the listings of these
+	// folders and of those of Read, on the folders above them and on what
+	// they hold of package.json and tsconfig.json, unless Opaque.
+	Read, Looked []string
+	// Opaque says that an import of the app resolved to a file without
+	// naming its path, such as by a package's name, so that Read and Looked
+	// do not say all that the walk depends on.
+	Opaque bool
 }
 
 // WalkApp finds what the app's own modules import, starting from entries. It
@@ -839,6 +887,7 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 		inputs[file] = true
 	}
 	app := &App{Imports: found, Files: inputs}
+	app.Read, app.Looked, app.Opaque = meta.paths(appDir)
 	app.Names, app.Whole = importedNames(result.OutputFiles, inputs, found)
 	for specifier, names := range added {
 		found[specifier] = true

@@ -591,10 +591,11 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 				return devCheck(ctx, ls, env)
 			}
 		}
+		walkCache, walkKey := walkKept(cacheDir, appDir, h)
 		return dev.Serve(ctx, ln, dev.Options{
 			Compiler: development, Production: production, Styles: watched, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir, PkgDir: pkgDir,
 			LockID: lockID, Packages: packages, Declared: declared, CDN: cfg.cdn, Log: log,
-			Check: checkApp, Out: os.Stdout,
+			Check: checkApp, Out: os.Stdout, WalkCache: walkCache, WalkKey: walkKey,
 		})
 	}
 
@@ -681,6 +682,24 @@ func compilerFor(m npm.Manifest, h *wasm.Helper, production bool, devPack string
 		Production:   production,
 		Refresh:      !production && slices.Contains(m.Udone.Plugins, importmap.ReactRefreshPlugin),
 	}, nil
+}
+
+// walkKept is where dev keeps its last walk of the app at appDir, and what
+// the walk depends on beside the app's files: this udone, by its executable,
+// and the Solid compiler, which -wasm may change alone. Both are empty when
+// the executable cannot be found, so that no walk is kept.
+func walkKept(cacheDir, appDir string, h *wasm.Helper) (file, key string) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", ""
+	}
+	info, err := os.Stat(exe)
+	if err != nil {
+		return "", ""
+	}
+	sum := sha256.Sum256([]byte(appDir))
+	file = filepath.Join(cacheDir, "walks", hex.EncodeToString(sum[:8])+".json")
+	return file, fmt.Sprintf("%s %d %d %s", exe, info.Size(), info.ModTime().UnixNano(), h.ID())
 }
 
 // missingRuntime is a note, for an app with no runtime plugin that declares a

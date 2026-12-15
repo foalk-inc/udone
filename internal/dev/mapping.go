@@ -34,6 +34,11 @@ type mapping struct {
 	declared   npm.Manifest
 	tailwind   *tailwind.Pin
 	log        *slog.Logger
+	// walks keeps the walk at the start of dev, which the page waits for;
+	// started says that it has run. A walk after an edit is neither kept nor
+	// taken from it, since the edit has changed what it read.
+	walks   walkCache
+	started bool
 
 	mu        sync.Mutex
 	refreshMu sync.Mutex
@@ -205,9 +210,22 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	app, err := importmap.WalkApp(ctx, m.c, m.appDir, entries)
-	if err != nil {
-		return false, err
+	walks := m.walks
+	if m.started {
+		walks = walkCache{}
+	}
+	m.started = true
+	walkStart := time.Now()
+	app := walks.load(m.appDir, entries)
+	kept := app != nil
+	var above map[string]folder
+	if kept {
+		m.log.Debug("walk taken from the last start", "took", time.Since(walkStart).Round(time.Microsecond))
+	} else {
+		above = walks.above(m.appDir)
+		if app, err = importmap.WalkApp(ctx, m.c, m.appDir, entries); err != nil {
+			return false, err
+		}
 	}
 	defer func() {
 		if err == nil {
@@ -228,6 +246,16 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	missing = append(missing, cur.Stale(app)...)
 	missing = append(missing, cur.Mended(app)...)
 	if len(missing) == 0 {
+		if !kept {
+			// Only a walk that changed nothing: the record it would be
+			// checked against again is the one on disk.
+			saving := time.Now()
+			if saved, err := walks.save(m.appDir, entries, app, walkStart, above); err != nil {
+				m.log.Debug("walk not kept", "err", err)
+			} else if saved {
+				m.log.Debug("walk kept for the next start", "took", time.Since(saving).Round(time.Microsecond))
+			}
+		}
 		return false, nil
 	}
 
