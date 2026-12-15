@@ -26,7 +26,11 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-${{ runner.os }}-1.95-${{ hashFiles('Cargo.lock') }}
-      - run: rustup toolchain install 1.95 --profile minimal --target wasm32-wasip1
+      - run: rustup toolchain install 1.95 --profile minimal --target wasm32-wasip1 --component rustfmt,clippy
+      - name: Format
+        run: cargo +1.95 fmt --check
+      - name: Lint
+        run: cargo +1.95 clippy --locked --target wasm32-wasip1 --all-targets -- -D warnings
       # Tests run as WASM, the way the code is used, with wazero as the runner.
       - name: Test
         env:
