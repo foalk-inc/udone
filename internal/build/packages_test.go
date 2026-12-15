@@ -295,6 +295,40 @@ func TestHostPackages_FirstError(t *testing.T) {
 	assert.EqualError(t, err, "b@1.0.0/index.js in the cache does not match js.importmap.json; delete "+tree+" and build again")
 }
 
+// A module that no shaken module imports any more is no file of the
+// output: the record neither preloads, maps, redirects nor hashes it.
+func TestHostedPackages_Shake_Dropped(t *testing.T) {
+	codes := map[string]string{
+		"a.js":      `import{x}from"./shared.js";export const a="a-mark";export const a2=()=>x;`,
+		"b.js":      `import{x}from"./shared.js";export const b=()=>x;`,
+		"shared.js": `export const x="x-mark";`,
+	}
+	tree := t.TempDir()
+	made := &importmap.Map{
+		Imports:   map[string]string{"p/a": "p@1.0.0/a.js", "p/b": "p@1.0.0/b.js"},
+		Integrity: map[string]string{},
+		Redirects: map[string]string{"p@1.0.0/shared": "p@1.0.0/shared.js"},
+		Preload:   []string{"p@1.0.0/a.js", "p@1.0.0/b.js", "p@1.0.0/shared.js"},
+	}
+	require.NoError(t, os.MkdirAll(filepath.Join(tree, "p"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(tree, "p", "package.json"), []byte(`{"name":"p","sideEffects":false}`), 0o644))
+	for name, code := range codes {
+		require.NoError(t, os.WriteFile(filepath.Join(tree, "p", name), []byte(code), 0o644))
+		made.Integrity["p@1.0.0/"+name] = integrity([]byte(code))
+	}
+	hosted, err := hostPackages(tree, minifier{}, made)
+	require.NoError(t, err)
+
+	err = hosted.shake([][]byte{[]byte(`import{a}from"p/a";console.log(a);`)})
+
+	require.NoError(t, err)
+	assert.NotContains(t, hosted.codes, "p@1.0.0/shared.js")
+	assert.NotContains(t, hosted.made.Integrity, "p@1.0.0/shared.js")
+	assert.Equal(t, []string{"p@1.0.0/a.js", "p@1.0.0/b.js"}, hosted.made.Preload)
+	assert.Empty(t, hosted.made.Redirects)
+	assert.Equal(t, map[string]string{"p/a": "p@1.0.0/a.js", "p/b": "p@1.0.0/b.js"}, hosted.made.Imports)
+}
+
 func TestPackageDir(t *testing.T) {
 	tests := map[string]struct {
 		file string
