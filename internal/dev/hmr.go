@@ -102,7 +102,16 @@ func (s *server) watch(ctx context.Context) {
 		}
 	}()
 	broken := false // the last refresh failed, so the page may be stale
+	// The .env files are in the app's own directory, not under src/.
+	src.onEvent = func(name string) {
+		if !strings.HasPrefix(name, "src/") {
+			s.envChanges.Add(1)
+		}
+	}
+	defer s.envWatched.Store(false)
+	s.envWatched.Store(src.notified())
 	polling := func() {
+		s.envWatched.Store(false)
 		if s.sheets != nil {
 			s.sheets.usePolling()
 		}

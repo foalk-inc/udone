@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -85,9 +86,21 @@ type server struct {
 
 	envMu     sync.Mutex
 	envCached viteenv.Env
-	envStamps [4]envStamp
+	envStamps [len(envFiles)]envStamp
 	envReady  bool
+	// envWatched is set while file notifications report the app's own
+	// directory, and envChanges counts those that may have changed a .env
+	// file. The files are looked at again only when envChanges has moved
+	// since envSeen, the count when they were last looked at with
+	// envWatched set; otherwise at every module.
+	envWatched atomic.Bool
+	envChanges atomic.Uint64
+	envSeen    uint64
+	envSeenOK  bool // envSeen counts: the files were looked at while watched
 }
+
+// envFiles are the files import.meta.env is read from in development.
+var envFiles = [...]string{".env", ".env.local", ".env.development", ".env.development.local"}
 
 type envStamp struct {
 	exists bool
@@ -476,25 +489,38 @@ func (s *server) module(name, code string) (string, error) {
 	return code, err
 }
 
+// env is import.meta.env as the .env files have it now. Without the vite-env
+// plugin it is empty, and no file is looked at.
 func (s *server) env() (viteenv.Env, error) {
-	var stamps [4]envStamp
-	for i, name := range []string{".env", ".env.local", ".env.development", ".env.development.local"} {
+	if !slices.Contains(s.plugins, viteenv.Plugin) {
+		return viteenv.Env{}, nil
+	}
+	// Read before the files are looked at: a change after that moves it.
+	watched, changes := s.envWatched.Load(), s.envChanges.Load()
+	s.envMu.Lock()
+	if s.envReady && watched && s.envSeenOK && s.envSeen == changes {
+		defer s.envMu.Unlock()
+		return s.envCached, nil
+	}
+	s.envMu.Unlock()
+	var stamps [len(envFiles)]envStamp
+	for i, name := range envFiles {
 		if info, err := fs.Stat(s.app, name); err == nil && !info.IsDir() {
 			stamps[i] = envStamp{exists: true, mod: info.ModTime(), size: info.Size()}
 		}
 	}
 	s.envMu.Lock()
 	defer s.envMu.Unlock()
-	if s.envReady && s.envStamps == stamps {
-		return s.envCached, nil
+	if !s.envReady || s.envStamps != stamps {
+		env, err := viteenv.New(s.plugins, s.dir, "development")
+		if err != nil {
+			return viteenv.Env{}, err
+		}
+		s.envCached = env.WithoutUnset()
+		s.envStamps = stamps
+		s.envReady = true
 	}
-	env, err := viteenv.New(s.plugins, s.dir, "development")
-	if err != nil {
-		return viteenv.Env{}, err
-	}
-	s.envCached = env.WithoutUnset()
-	s.envStamps = stamps
-	s.envReady = true
+	s.envSeen, s.envSeenOK = changes, watched
 	return s.envCached, nil
 }
 
