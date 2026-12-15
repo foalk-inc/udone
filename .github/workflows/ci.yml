@@ -100,7 +100,7 @@ jobs:
           go build -o "$RUNNER_TEMP/udonels" ./cmd/udonels # beside udone, where it looks first
           "$RUNNER_TEMP/udone" version
       # Only main saves, so the pull requests, which read main's caches, share one.
-      - if: github.event_name == 'push'
+      - if: true # TEMP: measure a warm run on this branch
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
