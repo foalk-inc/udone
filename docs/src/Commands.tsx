@@ -226,11 +226,13 @@ export default function Commands() {
           does nothing when it runs, so it may run earlier or later than unbundled, as long as it
           runs after what it imports and before what imports it. It counts as such when, with its
           imports taken out, esbuild finds nothing in it to keep: no call at the top but of what
-          is marked pure, and of Solid's <code>template()</code>; no read at the top of a binding
-          it imports, which the module that exports it may change; and no style sheet, whose place
-          in the cascade depends on when it loads. Solid's <code>delegateEvents()</code> counts
-          only for events the page's own modules do not delegate: for those they do, it does
-          nothing.
+          is marked pure, as Solid's compiler marks its <code>template()</code>; no read at the
+          top of a binding it imports, even by <code>typeof</code>, for the module that exports
+          it may change it; no import of a package the page's own modules do not import, for the
+          first import of a package runs it; no import for side effects alone; and no style
+          sheet, whose place in the cascade depends on when it loads. Solid's{" "}
+          <code>delegateEvents()</code> counts only for events the page's own modules do not
+          delegate: for those they do, it does nothing.
         </p>
         <p>
           The page stays one file, as before, when it has several entry scripts, when modules
