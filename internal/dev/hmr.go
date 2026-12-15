@@ -159,6 +159,7 @@ func (s *server) watch(ctx context.Context) {
 // change is the message for the pages after the source named name changed,
 // with its module as the import map walk reads it, if read.
 func (s *server) change(ctx context.Context, name string) (m message, code string, read bool) {
+	s.files.Store(nil) // a file may be new, or gone: the folders are listed anew
 	start := time.Now()
 	id := "/" + name
 	switch ext := path.Ext(name); {

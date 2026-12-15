@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/foalk-inc/udone/internal/apptest"
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/npm/npmtest"
@@ -146,7 +147,7 @@ console.log(D, a, b, c, two, import("six"));`,
 	entries, err := importmap.Entries(app)
 	require.NoError(t, err)
 
-	got, err := importmap.WalkApp(ctx, wasmtest.Helper(t), app, entries)
+	got, err := importmap.WalkApp(ctx, wasmtest.Helper(t), compat.NewResolver(app), app, entries)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"a", "c", "default"}, got.Names["one"])
@@ -170,7 +171,7 @@ func TestWalkApp_Names_Unused(t *testing.T) {
 	entries, err := importmap.Entries(app)
 	require.NoError(t, err)
 
-	got, err := importmap.WalkApp(ctx, wasmtest.Helper(t), app, entries)
+	got, err := importmap.WalkApp(ctx, wasmtest.Helper(t), compat.NewResolver(app), app, entries)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"unused", "used"}, got.Names["one"])
@@ -232,7 +233,7 @@ console.log(A, "one", require("one"));`,
 			entries, err := importmap.Entries(app)
 			require.NoError(t, err)
 
-			got, err := importmap.WalkApp(ctx, wasmtest.Helper(t), app, entries)
+			got, err := importmap.WalkApp(ctx, wasmtest.Helper(t), compat.NewResolver(app), app, entries)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got.Names["one"])

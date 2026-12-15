@@ -82,13 +82,14 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	// fails: then the walk's error comes first, as it would without the
 	// bundle, and nothing is written before the record is checked.
 	env, envErr := viteenv.New(plugins, appDir, "production")
+	files := compat.NewResolver(appDir) // the bundle's and the walk's
 	var scripts *bundled
 	bundleErr := envErr
 	if envErr == nil {
-		scripts, bundleErr = bundle(ctx, c, env, appDir, outDir, entries)
+		scripts, bundleErr = bundle(ctx, c, env, files, appDir, outDir, entries)
 	}
 	if bundleErr != nil || !scripts.covers(&made.Production) {
-		if err := walkedRecord(ctx, c, appDir, entries, made); err != nil {
+		if err := walkedRecord(ctx, c, files, appDir, entries, made); err != nil {
 			return nil, err
 		}
 	}
@@ -128,7 +129,7 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	sheetImports := func(name string, css []byte) ([]byte, error) {
 		return packages.Sheet(app, name, css, func(file string) string { return relativeURL(path.Dir(name), dir+file) })
 	}
-	if err := copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf, sheetImports); err != nil {
+	if err := copyApp(ctx, styles, env, files, appDir, outDir, head, scripts, sheetOf, sheetImports); err != nil {
 		return nil, err
 	}
 	return env.Unset(), nil
@@ -237,7 +238,7 @@ func ownPath(path string) string {
 // URL and integrity of a package's, by the specifier the app imports it by.
 // A plain style sheet's, or a CSS module's, @imports of packages' sheets are
 // pointed at their files by sheetImports, as importmap.Map.Sheet does.
-func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports func(name string, css []byte) ([]byte, error)) error {
+func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, files *compat.Resolver, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports func(name string, css []byte) ([]byte, error)) error {
 	written := map[string]string{} // output file -> the app file it came from
 	for entry := range scripts.entries {
 		// bundle names the entry's file by its content, but the entry's
@@ -326,7 +327,7 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 			// files, and import.meta.env written in if a plugin gives it.
 			code, err := env.Module(slashRel, string(content))
 			if err == nil {
-				code, err = compat.Rewrite(appDir, slashRel, code, false)
+				code, err = compat.Rewrite(files, slashRel, code, false)
 			}
 			if err == nil {
 				content, err = relativeImports(appDir, slashRel, code, styleModules)
@@ -419,8 +420,8 @@ func builtRecord(appDir, lockID string, plugins []string) (*importmap.Record, []
 
 // walkedRecord checks that made covers every package the app's modules
 // import from entries, and every name they import from a barrel.
-func walkedRecord(ctx context.Context, c compiler, appDir string, entries []string, made *importmap.Record) error {
-	app, err := importmap.WalkApp(ctx, c, appDir, entries)
+func walkedRecord(ctx context.Context, c compiler, files *compat.Resolver, appDir string, entries []string, made *importmap.Record) error {
+	app, err := importmap.WalkApp(ctx, c, files, appDir, entries)
 	if err != nil {
 		return err
 	}

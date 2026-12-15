@@ -62,7 +62,7 @@ func TestImports_Rewrite(t *testing.T) {
 				tt.file = "src/main.tsx"
 			}
 
-			got, err := Rewrite(app, tt.file, tt.code, false)
+			got, err := Rewrite(NewResolver(app), tt.file, tt.code, false)
 
 			require.NoError(t, err)
 			assert.Contains(t, got, tt.want)
@@ -89,7 +89,7 @@ func TestImports_Rewrite_Refused(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, err := Rewrite(app, "src/main.tsx", tt.code, false)
+			_, err := Rewrite(NewResolver(app), "src/main.tsx", tt.code, false)
 
 			assert.ErrorContains(t, err, tt.want)
 		})
@@ -104,7 +104,7 @@ import.meta.hot?.accept();
 export default function App() { return a; }
 `
 
-	got, err := Rewrite(testApp(t), "src/main.tsx", code, false)
+	got, err := Rewrite(NewResolver(testApp(t)), "src/main.tsx", code, false)
 
 	require.NoError(t, err)
 	for _, want := range []string{`from "./lib/utils.ts"`, "unused = 1", "import.meta.hot?.accept()", "function App()", "as default"} {
@@ -127,7 +127,7 @@ func TestImports_Rewrite_AsIs(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := Rewrite(app, "src/main.tsx", tt.code, true)
+			got, err := Rewrite(NewResolver(app), "src/main.tsx", tt.code, true)
 
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)
@@ -166,7 +166,7 @@ func TestImports_Rewrite_SelfReference(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := Rewrite(app, tt.file, tt.code, false)
+			got, err := Rewrite(NewResolver(app), tt.file, tt.code, false)
 
 			require.NoError(t, err)
 			assert.Contains(t, got, tt.want)
@@ -178,7 +178,7 @@ func TestImports_Rewrite_OutsideSrc(t *testing.T) {
 	app := testApp(t)
 	require.NoError(t, os.WriteFile(filepath.Join(app, "outside.ts"), nil, 0o644))
 
-	_, err := Rewrite(app, "src/main.tsx", `import "../outside.ts";`, false)
+	_, err := Rewrite(NewResolver(app), "src/main.tsx", `import "../outside.ts";`, false)
 
 	assert.ErrorContains(t, err, "outside src")
 }
@@ -192,7 +192,7 @@ func TestImports_Rewrite_Link(t *testing.T) {
 		t.Skip("cannot make a link here:", err)
 	}
 
-	_, err := Rewrite(app, "src/main.tsx", `import "./link.ts";`, false)
+	_, err := Rewrite(NewResolver(app), "src/main.tsx", `import "./link.ts";`, false)
 
 	assert.ErrorContains(t, err, "outside src")
 }
@@ -205,7 +205,7 @@ func TestImports_Rewrite_LinkDirEscape(t *testing.T) {
 		t.Skip("cannot make a link here:", err)
 	}
 
-	_, err := Rewrite(app, "src/main.tsx", `import "./ext/secret.ts";`, false)
+	_, err := Rewrite(NewResolver(app), "src/main.tsx", `import "./ext/secret.ts";`, false)
 
 	assert.ErrorContains(t, err, "outside src")
 }
@@ -221,7 +221,7 @@ func TestImports_Rewrite_LinkDirEscapeDeep(t *testing.T) {
 		t.Skip("cannot make a link here:", err)
 	}
 
-	_, err := Rewrite(app, "src/main.tsx", `import "./lib/utils.ts"; import "./ext/deep/secret.ts";`, false)
+	_, err := Rewrite(NewResolver(app), "src/main.tsx", `import "./lib/utils.ts"; import "./ext/deep/secret.ts";`, false)
 
 	assert.ErrorContains(t, err, "outside src")
 }
@@ -231,7 +231,7 @@ func TestImports_Rewrite_LinkDirEscapeDeep(t *testing.T) {
 func TestImports_Rewrite_Production(t *testing.T) {
 	code := `import{a}from"./lib/utils";export const dev=process.env.NODE_ENV!=="production",b=a;`
 
-	got, err := Rewrite(testApp(t), "src/main.tsx", code, true)
+	got, err := Rewrite(NewResolver(testApp(t)), "src/main.tsx", code, true)
 
 	require.NoError(t, err)
 	assert.Contains(t, got, "process.env.NODE_ENV")
@@ -254,7 +254,7 @@ func TestImports_Rewrite_Asset(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := Rewrite(app, "src/main.tsx", tt.code, false)
+			got, err := Rewrite(NewResolver(app), "src/main.tsx", tt.code, false)
 
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)

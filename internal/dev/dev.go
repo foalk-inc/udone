@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -84,6 +85,10 @@ type server struct {
 	// cssClasses holds, by name, the classes each CSS module last gave
 	// the page.
 	cssClasses sync.Map
+
+	// files resolves the imports of the modules served, until a change
+	// under src/ or to index.html drops it; see resolver.
+	files atomic.Pointer[compat.Resolver]
 
 	envMu     sync.Mutex
 	envCached viteenv.Env
@@ -504,9 +509,19 @@ func (s *server) module(name, code string) (string, error) {
 		code, err = env.Module(name, code)
 	}
 	if err == nil {
-		code, err = compat.Rewrite(s.dir, name, code, false)
+		code, err = compat.Rewrite(s.resolver(), name, code, false)
 	}
 	return code, err
+}
+
+// resolver is what resolves the imports of the modules served: one for all
+// requests, so that each folder is listed once, until a change drops it.
+func (s *server) resolver() *compat.Resolver {
+	if r := s.files.Load(); r != nil {
+		return r
+	}
+	s.files.CompareAndSwap(nil, compat.NewResolver(s.dir))
+	return s.files.Load()
 }
 
 func (s *server) env() (viteenv.Env, error) {

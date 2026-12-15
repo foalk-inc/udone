@@ -264,7 +264,8 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	if err != nil {
 		return nil, err
 	}
-	app, err := WalkApp(ctx, c, appDir, starts)
+	files := compat.NewResolver(appDir)
+	app, err := WalkApp(ctx, c, files, appDir, starts)
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +291,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		Loader:      assetLoaders(),
 		TsconfigRaw: compat.Tsconfig(appDir),
 		Plugins: []api.Plugin{{Name: "compiled", Setup: func(b api.PluginBuild) {
-			resolveApp := compat.Resolver(b, appDir)
+			resolveApp := files.For(b)
 			styleSheetsAlone(b, appDir, pkgDir)
 			if slices.Contains(plugins, PreactCompatPlugin) {
 				b.OnResolve(api.OnResolveOptions{Filter: compatFilter}, toPreactCompat(b))
@@ -806,9 +807,9 @@ type App struct {
 	Files map[string]bool
 }
 
-// WalkApp finds what the app's own modules import, starting from entries. It
-// needs no package files.
-func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (*App, error) {
+// WalkApp finds what the app's own modules import, starting from entries,
+// resolving their imports with files. It needs no package files.
+func WalkApp(ctx context.Context, c compiler, files *compat.Resolver, appDir string, entries []string) (*App, error) {
 	sheets, err := sheetEntries(appDir)
 	if err != nil {
 		return nil, err
@@ -827,19 +828,19 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 		LogLevel:    api.LogLevelSilent,
 		TsconfigRaw: compat.Tsconfig(appDir),
 		Plugins: []api.Plugin{{Name: "imports", Setup: func(b api.PluginBuild) {
-			resolveApp := compat.Resolver(b, appDir)
+			resolveApp := files.For(b)
 			styleSheetsAlone(b, appDir, "")
-			b.OnResolve(api.OnResolveOptions{Filter: `^[^./]`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-				switch args.Kind {
-				case api.ResolveEntryPoint:
+			b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+				if args.Kind == api.ResolveEntryPoint || strings.Contains(args.Path, "://") || compat.Probing(args) {
 					return api.OnResolveResult{}, nil
 				}
-				if strings.Contains(args.Path, "://") || compat.Probing(args) {
-					return api.OnResolveResult{}, nil
-				}
-				// A package.json that names itself makes a bare specifier a file of the app.
+				// A package.json that names itself makes a bare specifier a
+				// file of the app too.
 				if target, ok := resolveApp(args); ok {
 					return api.OnResolveResult{Path: target}, nil
+				}
+				if strings.HasPrefix(args.Path, ".") || strings.HasPrefix(args.Path, "/") {
+					return api.OnResolveResult{}, nil // esbuild says what is wrong
 				}
 				mu.Lock()
 				defer mu.Unlock()
@@ -890,8 +891,10 @@ type Module struct {
 // as WalkApp compiles it, and file, its name relative to appDir. It resolves
 // the imports as WalkApp does, but follows none of them. An import that
 // names neither a package nor a file of the app is an error, as one is that
-// resolves to nothing.
-func ReadModule(appDir, file, code string) (*Module, error) {
+// resolves to nothing. resolver resolves the imports; its app is the
+// module's.
+func ReadModule(resolver *compat.Resolver, file, code string) (*Module, error) {
+	appDir := resolver.AppDir()
 	var mu sync.Mutex
 	found := map[string]bool{}
 	files := map[string]bool{}
@@ -906,7 +909,7 @@ func ReadModule(appDir, file, code string) (*Module, error) {
 		LogLevel:    api.LogLevelSilent,
 		TsconfigRaw: compat.Tsconfig(appDir),
 		Plugins: []api.Plugin{{Name: "imports", Setup: func(b api.PluginBuild) {
-			resolveApp := compat.Resolver(b, appDir)
+			resolveApp := resolver.For(b)
 			b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				if args.Kind == api.ResolveEntryPoint || compat.Probing(args) {
 					return api.OnResolveResult{}, nil

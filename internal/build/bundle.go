@@ -134,7 +134,7 @@ func (b *bundled) covers(made *importmap.Map) bool {
 // needs.
 //
 // bundle writes nothing; bundled.write does.
-func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, entries []string) (*bundled, error) {
+func bundle(ctx context.Context, c compiler, env viteenv.Env, files *compat.Resolver, appDir, outDir string, entries []string) (*bundled, error) {
 	made := &bundled{entries: map[string]string{}, files: map[string]string{}, imports: map[string]bool{}}
 	relEntries := make([]string, len(entries))
 	for i, entry := range entries {
@@ -166,7 +166,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 	}
 	b, ok := c.(bundler)
 	loads := ok && b.Bundle(&options)
-	options.Plugins = []api.Plugin{appModules(ctx, c, loads, env, appDir, relEntries, made)}
+	options.Plugins = []api.Plugin{appModules(ctx, c, loads, env, files, appDir, relEntries, made)}
 	result := api.Build(options)
 	if len(result.Errors) > 0 {
 		return nil, bundleError(appDir, result.Errors[0])
@@ -204,10 +204,10 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 // made the packages they import, as importmap.WalkApp finds them, and whether
 // it rewrote one. With loads, esbuild compiles the files that c would, as c
 // would (see bundler), but for those it may rewrite.
-func appModules(ctx context.Context, c compiler, loads bool, env viteenv.Env, appDir string, entries []string, made *bundled) api.Plugin {
+func appModules(ctx context.Context, c compiler, loads bool, env viteenv.Env, files *compat.Resolver, appDir string, entries []string, made *bundled) api.Plugin {
 	var mu sync.Mutex
 	return api.Plugin{Name: "app", Setup: func(b api.PluginBuild) {
-		resolve := compat.Resolver(b, appDir)
+		resolve := files.For(b)
 		b.OnResolve(api.OnResolveOptions{Filter: `^app$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 			if args.Kind != api.ResolveEntryPoint {
 				return api.OnResolveResult{}, nil
