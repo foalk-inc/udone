@@ -47,8 +47,8 @@ func ParseManifest(content []byte) (Manifest, error) {
 // a JSR package under its own name.
 func checkDeclaration(name, declared string) error {
 	if version, ok := strings.CutPrefix(declared, jsrPrefix); ok {
-		if _, err := JSRName(name); err != nil {
-			return err
+		if !jsrNamed(name) {
+			return fmt.Errorf("%q is declared as a JSR package, whose names are @scope/name", name)
 		}
 		if strings.Contains(version, "@") {
 			return fmt.Errorf(`%q: %q: declare a JSR package by its own name, as "%s": "jsr:^1.0.0"`, name, declared, name)
@@ -116,14 +116,17 @@ func jsrRange(declared string) (string, bool) {
 	return version, true
 }
 
-// JSRName is the name npm.jsr.io publishes the JSR package name, such as
-// @qumo/moq, under: @jsr/qumo__moq.
-func JSRName(name string) (string, error) {
+// jsrNamed reports whether name is a JSR package's, @scope/name.
+func jsrNamed(name string) bool {
 	scope, rest, ok := strings.Cut(strings.TrimPrefix(name, "@"), "/")
-	if !strings.HasPrefix(name, "@") || !ok || scope == "" || rest == "" || strings.Contains(rest, "/") {
-		return "", fmt.Errorf("%q is declared as a JSR package, whose names are @scope/name", name)
-	}
-	return JSRScope + scope + "__" + rest, nil
+	return strings.HasPrefix(name, "@") && ok && scope != "" && rest != "" && !strings.Contains(rest, "/")
+}
+
+// jsrName is the name npm.jsr.io publishes the JSR package name, such as
+// @qumo/moq, under: @jsr/qumo__moq. ParseManifest has checked name.
+func jsrName(name string) string {
+	scope, rest, _ := strings.Cut(strings.TrimPrefix(name, "@"), "/")
+	return JSRScope + scope + "__" + rest
 }
 
 // JSR maps the name the app imports each JSR package by, as package.json
@@ -137,9 +140,7 @@ func (m Manifest) JSR() map[string]string {
 				delete(found, name) // dependencies wins, as in Reqs
 				continue
 			}
-			if published, err := JSRName(name); err == nil {
-				found[name] = published
-			}
+			found[name] = jsrName(name)
 		}
 	}
 	if len(found) == 0 {
@@ -164,14 +165,26 @@ func (m Manifest) Reqs() []string {
 	reqs := make([]string, 0, len(merged))
 	for name, version := range merged {
 		if jsr, ok := jsrRange(version); ok {
-			if published, err := JSRName(name); err == nil {
-				name, version = published, jsr
-			}
+			name, version = jsrName(name), jsr
 		}
 		reqs = append(reqs, name+"@"+version)
 	}
 	slices.Sort(reqs)
 	return reqs
+}
+
+// CheckJSRNames returns an error when a name the app imports a JSR package
+// by, as jsr maps them, is also the name of a package in the tree. The import
+// map has one entry for a name, which every module of the page shares, so the
+// importers of the npm package would get the JSR one.
+func CheckJSRNames(jsr map[string]string, packages []Package) error {
+	for _, p := range packages {
+		if published, ok := jsr[p.Name]; ok {
+			return fmt.Errorf(`%s: one name, two packages: package.json declares the JSR package %s by it, and a package depends on the npm package %s; `+
+				`the page can import only one of them by that name, so declare the npm package instead, or drop what depends on it`, p.Name, published, p.ID)
+		}
+	}
+	return nil
 }
 
 // Declares reports whether name is a dependency of either kind.
