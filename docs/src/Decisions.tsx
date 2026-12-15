@@ -93,6 +93,12 @@ const records = [
     title: "Dependencies are source:range; sources are declared",
     body: "npm without a prefix, jsr: and file:, keyed by the package's own name. udone never guesses a registry. Code shared between apps is a local package, imported by its name.",
   },
+  {
+    number: 16,
+    discussion: 304,
+    title: "No @ in the paths build writes",
+    body: "udone's files go below udone/, and a package below udone/npm/<hash>/ as name/version/, so a built page means the same on every host, whatever it does with @. A package's own file keeps its name, and the page asks for it as the package does. dev keeps /@udone/, which no host serves.",
+  },
 ] as const;
 
 export default function Decisions() {

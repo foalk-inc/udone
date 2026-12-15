@@ -80,15 +80,17 @@ func (j sheetJoiner) joinPackage(specifier, name string) (css []byte, hoisted st
 func (j sheetJoiner) joined(entry, namespace, name string) (css []byte, hoisted string, err error) {
 	app := os.DirFS(j.appDir)
 	sheetDir := path.Dir(name)
-	// rebased is url, which the file at from in the output names, as the
-	// output's sheet name names it.
-	rebased := func(from, url string) string {
+	// rebased is url, which the file at from names, as the output's sheet
+	// name names it; at gives where a file is in the output.
+	rebased := func(from, url string, at func(file string) string) string {
 		file, suffix := url, ""
 		if i := strings.IndexAny(url, "?#"); i >= 0 {
 			file, suffix = url[:i], url[i:]
 		}
-		return relativeURL(sheetDir, path.Join(path.Dir(from), file)) + suffix
+		return relativeURL(sheetDir, at(path.Join(path.Dir(from), file))) + suffix
 	}
+	appFile := func(file string) string { return file }
+	packageFile := func(file string) string { return j.dir + hostedPath(file) }
 	plugin := api.Plugin{Name: "udone-join-sheets", Setup: func(b api.PluginBuild) {
 		b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 			if args.Kind == api.ResolveEntryPoint {
@@ -109,7 +111,7 @@ func (j sheetJoiner) joined(entry, namespace, name string) (css []byte, hoisted 
 						return api.OnResolveResult{Path: file, Namespace: hostedSheetNamespace}, nil
 					}
 				}
-				external.Path = rebased(j.dir+args.Importer, args.Path)
+				external.Path = rebased(args.Importer, args.Path, packageFile)
 				return external, nil
 			}
 			rel, err := filepath.Rel(j.appDir, args.Importer)
@@ -129,7 +131,7 @@ func (j sheetJoiner) joined(entry, namespace, name string) (css []byte, hoisted 
 					return api.OnResolveResult{Path: filepath.Join(j.appDir, filepath.FromSlash(local))}, nil
 				}
 			}
-			external.Path = rebased(importer, args.Path)
+			external.Path = rebased(importer, args.Path, appFile)
 			return external, nil
 		})
 		b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: hostedSheetNamespace}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
