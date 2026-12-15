@@ -23,20 +23,39 @@ function definition(a, b, c, what) {
 let send = () => {};
 // errors holds the uncaught errors of the running test, which fail it.
 let errors = null;
+// The timers the timer functions of the page had before runFile wrapped them.
+const { setTimeout: later, clearTimeout: cancelLater } = globalThis;
+// timers are the timeouts a test started that have neither fired nor been
+// cleared; the file ends once they have, so that one that throws fails it.
+const timers = new Set();
+// tracking says whether a test runs whose timeouts count.
+let tracking = false;
+let timersEnded = () => {};
 
 class Context {
+  #steps = new Set(); // the steps begun and not ended
   constructor(name, parent) {
     this.name = name;
     this.parent = parent;
     this.origin = location.href;
   }
   // step runs a step and reports whether it passed, as Deno's does.
-  async step(a, b, c) {
+  step(a, b, c) {
     const d = definition(a, b, c, "t.step");
-    return (await run(d, `${this.fullName}/${d.name}`, this)) !== "fail";
+    const step = run(d, `${this.fullName}/${d.name}`, this).then((result) => result !== "fail");
+    this.#steps.add(step);
+    step.finally(() => this.#steps.delete(step));
+    return step;
   }
   get fullName() {
     return this.parent ? `${this.parent.fullName}/${this.name}` : this.name;
+  }
+  // unawaited waits for the steps the test did not await, and says whether
+  // there were any.
+  async unawaited() {
+    if (this.#steps.size === 0) return false;
+    while (this.#steps.size > 0) await Promise.allSettled([...this.#steps]);
+    return true;
   }
 }
 
@@ -49,8 +68,12 @@ async function run(d, fullName, parent) {
   const t = new Context(d.name, parent);
   const outer = errors;
   errors = [];
+  const tracked = tracking;
+  tracking = tracked || (parent === undefined && d.sanitizeOps !== false);
   const start = performance.now();
-  let error = null;
+  // threw, not error, says whether it failed: a test may throw null.
+  let threw = false;
+  let error;
   let failedStep = false;
   const wrapped = send;
   send = (m) => {
@@ -60,15 +83,28 @@ async function run(d, fullName, parent) {
   try {
     await d.fn(t);
   } catch (e) {
+    threw = true;
     error = e;
   }
+  // A step left running would end after its test, out of order, or after
+  // the file, unseen. Deno fails the test; so does this, once it ends.
+  const unawaited = await t.unawaited();
   send = wrapped;
-  await new Promise((resolve) => setTimeout(resolve, 0)); // for a late rejection
+  await new Promise((resolve) => later(resolve, 0)); // for a late rejection
   const ms = performance.now() - start;
-  if (error === null && errors.length > 0) error = errors[0];
+  if (!threw && errors.length > 0) {
+    threw = true;
+    error = errors[0];
+  }
   errors = outer;
-  if (error !== null) {
+  tracking = tracked;
+  if (threw) {
     send({ type: "fail", name: fullName, ms, error: describe(error) });
+    return "fail";
+  }
+  if (unawaited) {
+    const message = "a step had not ended when the test did: await t.step(…)";
+    send({ type: "fail", name: fullName, ms, error: { message } });
     return "fail";
   }
   if (failedStep) {
@@ -77,6 +113,29 @@ async function run(d, fullName, parent) {
   }
   send({ type: "pass", name: fullName, ms });
   return "pass";
+}
+
+// trackTimers makes setTimeout and clearTimeout keep timers, while a test
+// whose timeouts count runs. Deno's op sanitizer, which sanitizeOps: false
+// turns off, fails such a test; this only waits for them.
+function trackTimers() {
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (!tracking || typeof fn !== "function") return later(fn, ms, ...args);
+    const id = later(() => {
+      timers.delete(id);
+      try {
+        fn(...args);
+      } finally {
+        if (timers.size === 0) timersEnded();
+      }
+    }, ms);
+    timers.add(id);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    cancelLater(id);
+    if (timers.delete(id) && timers.size === 0) timersEnded();
+  };
 }
 
 function describe(e) {
@@ -114,6 +173,16 @@ export async function runFile(file, pattern) {
     socket.onerror = reject;
   });
   send = (m) => socket.send(JSON.stringify(m));
+  // A pattern RE2 reads but JavaScript does not, as (?i)a, ends the file
+  // here rather than when the page times out.
+  let match = null;
+  try {
+    match = pattern ? new RegExp(pattern) : null;
+  } catch (e) {
+    send({ type: "run", error: describe(e) });
+    send({ type: "done" });
+    return;
+  }
   addEventListener("error", (event) => uncaught(event.error ?? event.message));
   addEventListener("unhandledrejection", (event) => uncaught(event.reason));
   for (const level of ["log", "info", "warn", "error", "debug"]) {
@@ -123,6 +192,7 @@ export async function runFile(file, pattern) {
       original.apply(console, args);
     };
   }
+  trackTimers();
   try {
     await import(`/${file}`);
   } catch (e) {
@@ -131,11 +201,16 @@ export async function runFile(file, pattern) {
     return;
   }
   const only = registered.filter((d) => d.only);
-  const match = pattern ? new RegExp(pattern) : null;
   for (const d of only.length > 0 ? only : registered) {
     if (match && !match.test(d.name)) continue;
     await run(d, d.name, undefined);
   }
   if (only.length > 0) send({ type: "only" });
+  if (timers.size > 0) {
+    // One that throws fails the file, as an error outside any test.
+    send({ type: "timers", count: timers.size });
+    await new Promise((resolve) => (timersEnded = resolve));
+    await new Promise((resolve) => later(resolve, 0)); // for a late rejection
+  }
   send({ type: "done" });
 }
