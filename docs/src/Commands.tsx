@@ -196,7 +196,11 @@ export default function Commands() {
           <code>layer(base)</code> or <code>print</code>, keeps them around what it joined, and
           each <code>url()</code> still names the font or image it named. A package's sheet is joined
           only if it matches the hash <code>js.importmap.json</code> records, and keeps its license
-          comments. Sheets that Tailwind compiles, and CSS modules, are not joined.
+          comments. Sheets that Tailwind compiles, and CSS modules, are not joined. CSS lets an{" "}
+          <code>@import</code> come only before the rules, so a join moves the ones it leaves, as a
+          URL, to the top; a sheet where that would put one ahead of rules that come before it, as
+          {" "}<code>@import "./a.css"; @import url(https://cdn.example/x.css);</code>, keeps its
+          {" "}<code>@import</code>s, and the build says so.
         </p>
         <p>
           The output holds everything the page loads, packages included, so a host that serves from

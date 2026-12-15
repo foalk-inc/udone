@@ -129,10 +129,25 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 		return packages.Sheet(app, name, css, func(file string) string { return relativeURL(path.Dir(name), dir+file) })
 	}
 	sheets := sheetJoiner{appDir: appDir, pkgDir: pkgDir, dir: dir, made: &made.Production}
-	if err := copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf, sheetImports, sheets.join); err != nil {
+	var unjoined []string
+	joinSheet := func(name string) ([]byte, error) {
+		css, hoisted, err := sheets.join(name)
+		if err != nil || hoisted == "" {
+			return css, err
+		}
+		unjoined = append(unjoined, fmt.Sprintf("%s keeps its @imports, for joining them would move its @import of %q ahead of rules that come before it", name, hoisted))
+		if css, err = os.ReadFile(filepath.Join(appDir, filepath.FromSlash(name))); err != nil {
+			return nil, err
+		}
+		if css, err = sheetImports(name, css); err != nil {
+			return nil, err
+		}
+		return minifiedSheet(name, css)
+	}
+	if err := copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf, sheetImports, joinSheet); err != nil {
 		return nil, err
 	}
-	return env.Unset(), nil
+	return append(env.Unset(), unjoined...), nil
 }
 
 // preloads declares up front the modules the page loads whatever it does: the
@@ -240,7 +255,7 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 // A CSS module's @imports of packages' sheets are pointed at their files by
 // sheetImports, as importmap.Map.Sheet does. A plain style sheet is what
 // joinSheet gives for it: the sheet, minified, with the sheets it @imports
-// joined in.
+// joined in where that keeps their order.
 func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports func(name string, css []byte) ([]byte, error), joinSheet func(name string) ([]byte, error)) error {
 	written := map[string]string{} // output file -> the app file it came from
 	for entry := range scripts.entries {

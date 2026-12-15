@@ -2,6 +2,7 @@ package build
 
 import (
 	"context"
+	"fmt"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -967,7 +968,7 @@ func TestSheetJoiner_Join_Integrity(t *testing.T) {
 				Styles:    []string{"greet/style.css"},
 			}}
 
-			css, err := j.join("src/style.css")
+			css, _, err := j.join("src/style.css")
 
 			if tt.err != "" {
 				assert.EqualError(t, err, tt.err)
@@ -975,6 +976,78 @@ func TestSheetJoiner_Join_Integrity(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, "p{color:red}\n", string(css))
+		})
+	}
+}
+
+// A style sheet whose join would move an @import it leaves, such as a URL,
+// ahead of the rules of a sheet that comes before it is written as it is,
+// with its @imports, and the build says so; one whose @imports left come
+// first is joined.
+func TestBuild_SheetJoinKeepsOrder(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	const unjoined = "src/style.css keeps its @imports, for joining them would move its @import of %q ahead of rules that come before it"
+	tests := map[string]struct {
+		style   string
+		want    string // src/style.css
+		warning string
+	}{
+		"URL between joined sheets": {
+			style:   `@import "./a.css"; @import url("https://cdn.example/x.css"); @import "./b.css"; p { color: red }`,
+			want:    `@import"./a.css";@import"https://cdn.example/x.css";@import"./b.css";p{color:red}` + "\n",
+			warning: fmt.Sprintf(unjoined, "https://cdn.example/x.css"),
+		},
+		"URL in a joined sheet": {
+			style:   `@import "./a.css"; @import "./cdn.css";`,
+			want:    `@import"./a.css";@import"./cdn.css";` + "\n",
+			warning: fmt.Sprintf(unjoined, "https://cdn.example/x.css"),
+		},
+		"query after a joined sheet": {
+			style:   `@import "./a.css"; @import "./b.css?v=1";`,
+			want:    `@import"./a.css";@import"./b.css?v=1";` + "\n",
+			warning: fmt.Sprintf(unjoined, "./b.css?v=1"),
+		},
+		"CSS module after a joined sheet": {
+			style:   `@import "./a.css"; @import "./card.module.css";`,
+			want:    `@import"./a.css";@import"./card.module.css";` + "\n",
+			warning: fmt.Sprintf(unjoined, "./card.module.css"),
+		},
+		"URL first": {
+			style: `@import url("https://cdn.example/x.css"); @import "./a.css"; p { color: red }`,
+			want:  `@import"https://cdn.example/x.css";a{color:red}p{color:red}` + "\n",
+		},
+		"URL in the first joined sheet": {
+			style: `@import "./cdn.css"; @import "./a.css";`,
+			want:  `@import"https://cdn.example/x.css";s{color:red}a{color:red}` + "\n",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			made := &importmap.Record{Lock: importmap.LockID([]byte(testLock))}
+			app := apptest.App(t, map[string]string{
+				"index.html":          testPage,
+				"src/main.tsx":        `console.log(1);`,
+				"src/style.css":       tt.style,
+				"src/a.css":           `a { color: red }`,
+				"src/b.css":           `b { color: red }`,
+				"src/cdn.css":         `@import url("https://cdn.example/x.css"); s { color: red }`,
+				"src/card.module.css": `.card { color: red }`,
+			})
+			_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
+			require.NoError(t, err)
+			out := filepath.Join(app, "dist")
+
+			warnings, err := Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, packageTree(t, app, nil), "", made.Lock, made.Plugins)
+
+			require.NoError(t, err)
+			_, style := readHashed(t, out, "src/style.css")
+			assert.Equal(t, tt.want, style)
+			if tt.warning == "" {
+				assert.Empty(t, warnings)
+			} else {
+				assert.Equal(t, []string{tt.warning}, warnings)
+			}
 		})
 	}
 }
