@@ -116,8 +116,8 @@ export default function PackageManagement() {
       </p>
       <CodeBlock code={tidyExample} label="Example" />
 
-      <h2 data-since="0.5.0">JSR packages</h2>
-      <p data-since="0.5.0">
+      <h2 data-since="0.6.0">JSR packages</h2>
+      <p data-since="0.6.0">
         A package published to <a href="https://jsr.io">JSR</a> is declared with <code>jsr:</code>{" "}
         before its range, the way pnpm and Deno write it, and imported by its own name. It comes
         from JSR's npm registry, <code>npm.jsr.io</code>, which publishes{" "}
@@ -126,7 +126,7 @@ export default function PackageManagement() {
         imports it by that <code>@jsr/</code> name, and on npm packages as usual.
       </p>
       <CodeBlock code={jsrExample} label="A JSR package" />
-      <p data-since="0.5.0">
+      <p data-since="0.6.0">
         <code>js.lock</code> records the tarball of each JSR package, so it says where the package
         came from, and takes back no tarball from anywhere else. <code>-min-age</code> and{" "}
         <code>-offline</code> work as for npm. CDNs such as jsDelivr do not have JSR's packages, so
@@ -170,8 +170,10 @@ export default function PackageManagement() {
           </li>
           <li>One version per package name.</li>
           <li>The default npm registry only, without authentication.</li>
-          <li data-since="0.5.0">
-            JSR packages only as <code>"@scope/name": "jsr:range"</code>, under their own name.
+          <li data-since="0.6.0">
+            JSR packages only as <code>"@scope/name": "jsr:range"</code>, under their own name, and
+            only when no package depends on an npm package of that name: the page has one import of
+            a name for all its modules.
           </li>
           <li>
             After a change to <code>package.json</code>, run <code>tidy</code> and restart{" "}

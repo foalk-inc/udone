@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -125,6 +126,39 @@ func TestClient_Fetch_Integrity(t *testing.T) {
 			entries, err := os.ReadDir(filepath.Join(cache, "tarballs"))
 			require.NoError(t, err)
 			assert.Empty(t, entries, "a rejected archive must not be cached")
+		})
+	}
+}
+
+// npm.jsr.io may build a version's tarball again; the error says how to lock
+// the new one. A tarball of the npm registry does not change.
+func TestClient_Fetch_RebuiltJSRTarball(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	gone := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(gone.Close)
+	other, _ := npmtest.Package(t, "other", "1.0.0", map[string]string{"index.js": "rebuilt"})
+
+	tests := map[string]struct {
+		name     string
+		edit     func(p *npm.Package)
+		wantHint bool
+	}{
+		"JSR, other content":   {name: "@jsr/a__b", edit: func(p *npm.Package) { p.Dist.Integrity = other.Dist.Integrity }, wantHint: true},
+		"JSR, no longer there": {name: "@jsr/a__b", edit: func(p *npm.Package) { p.Dist.Tarball = gone.URL }, wantHint: true},
+		"npm, other content":   {name: "greet", edit: func(p *npm.Package) { p.Dist.Integrity = other.Dist.Integrity }},
+		"npm, no longer there": {name: "greet", edit: func(p *npm.Package) { p.Dist.Tarball = gone.URL }},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			p, _ := npmtest.Package(t, tt.name, "1.0.0", map[string]string{"index.js": "export {};"})
+			tt.edit(&p)
+			cache := t.TempDir()
+
+			err := npmtest.Client(t, "").Fetch(ctx, cache, filepath.Join(cache, "tree"), []npm.Package{p})
+
+			require.Error(t, err)
+			assert.Equal(t, tt.wantHint, strings.Contains(err.Error(), "run udone tidy -u"), err.Error())
 		})
 	}
 }

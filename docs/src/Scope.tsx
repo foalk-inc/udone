@@ -49,7 +49,7 @@ const handled: readonly Handled[] = [
     name: 'JSR packages, declared as "@scope/name": "jsr:^1.0.0"',
     body:
       "Resolved and fetched from JSR's npm registry, npm.jsr.io, where @scope/name is @jsr/scope__name, as JavaScript with its types. Your app imports it by its own name, which js.importmap.json keeps; dev serves its files from the cache, since CDNs do not have them.",
-    since: "0.5.0",
+    since: "0.6.0",
   },
   {
     name: "CommonJS packages (commonjs plugin)",
