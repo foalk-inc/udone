@@ -147,6 +147,39 @@ func TestMake_JSR(t *testing.T) {
 	assert.Contains(t, made.Integrity, "@jsr/okdaichi__golikejs@0.10.0/context.js")
 }
 
+// The import map has one entry for @qumo/moq, which the npm package that
+// depends on npm's @qumo/moq would share with the app.
+func TestMake_JSRNameOfAnNPMPackage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	jsrMoq, _ := npmtest.Package(t, "@jsr/qumo__moq", "0.31.0", map[string]string{
+		"package.json": `{"name":"@jsr/qumo__moq","type":"module","exports":"./mod.js"}`,
+		"mod.js":       `export const version = 31;`,
+	})
+	npmMoq, _ := npmtest.Package(t, "@qumo/moq", "0.20.0", map[string]string{
+		"package.json": `{"name":"@qumo/moq","type":"module","exports":"./index.js"}`,
+		"index.js":     `export const version = 20;`,
+	})
+	player, _ := npmtest.Package(t, "player", "1.0.0", map[string]string{
+		"package.json": `{"name":"player","type":"module","exports":"./index.js"}`,
+		"index.js":     `export { version } from "@qumo/moq";`,
+	})
+	packages := []npm.Package{jsrMoq, npmMoq, player}
+	cache := t.TempDir()
+	tree := filepath.Join(cache, "tree")
+	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, packages))
+	app := apptest.App(t, map[string]string{
+		"index.html":   mainPage,
+		"src/main.tsx": `import { version } from "@qumo/moq"; import { version as v } from "player"; console.log(version, v);`,
+	})
+	jsr := map[string]string{"@qumo/moq": "@jsr/qumo__moq"}
+
+	_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, jsr, nil)
+
+	assert.ErrorContains(t, err, "@qumo/moq: one name, two packages")
+	assert.ErrorContains(t, err, "@qumo/moq@0.20.0")
+}
+
 func TestMap_Head_Redirects(t *testing.T) {
 	made := importmap.Map{
 		Imports:   map[string]string{"bare": "bare@1.0.0/index.js"},

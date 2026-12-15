@@ -64,6 +64,9 @@ impl DefaultTarballUrlProvider for Registries {
         NpmRegistryDefaultTarballUrlProvider.default_tarball_url(nv)
     }
 
+    /// Not enough on its own: deno_npm takes a tarball of the npm registry
+    /// whatever this says, so load_lock checks each package of another
+    /// registry again.
     fn is_tarball_url_allowed(&self, nv: &PackageNv, url: &Url) -> bool {
         self.of(&nv.name)
             .and_then(|registry| Url::parse(registry).ok())
@@ -142,7 +145,8 @@ fn load_lock(
     })
     .map_err(|e| format!("js.lock: {e}"))?;
     // Without its tarball, a package of another registry would be looked
-    // for on the npm registry.
+    // for on the npm registry. is_tarball_url_allowed does not catch one
+    // that names the npm registry, which deno_npm always allows.
     for package in &snapshot.as_serialized().packages {
         let nv = &package.id.nv;
         if let Some(registry) = registries.of(&nv.name) {
@@ -542,6 +546,10 @@ mod tests {
         for (tarball, want) in [
             (Value::String("https://evil.test/a__b.tgz".into()), "tarball"),
             (Value::Null, "run udone tidy -u"),
+            (
+                Value::String("https://registry.npmjs.org/@jsr/a__b/-/a__b-1.0.0.tgz".into()),
+                "run udone tidy -u",
+            ),
         ] {
             let mut edited: Value = serde_json::from_str(lock).unwrap();
             edited["npm"]["@jsr/a__b@1.0.0"]["tarball"] = tarball;

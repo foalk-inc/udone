@@ -234,6 +234,10 @@ func Make(ctx context.Context, development, production compiler, appDir, pkgDir 
 			return nil, unknownPlugin(plugin)
 		}
 	}
+	// The alias applies to every importer, packages too.
+	if err := npm.CheckJSRNames(jsr, packages); err != nil {
+		return nil, err
+	}
 	developed, err := makeMap(ctx, development, appDir, pkgDir, packages, jsr, plugins, nil, false)
 	if err != nil {
 		return nil, err
