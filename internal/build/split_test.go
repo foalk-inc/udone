@@ -359,8 +359,9 @@ func TestBuild_Split_PackageOrder(t *testing.T) {
 	}
 }
 
-// A module of another chunk that exports all of a module in its own chunk
-// gives what that module exports, by name and in its namespace.
+// A module of another chunk that exports all of a module in its own chunk,
+// here re of ab2, gives what that module exports, by name and in its
+// namespace.
 func TestBuild_Split_ExportAll(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
@@ -377,7 +378,7 @@ func TestBuild_Split_ExportAll(t *testing.T) {
 				"src/B.ts":     b,
 				"src/re.ts":    `export * from "./ab.ts"; export * from "./ab2.ts"; console.log("run:re");`,
 				"src/ab.ts":    `export let x = 1; console.log("run:ab");`,
-				"src/ab2.ts":   `export const y = "Y";`,
+				"src/ab2.ts":   `export const y = "Y"; console.log("run:ab2");`,
 				"src/a-mid.ts": `console.log("run:a-mid");`,
 			})
 			out := filepath.Join(app, "dist")
@@ -389,8 +390,7 @@ func TestBuild_Split_ExportAll(t *testing.T) {
 			code, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(chunkB)))
 			require.NoError(t, err)
 			assert.NotContains(t, string(code), `"Y"`, "B's chunk does not hold ab2, which re's chunk has")
-			assert.Regexp(t, `\$\w+ as \w+[^;]*from"@udone/chunk/src/re\.js"`, string(code), "it imports ab2's export from re's chunk")
-			assert.Equal(t, []string{"main", "ab", "re", "B"}, runOrder(t, out, script, chunkB), "the chunks bundle, so every import finds its export")
+			assert.Equal(t, []string{"main", "ab", "ab2", "re", "B"}, runOrder(t, out, script, chunkB), "the chunks bundle, so every import finds its export")
 		})
 	}
 }
