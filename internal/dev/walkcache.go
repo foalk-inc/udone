@@ -152,9 +152,10 @@ func (c walkCache) fingerprint(appDir string) (stamp string, newest time.Time, e
 // holds reports whether every file of app, walked in appDir, is in the
 // fingerprint.
 func (c walkCache) holds(appDir string, app *importmap.App) bool {
+	roots := walkRoots(appDir)
 	for name := range app.Files {
 		path := importmap.InputPath(appDir, name)
-		if !slices.ContainsFunc(walkRoots(appDir), func(root string) bool { return !c.leftOut(appDir, root, path) }) {
+		if !slices.ContainsFunc(roots, func(root string) bool { return !c.leftOut(appDir, root, path) }) {
 			return false
 		}
 	}
