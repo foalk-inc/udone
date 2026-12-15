@@ -141,8 +141,9 @@ func (b *bundled) covers(made *importmap.Map) bool {
 // load and run before the app's first module, even those only an import()
 // needs.
 //
-// bundle writes nothing; bundled.write does.
-func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, entries []string) (*bundled, error) {
+// bundle writes nothing; bundled.write does. sheetOf gives the files of the
+// packages' style sheets that split's chunks link.
+func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, entries []string, sheetOf packageSheets) (*bundled, error) {
 	made := &bundled{entries: map[string]string{}, files: map[string]string{}, mapped: map[string]string{}, awaits: map[string]bool{}, imports: map[string]bool{}}
 	relEntries := make([]string, len(entries))
 	for i, entry := range entries {
@@ -181,7 +182,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		if err := json.Unmarshal([]byte(result.Metafile), &meta); err != nil {
 			return nil, err
 		}
-		if ok, err := split(ctx, c, env, appDir, outDir, relEntries[0], &meta, made); err != nil || ok {
+		if ok, err := split(ctx, c, env, appDir, outDir, relEntries[0], &meta, made, sheetOf); err != nil || ok {
 			return made, err
 		}
 	}

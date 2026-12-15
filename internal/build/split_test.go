@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/evanw/esbuild/pkg/api"
+	"github.com/foalk-inc/udone/internal/apptest"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
 	"github.com/stretchr/testify/assert"
@@ -25,8 +26,9 @@ var mark = regexp.MustCompile(`"run:([\w-]+)"`)
 // runOrder is the order in which the modules of the built app run when the
 // page loads the files, relative to out, in turn, as their imports load the
 // chunks they need, and each module runs once. esbuild bundles them for the
-// order, as it keeps the order of static imports exactly; packages and
-// import() stay out.
+// order, as it keeps the order of static imports exactly; import() stays out.
+// A package runs as a module that logs pkg- and its name, as greet's
+// "run:pkg-greet".
 func runOrder(tb testing.TB, out string, files ...string) []string {
 	tb.Helper()
 	mapped := importMap(tb, out)
@@ -43,10 +45,17 @@ func runOrder(tb testing.TB, out string, files ...string) []string {
 				if file, ok := mapped[args.Path]; ok && strings.HasPrefix(args.Path, chunkSpecifier) && args.Kind != api.ResolveJSDynamicImport {
 					return api.OnResolveResult{Path: filepath.Join(out, filepath.FromSlash(file))}, nil
 				}
-				if args.Kind == api.ResolveJSDynamicImport || !strings.HasPrefix(args.Path, ".") {
+				if args.Kind == api.ResolveJSDynamicImport {
 					return api.OnResolveResult{Path: args.Path, External: true}, nil
 				}
+				if !strings.HasPrefix(args.Path, ".") {
+					return api.OnResolveResult{Path: args.Path, Namespace: "package"}, nil
+				}
 				return api.OnResolveResult{}, nil
+			})
+			b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: "package"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
+				code := `console.log("run:pkg-` + regexp.MustCompile(`[^\w-]`).ReplaceAllString(args.Path, "-") + `");`
+				return api.OnLoadResult{Contents: &code, Loader: api.LoaderJS}, nil
 			})
 		}}},
 	})
@@ -104,8 +113,8 @@ func splitApp() map[string]string {
 		"index.html":   `<!-- importmap --><link rel="stylesheet" href="/src/main.css" /><script type="module" src="/src/main.ts"></script>`,
 		"src/main.css": `body { margin: 0 }`,
 		// setup.ts runs before shared.ts, which a route shares.
-		"src/main.ts": `import "./setup.ts"; import { shared } from "./shared.ts"; import "./both.css"; console.log("run:main", shared);
-export const routes = { a: () => import("./routes/A.ts"), b: () => import("./routes/B.ts") };`,
+		"src/main.ts": `import "./setup.ts"; import { shared } from "./shared.ts"; import "./both.css";
+const routes = { a: () => import("./routes/A.ts"), b: () => import("./routes/B.ts") }; console.log("run:main", shared, routes);`,
 		"src/setup.ts":  `console.log("run:setup");`,
 		"src/shared.ts": `console.log("run:shared"); export let shared = 1; export function bump() { shared++; }`,
 		"src/both.css":  `p { color: red }`,
@@ -139,8 +148,11 @@ func TestBuild_Split(t *testing.T) {
 			assert.NotContains(t, main, lazy, "only an import() loads it")
 		}
 		assert.NotContains(t, main, `from"greet"`, "a package only a route imports loads with the route")
-		assert.Contains(t, main, `__udoneLoad(["./routes/a.css"],["@udone/chunk/src/routes/a-first.js","@udone/chunk/src/routes/ab.js","greet"]),import("@udone/chunk/src/routes/A.js")`,
-			"the import() starts loading what the route needs at once")
+		load := regexp.MustCompile(`__udoneLoad\(([^()]*)\),import\("@udone/chunk/src/routes/A\.js"\)`).FindStringSubmatch(main)
+		require.Len(t, load, 2, "the import() starts loading what the route needs at once")
+		for _, needed := range []string{`"./routes/a.css"`, `"@udone/chunk/src/routes/a-first.js"`, `"@udone/chunk/src/routes/ab.js"`, `"greet"`} {
+			assert.Contains(t, load[1], needed)
+		}
 		page, err := os.ReadFile(filepath.Join(out, "index.html"))
 		require.NoError(t, err)
 		assert.NotContains(t, string(page), `modulepreload" href="./src/`, "no chunk is preloaded: the page's own needs none")
@@ -148,6 +160,8 @@ func TestBuild_Split(t *testing.T) {
 		assert.Regexp(t, `<link rel="stylesheet" href="\./src/both\.[0-9a-f]{8}\.css">`, string(page), "a sheet the page imports is linked")
 	})
 	t.Run("the order modules run in", func(t *testing.T) {
+		// A imports greet after a-last, but a package runs before the
+		// modules of the chunk that imports it, here [a-last, A].
 		tests := map[string]struct {
 			files    []string
 			expected []string
@@ -158,7 +172,7 @@ func TestBuild_Split(t *testing.T) {
 			},
 			"then A": {
 				files:    []string{script, a},
-				expected: []string{"setup", "shared", "main", "a-first", "ab-dep", "ab", "a-last", "A"},
+				expected: []string{"setup", "shared", "main", "a-first", "ab-dep", "ab", "pkg-greet", "a-last", "A"},
 			},
 			"then B": {
 				files:    []string{script, b},
@@ -166,7 +180,7 @@ func TestBuild_Split(t *testing.T) {
 			},
 			"then B, then A": {
 				files:    []string{script, b, a},
-				expected: []string{"setup", "shared", "main", "ab-dep", "ab", "b-own", "B", "a-first", "a-last", "A"},
+				expected: []string{"setup", "shared", "main", "ab-dep", "ab", "b-own", "B", "a-first", "pkg-greet", "a-last", "A"},
 			},
 		}
 		for name, tt := range tests {
@@ -275,4 +289,145 @@ func TestBuild_Split_PageModule(t *testing.T) {
 	namespace := regexp.MustCompile(`import\("@udone/chunk/src/main\.js"\)\.then\(m=>m\.(\$\w+)\)`).FindStringSubmatch(string(code))
 	require.Len(t, namespace, 2, string(code))
 	assert.Regexp(t, `\bas `+regexp.QuoteMeta(namespace[1])+`[,}]`, main, "the page's chunk exports the module's namespace")
+}
+
+// A route's package runs where it would unbundled: before the modules of the
+// chunks the route's chunk imports first, when the route imports it first;
+// and so does the entry's, when the page's modules are a chunk of their own.
+func TestBuild_Split_PackageOrder(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	tests := map[string]struct {
+		files    map[string]string
+		lazy     string
+		expected []string
+	}{
+		"a route's package, before a module it shares": {
+			files: map[string]string{
+				"src/main.ts": `console.log("run:main", () => import("./A.ts"), () => import("./B.ts"));`,
+				"src/A.ts":    `import "greet"; import "./m.ts"; console.log("run:A");`,
+				"src/B.ts":    `import "./x.ts"; import "./m.ts"; console.log("run:B");`,
+				"src/x.ts":    `console.log("run:x");`,
+				"src/m.ts":    `console.log("run:m");`,
+			},
+			lazy:     "A.ts",
+			expected: []string{"main", "pkg-greet", "m", "A"},
+		},
+		"a route's package, after a module it shares": {
+			files: map[string]string{
+				"src/main.ts": `console.log("run:main", () => import("./A.ts"), () => import("./B.ts"));`,
+				"src/A.ts":    `import "./m.ts"; import "greet"; console.log("run:A");`,
+				"src/B.ts":    `import "./x.ts"; import "./m.ts"; console.log("run:B");`,
+				"src/x.ts":    `console.log("run:x");`,
+				"src/m.ts":    `console.log("run:m");`,
+			},
+			lazy:     "A.ts",
+			expected: []string{"main", "m", "pkg-greet", "A"},
+		},
+		"the package of a route that other routes start too": {
+			files: map[string]string{
+				"src/main.ts": `console.log("run:main", () => import("./A.ts"), () => import("./B.ts"), () => import("./C.ts"));`,
+				"src/A.ts":    `import "greet"; import "./m.ts"; console.log("run:A");`,
+				"src/B.ts":    `import "./A.ts"; console.log("run:B");`,
+				"src/C.ts":    `import "./m.ts"; console.log("run:C");`,
+				"src/m.ts":    `console.log("run:m");`,
+			},
+			lazy:     "A.ts",
+			expected: []string{"main", "pkg-greet", "m", "A"},
+		},
+		"the entry's package, when the entry awaits": {
+			files: map[string]string{
+				"src/main.ts":  `import "greet"; import "./setup.ts"; console.log("run:main"); await import("./Lazy.ts");`,
+				"src/setup.ts": `console.log("run:setup");`,
+				"src/Lazy.ts":  `import "./setup.ts"; console.log("run:lazy");`,
+			},
+			lazy:     "Lazy.ts",
+			expected: []string{"pkg-greet", "setup", "main", "lazy"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			tt.files["index.html"] = `<!-- importmap --><script type="module" src="/src/main.ts"></script>`
+			app := testBuildApp(t, tt.files)
+			out := filepath.Join(app, "dist")
+
+			require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil))
+
+			script, _ := readHashed(t, out, "src/main.js")
+			assert.Equal(t, tt.expected, runOrder(t, out, script, started(t, out, script, tt.lazy)))
+		})
+	}
+}
+
+// A module of another chunk that exports all of a module in its own chunk,
+// here re of ab2, gives what that module exports, by name and in its
+// namespace.
+func TestBuild_Split_ExportAll(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	tests := map[string]string{
+		"by name":      `import { y } from "./re.ts"; console.log("run:B", y);`,
+		"by namespace": `import * as ns from "./re.ts"; console.log("run:B", ns.y);`,
+	}
+	for name, b := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := testBuildApp(t, map[string]string{
+				"index.html":   `<!-- importmap --><script type="module" src="/src/main.ts"></script>`,
+				"src/main.ts":  `console.log("run:main", () => import("./A.ts"), () => import("./B.ts"));`,
+				"src/A.ts":     `import "./ab.ts"; import "./a-mid.ts"; import { x } from "./re.ts"; console.log("run:A", x);`,
+				"src/B.ts":     b,
+				"src/re.ts":    `export * from "./ab.ts"; export * from "./ab2.ts"; console.log("run:re");`,
+				"src/ab.ts":    `export let x = 1; console.log("run:ab");`,
+				"src/ab2.ts":   `export const y = "Y"; console.log("run:ab2");`,
+				"src/a-mid.ts": `console.log("run:a-mid");`,
+			})
+			out := filepath.Join(app, "dist")
+
+			require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil))
+
+			script, _ := readHashed(t, out, "src/main.js")
+			chunkB := started(t, out, script, "B.ts")
+			code, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(chunkB)))
+			require.NoError(t, err)
+			assert.NotContains(t, string(code), `"Y"`, "B's chunk does not hold ab2, which re's chunk has")
+			assert.Equal(t, []string{"main", "ab", "ab2", "re", "B"}, runOrder(t, out, script, chunkB), "the chunks bundle, so every import finds its export")
+		})
+	}
+}
+
+// A route's sheets are linked in the order it imports them, a package's with
+// its hashed URL and integrity, and the route's modules run once they have
+// all loaded.
+func TestBuild_Split_SheetOrder(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	made := &importmap.Record{
+		Lock: importmap.LockID([]byte(testLock)),
+		Production: importmap.Map{
+			Imports:   map[string]string{"greet/style.css": "greet@1.0.0/style.css"},
+			Integrity: map[string]string{"greet@1.0.0/style.css": ""},
+			Styles:    []string{"greet/style.css"},
+		},
+	}
+	app := apptest.App(t, map[string]string{
+		"index.html":   `<!-- importmap --><script type="module" src="/src/main.ts"></script>`,
+		"src/main.ts":  `console.log("run:main", () => import("./R.ts"));`,
+		"src/R.ts":     `import "greet/style.css"; import "./over.css"; console.log("run:R");`,
+		"src/over.css": `p { color: red }`,
+	})
+	_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
+	require.NoError(t, err)
+	tree := packageTree(t, app, map[string]string{"greet@1.0.0/style.css": `p { color: blue }`})
+	out := filepath.Join(app, "dist")
+
+	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
+
+	require.NoError(t, err)
+	greet := `\["\.\./@udone/npm/[0-9a-f]{8}/greet@1\.0\.0/style\.css","sha384-[^"]+"\]`
+	script, main := readHashed(t, out, "src/main.js")
+	assert.Regexp(t, `__udoneLoad\(\[`+greet+`,"\./over\.css"\]`, main, "the import() links greet's sheet, then the route's")
+	code, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(started(t, out, script, "R.ts"))))
+	require.NoError(t, err)
+	assert.Regexp(t, `\[`+greet+`,"\./over\.css"\]`, string(code), "the route waits for both, in that order")
+	assert.NotContains(t, string(code), `"greet/style.css"`, "it does not import the sheet's module, which links it when it runs")
 }

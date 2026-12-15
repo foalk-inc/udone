@@ -61,7 +61,7 @@ func runPlanned(tb testing.TB, meta *metaInputs, p *splitPlan, entry string, his
 	tb.Helper()
 	order := meta.order(entry, nil)
 	finished := map[int]bool{}
-	for k := range p.page {
+	for k := range p.pageChunks {
 		finished[k] = true
 	}
 	started := map[int]bool{}
@@ -151,7 +151,7 @@ func assertKeepsOrder(t *testing.T, meta *metaInputs, p *splitPlan, quiet map[st
 func lazyNames(p *splitPlan) [][]string {
 	var names [][]string
 	for k, c := range p.chunks {
-		if p.page[k] || c.reexport >= 0 {
+		if p.page(k) || c.reexport >= 0 {
 			continue
 		}
 		var chunk []string
@@ -307,7 +307,7 @@ func TestBuild_Split_Quiet(t *testing.T) {
 	defer cancel()
 	app := testBuildApp(t, map[string]string{
 		"index.html": `<!-- importmap --><script type="module" src="/src/main.tsx"></script>`,
-		"src/main.tsx": `console.log("run:main"); export const Menu = () => <button onClick={() => {}}>menu</button>;
+		"src/main.tsx": `console.log("run:main", () => [Menu, routes]); export const Menu = () => <button onClick={() => {}}>menu</button>;
 export const routes = { a: () => import("./routes/A.tsx"), b: () => import("./routes/B.tsx") };`,
 		// Between A's own modules, the shared Card only makes a template, Tap
 		// delegates click, as the page does, and Field delegates input.
@@ -344,10 +344,10 @@ console.log("run:B"); export const Page = () => <div><Card /><Tap /><Field /></d
 		files    []string
 		expected []string
 	}{
-		"then A":         {files: []string{script, a}, expected: []string{"main", "a-first", "a-mid", "a-late", "a-last", "A"}},
-		"then B":         {files: []string{script, b}, expected: []string{"main", "b-own", "B"}},
-		"then B, then A": {files: []string{script, b, a}, expected: []string{"main", "b-own", "B", "a-first", "a-mid", "a-late", "a-last", "A"}},
-		"then A, then B": {files: []string{script, a, b}, expected: []string{"main", "a-first", "a-mid", "a-late", "a-last", "A", "b-own", "B"}},
+		"then A":         {files: []string{script, a}, expected: []string{"pkg--solidjs-web", "main", "a-first", "a-mid", "a-late", "a-last", "A"}},
+		"then B":         {files: []string{script, b}, expected: []string{"pkg--solidjs-web", "main", "b-own", "B"}},
+		"then B, then A": {files: []string{script, b, a}, expected: []string{"pkg--solidjs-web", "main", "b-own", "B", "a-first", "a-mid", "a-late", "a-last", "A"}},
+		"then A, then B": {files: []string{script, a, b}, expected: []string{"pkg--solidjs-web", "main", "a-first", "a-mid", "a-late", "a-last", "A", "b-own", "B"}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
