@@ -19,6 +19,7 @@ import (
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
+	"github.com/foalk-inc/udone/internal/tsgo/semver"
 )
 
 type compiler interface {
@@ -115,7 +116,9 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 		updated := m
 		updated.Dependencies = maps.Clone(deps)
 		for _, name := range added {
-			updated.Dependencies[name] = wanted(locals, name)
+			if updated.Dependencies[name], err = wanted(locals, name); err != nil {
+				return Result{}, err
+			}
 		}
 		packages, resolved, err := r.Resolve(ctx, updated.Reqs(), lock, false)
 		if err != nil {
@@ -148,14 +151,74 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 // wanted is the range to resolve name in: the first that a local package
 // gives it, or else any. The resolver prefers a version the lock already
 // holds. A local package's "jsr:" range makes name a JSR package of the app
-// too, since the app's package.json is what resolves it.
-func wanted(locals []localpkg.Package, name string) string {
+// too, since the app's package.json is what resolves it. A range of a
+// workspace, such as "workspace:^", means the version the workspace has,
+// which here is the app's: any.
+func wanted(locals []localpkg.Package, name string) (string, error) {
 	for _, p := range locals {
-		if version, ok := p.Ranges[name]; ok {
-			return version
+		version, ok := p.Ranges[name]
+		if !ok {
+			continue
+		}
+		if slices.ContainsFunc(workspaceProtocols, func(protocol string) bool { return strings.HasPrefix(version, protocol) }) {
+			return "*", nil
+		}
+		by := filepath.ToSlash(filepath.Join(p.Dir, "package.json"))
+		if protocol, _, ok := strings.Cut(version, ":"); ok && protocol+":" != jsrProtocol {
+			return "", fmt.Errorf(`%s: %q: %q: udone reads a range of npm or "jsr:" here; declare %s by its own name and a range`, by, name, version, name)
+		}
+		// As the app's package.json would declare it.
+		declared, err := json.Marshal(map[string]map[string]string{"dependencies": {name: version}})
+		if err != nil {
+			return "", err
+		}
+		if _, err := npm.ParseManifest(declared); err != nil {
+			return "", fmt.Errorf("%s: %s", by, strings.TrimPrefix(err.Error(), "package.json: "))
+		}
+		return version, nil
+	}
+	return "*", nil
+}
+
+// workspaceProtocols start the ranges of pnpm, Yarn and Bun workspaces that
+// mean whatever version the workspace has.
+var workspaceProtocols = []string{"workspace:", "catalog:", "link:"}
+
+// jsrProtocol starts a JSR package's range, which the app's package.json
+// takes as it is.
+const jsrProtocol = "jsr:"
+
+// OutsideRanges says of each package that a local package gives a range,
+// and that the app resolved, as packages has them, to a version outside that
+// range: the local package runs on the app's version, one version of each,
+// which its author may not expect, as after tidy -u. jsr maps the names the
+// app imports JSR packages by to their names in packages. A range udone
+// cannot read is left out.
+func OutsideRanges(locals []localpkg.Package, packages []npm.Package, jsr map[string]string) []string {
+	versions := versionsByName(packages)
+	var outside []string
+	for _, p := range locals {
+		for _, name := range slices.Sorted(maps.Keys(p.Ranges)) {
+			declared := p.Ranges[name]
+			published := name
+			if r, ok := strings.CutPrefix(declared, jsrProtocol); ok {
+				published, declared = jsr[name], r
+			}
+			resolved, ok := versions[published]
+			if !ok {
+				continue
+			}
+			want, ok := semver.TryParseVersionRange(declared)
+			if !ok {
+				continue
+			}
+			if v, err := semver.TryParseVersion(resolved); err == nil && !want.Test(&v) {
+				outside = append(outside, fmt.Sprintf("%s gives %s %q, but the app has %s %s, which its modules get too",
+					filepath.ToSlash(filepath.Join(p.Dir, "package.json")), name, p.Ranges[name], name, resolved))
+			}
 		}
 	}
-	return "*"
+	return outside
 }
 
 // Fetch allows one version per name, so there is nothing to choose between.

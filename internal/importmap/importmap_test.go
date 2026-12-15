@@ -147,6 +147,39 @@ func TestMake_JSR(t *testing.T) {
 	assert.Contains(t, made.Integrity, "@jsr/okdaichi__golikejs@0.10.0/context.js")
 }
 
+// The import map has one entry for @qumo/moq, which the npm package that
+// depends on npm's @qumo/moq would share with the app.
+func TestMake_JSRNameOfAnNPMPackage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	jsrMoq, _ := npmtest.Package(t, "@jsr/qumo__moq", "0.31.0", map[string]string{
+		"package.json": `{"name":"@jsr/qumo__moq","type":"module","exports":"./mod.js"}`,
+		"mod.js":       `export const version = 31;`,
+	})
+	npmMoq, _ := npmtest.Package(t, "@qumo/moq", "0.20.0", map[string]string{
+		"package.json": `{"name":"@qumo/moq","type":"module","exports":"./index.js"}`,
+		"index.js":     `export const version = 20;`,
+	})
+	player, _ := npmtest.Package(t, "player", "1.0.0", map[string]string{
+		"package.json": `{"name":"player","type":"module","exports":"./index.js"}`,
+		"index.js":     `export { version } from "@qumo/moq";`,
+	})
+	packages := []npm.Package{jsrMoq, npmMoq, player}
+	cache := t.TempDir()
+	tree := filepath.Join(cache, "tree")
+	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, packages))
+	app := apptest.App(t, map[string]string{
+		"index.html":   mainPage,
+		"src/main.tsx": `import { version } from "@qumo/moq"; import { version as v } from "player"; console.log(version, v);`,
+	})
+	jsr := map[string]string{"@qumo/moq": "@jsr/qumo__moq"}
+
+	_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, jsr, nil)
+
+	assert.ErrorContains(t, err, "@qumo/moq: one name, two packages")
+	assert.ErrorContains(t, err, "@qumo/moq@0.20.0")
+}
+
 func TestMap_Head_Redirects(t *testing.T) {
 	made := importmap.Map{
 		Imports:   map[string]string{"bare": "bare@1.0.0/index.js"},
@@ -826,6 +859,55 @@ func TestMake_LocalPackage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Imports)
 	assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Production.Imports)
+}
+
+// A package that a module of the app or of a local package imports is the
+// locked one of the tree, never a copy in a node_modules beside the module,
+// such as a local package's own as npm or pnpm install it, or the repo's.
+func TestMake_NodeModulesBeside(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	greet, _ := npmtest.Package(t, "greet", "1.0.0", map[string]string{
+		"package.json": `{"name":"greet","version":"1.0.0","type":"module","main":"index.js"}`,
+		"index.js":     `export const hello = 1;`,
+	})
+	cache := t.TempDir()
+	tree := filepath.Join(cache, "tree")
+	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, []npm.Package{greet}))
+	stale := map[string]string{
+		"package.json": `{"name":"greet","version":"0.9.0","type":"module","main":"index.js"}`,
+		"index.js":     `export const hello = 0;`,
+	}
+
+	tests := map[string]struct {
+		dir  string // of the stale copy, in the repo
+		main string
+	}{
+		"a local package's own":           {dir: "client/node_modules/greet", main: `import { n } from "@acme/client"; console.log(n);`},
+		"the repo's, for a local package": {dir: "node_modules/greet", main: `import { n } from "@acme/client"; console.log(n);`},
+		"the repo's, for the app":         {dir: "node_modules/greet", main: `import { hello } from "greet"; console.log(hello);`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{
+				"app/index.html":      mainPage,
+				"app/package.json":    `{"dependencies": {"greet": "^1.0.0", "@acme/client": "file:../client"}}`,
+				"app/src/main.tsx":    tt.main,
+				"client/package.json": `{"exports": "./mod.ts", "dependencies": {"greet": "^1.0.0"}}`,
+				"client/mod.ts":       `import { hello } from "greet"; export const n = hello;`,
+			}
+			for file, content := range stale {
+				files[tt.dir+"/"+file] = content
+			}
+			repo := apptest.App(t, files)
+
+			made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), filepath.Join(repo, "app"), tree, []npm.Package{greet}, nil, nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Imports)
+			assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Production.Imports)
+		})
+	}
 }
 
 // A local package's module imports a JSR package by its own name, which the

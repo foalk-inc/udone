@@ -52,6 +52,7 @@ type Package struct {
 // manifest is what Read reads of a package.json.
 type manifest struct {
 	Dependencies     map[string]string `json:"dependencies"`
+	DevDependencies  map[string]string `json:"devDependencies"`
 	PeerDependencies map[string]string `json:"peerDependencies"`
 	Exports          json.RawMessage   `json:"exports"`
 	Module           string            `json:"module"`
@@ -71,6 +72,11 @@ func Read(appDir string) ([]Package, error) {
 	var m manifest
 	if err := json.Unmarshal(content, &m); err != nil {
 		return nil, fmt.Errorf("package.json: %w", err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.DevDependencies)) {
+		if Local(m.DevDependencies[name]) {
+			return nil, fmt.Errorf("package.json: %s is %s in devDependencies: declare a local package in dependencies", name, m.DevDependencies[name])
+		}
 	}
 	found := map[string]Package{}
 	if err := add(found, appDir, appDir, "package.json", m.Dependencies); err != nil {
@@ -102,6 +108,11 @@ func add(found map[string]Package, appDir, dir, by string, deps map[string]strin
 				return fmt.Errorf("%s: %s is %s, but another package.json has it at %s: a name is one local package", by, name, pkgDir, prior.Dir)
 			}
 			continue
+		}
+		for _, other := range slices.Sorted(maps.Keys(found)) {
+			if overlap(pkgDir, found[other].Dir) {
+				return fmt.Errorf("%s: %s is %s, and %s is %s: the directories of two local packages are apart", by, name, pkgDir, other, found[other].Dir)
+			}
 		}
 		if rel, err := filepath.Rel(pkgDir, appDir); err == nil && (rel == "." || filepath.IsLocal(rel)) {
 			return fmt.Errorf("%s: %s is %s, which holds the app: a local package is beside the app", by, name, version)
@@ -136,6 +147,17 @@ func add(found map[string]Package, appDir, dir, by string, deps map[string]strin
 		}
 	}
 	return nil
+}
+
+// overlap reports whether one of the directories a and b is, or holds, the
+// other.
+func overlap(a, b string) bool {
+	for _, pair := range [][2]string{{a, b}, {b, a}} {
+		if rel, err := filepath.Rel(pair[0], pair[1]); err == nil && (rel == "." || filepath.IsLocal(rel)) {
+			return true
+		}
+	}
+	return false
 }
 
 // conditions are those an entry of a local package is picked by, in order.

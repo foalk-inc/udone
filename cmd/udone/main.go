@@ -411,6 +411,11 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
+	if cfg.command == "tidy" {
+		for _, w := range tidy.OutsideRanges(locals, packages, declared.JSR()) {
+			fmt.Fprintln(os.Stderr, "warning: "+w)
+		}
+	}
 	lockID := importmap.LockID(newLock)
 	releases := tailwind.Releases
 	if frozen {

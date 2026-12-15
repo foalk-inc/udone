@@ -130,8 +130,8 @@ export default function PackageManagement() {
       </p>
       <CodeBlock code={tidyExample} label="Example" />
 
-      <h2 data-since="0.5.0">JSR packages</h2>
-      <p data-since="0.5.0">
+      <h2 data-since="0.6.0">JSR packages</h2>
+      <p data-since="0.6.0">
         A package published to <a href="https://jsr.io">JSR</a> is declared with <code>jsr:</code>{" "}
         before its range, the way pnpm and Deno write it, and imported by its own name. It comes
         from JSR's npm registry, <code>npm.jsr.io</code>, which publishes{" "}
@@ -140,7 +140,7 @@ export default function PackageManagement() {
         imports it by that <code>@jsr/</code> name, and on npm packages as usual.
       </p>
       <CodeBlock code={jsrExample} label="A JSR package" />
-      <p data-since="0.5.0">
+      <p data-since="0.6.0">
         <code>js.lock</code> records the tarball of each JSR package, so it says where the package
         came from, and takes back no tarball from anywhere else. <code>-min-age</code> and{" "}
         <code>-offline</code> work as for npm. CDNs such as jsDelivr do not have JSR's packages, so
@@ -150,15 +150,15 @@ export default function PackageManagement() {
         says how to declare it.
       </p>
 
-      <h2 data-since="0.5.0">Local packages</h2>
-      <p data-since="0.5.0">
+      <h2 data-since="0.6.0">Local packages</h2>
+      <p data-since="0.6.0">
         A package that lives beside the app, in the same repository, such as code a web app shares
         with a mobile app, is declared by its directory, as npm, pnpm and Deno read it:
       </p>
-      <div data-since="0.5.0">
+      <div data-since="0.6.0">
         <CodeBlock code={localExample} label="package.json" />
       </div>
-      <p data-since="0.5.0">
+      <p data-since="0.6.0">
         Its own <code>package.json</code> names its entries in <code>exports</code>{" "}
         (or <code>main</code>), and may declare other local packages the same way. Its files are the
         app's own: <code>dev</code> compiles and serves them below{" "}
@@ -167,18 +167,23 @@ export default function PackageManagement() {
         checks their types. They are not in <code>js.lock</code> or{" "}
         <code>js.importmap.json</code>, which record what comes from npm.
       </p>
-      <p data-since="0.5.0">
+      <p data-since="0.6.0">
         The npm packages a local package imports resolve with the app's, one version of each:{" "}
         <code>tidy</code> adds them to the app's <code>dependencies</code>, within the range the local
         package gives them in <code>dependencies</code> or <code>peerDependencies</code>. So do the
         JSR packages it imports: when it declares one as <code>jsr:</code>, <code>tidy</code>{" "}
         declares it in the app with <code>jsr:</code> too, and the app's declaration is the one that
-        counts.{" "}
-        <code>tidy</code> never adds or removes a local package; that is yours to declare. A local
+        counts. A range of a workspace, such as <code>workspace:^</code> or{" "}
+        <code>catalog:</code>, means the version the app has. When that version is outside the range
+        a local package gives, as after <code>tidy -u</code>, <code>tidy</code> warns.{" "}
+        <code>tidy</code> never adds or removes a local package; that is yours to declare, in{" "}
+        <code>dependencies</code>, each in a directory of its own, not inside another's. A local
         package imports its own files, and other packages by their names: an import of any other file
-        is an error, and nothing outside the declared directories is served.
+        is an error, and nothing outside the declared directories is served. A{" "}
+        <code>node_modules</code> beside a local package, or above the app, is not read: packages come
+        from <code>js.lock</code>.
       </p>
-      <p data-since="0.5.0">
+      <p data-since="0.6.0">
         Its style sheets and assets are the app's too. A module of the package may import{" "}
         <code>./card.css</code>, a CSS module or an image, and name a file by{" "}
         <code>new URL("./icon.svg", import.meta.url)</code>, as a module under <code>src</code>{" "}
@@ -186,10 +191,10 @@ export default function PackageManagement() {
         would; a path into the package's directory works too, but the name stays right when the
         package moves:
       </p>
-      <div data-since="0.5.0">
+      <div data-since="0.6.0">
         <CodeBlock code={localSheetExample} label="CSS" />
       </div>
-      <p data-since="0.5.0">
+      <p data-since="0.6.0">
         <code>dev</code> points these URLs at <code>/@udone/local/&lt;name&gt;/</code>, where the
         browser finds the files, and swaps a sheet as you edit it. <code>build</code>{" "}
         writes into the output what the page refers to of a package, below{" "}
@@ -233,8 +238,10 @@ export default function PackageManagement() {
           </li>
           <li>One version per package name.</li>
           <li>The default npm registry only, without authentication.</li>
-          <li data-since="0.5.0">
-            JSR packages only as <code>"@scope/name": "jsr:range"</code>, under their own name.
+          <li data-since="0.6.0">
+            JSR packages only as <code>"@scope/name": "jsr:range"</code>, under their own name, and
+            only when no package depends on an npm package of that name: the page has one import of
+            a name for all its modules.
           </li>
           <li>
             After a change to <code>package.json</code>, run <code>tidy</code> and restart{" "}

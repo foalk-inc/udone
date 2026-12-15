@@ -123,6 +123,28 @@ func TestRead_Refused(t *testing.T) {
 			},
 			want: "a name is one local package",
 		},
+		"a directory under two names": {
+			files: map[string]string{
+				"app/package.json": `{"dependencies": {"x": "file:../x", "y": "file:../x"}}`,
+				"x/package.json":   `{"main": "mod.js"}`,
+			},
+			want: "the directories of two local packages are apart",
+		},
+		"one inside another": {
+			files: map[string]string{
+				"app/package.json": `{"dependencies": {"x": "file:../x", "y": "file:../x/y"}}`,
+				"x/package.json":   `{"main": "mod.js"}`,
+				"x/y/package.json": `{"main": "mod.js"}`,
+			},
+			want: "the directories of two local packages are apart",
+		},
+		"one in devDependencies": {
+			files: map[string]string{
+				"app/package.json": `{"devDependencies": {"x": "file:../x"}}`,
+				"x/package.json":   `{"main": "mod.js"}`,
+			},
+			want: "declare a local package in dependencies",
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

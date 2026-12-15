@@ -49,7 +49,7 @@ const handled: readonly Handled[] = [
     name: 'JSR packages, declared as "@scope/name": "jsr:^1.0.0"',
     body:
       "Resolved and fetched from JSR's npm registry, npm.jsr.io, where @scope/name is @jsr/scope__name, as JavaScript with its types. Your app imports it by its own name, which js.importmap.json keeps; dev serves its files from the cache, since CDNs do not have them.",
-    since: "0.5.0",
+    since: "0.6.0",
   },
   {
     name: "CommonJS packages (commonjs plugin)",
@@ -118,13 +118,13 @@ const handled: readonly Handled[] = [
     name: "Local packages, beside the app",
     body:
       'A package of your repository that is not on npm, declared as "file:../packages/client": its modules are compiled, served and bundled as your app\'s own, and the packages they import resolve with the app\'s. No plugin needed.',
-    since: "0.5.0",
+    since: "0.6.0",
   },
   {
     name: "Style sheets and assets of local packages",
     body:
       '@import "@acme/design/web.css" in an app sheet, through the package\'s exports, or by a path into its directory; import "./card.css", a CSS module or an image in its modules. dev serves them below /@udone/local/, and build writes those the page refers to, the sheets named by their content. No plugin needed.',
-    since: "0.5.0",
+    since: "0.6.0",
   },
   {
     name: "import.meta.env (vite-env plugin)",

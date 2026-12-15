@@ -3,10 +3,12 @@ package tidy
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/foalk-inc/udone/internal/apptest"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/npm/npmtest"
 	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
@@ -225,4 +227,74 @@ func TestTidy_LocalPackage_JSR(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"@jsr/qumo__moq": "0.31.2"}, versionsByName(packages),
 		"installing the result must give the declared version, from JSR's registry")
+}
+
+// A range of a workspace in a local package's package.json means the
+// version the app resolves; another that npm alone reads is an error that
+// names that package.json.
+func TestTidy_LocalPackageRanges(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	registry := npmtest.Registry(t, map[string][]string{"solid-js": {"2.0.4", "2.1.0"}}, nil)
+	content := `{"dependencies":{"@acme/client":"file:../packages/client"}}`
+
+	tests := map[string]struct {
+		declared string // in the local package's dependencies
+		want     string // added, or an error that names the local package.json
+	}{
+		"workspace":           {declared: "workspace:^", want: "solid-js@^2.1.0"},
+		"catalog":             {declared: "catalog:", want: "solid-js@^2.1.0"},
+		"link":                {declared: "link:../solid", want: "solid-js@^2.1.0"},
+		"an npm alias":        {declared: "npm:solid-js@^2.0.0", want: `packages/client/package.json: "solid-js": "npm:solid-js@^2.0.0": udone reads a range of npm or "jsr:" here`},
+		"JSR without a scope": {declared: "jsr:^2.0.0", want: `packages/client/package.json: "solid-js" is declared as a JSR package, whose names are @scope/name`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			repo := apptest.App(t, map[string]string{
+				"app/package.json":             content,
+				"app/src/main.tsx":             `import { client } from "@acme/client"; console.log(client);`,
+				"packages/client/package.json": `{"exports": "./mod.ts", "dependencies": {"solid-js": "` + tt.declared + `"}}`,
+				"packages/client/mod.ts":       `import { createSignal } from "solid-js"; export const client = createSignal;`,
+			})
+
+			got, err := Tidy(ctx, wasmtest.Helper(t), npmtest.Client(t, registry), filepath.Join(repo, "app"), []byte(content), nil)
+
+			if strings.HasPrefix(tt.want, "solid-js@") {
+				require.NoError(t, err)
+				assert.Equal(t, []string{tt.want}, got.Added)
+				return
+			}
+			assert.ErrorContains(t, err, tt.want)
+		})
+	}
+}
+
+func TestOutsideRanges(t *testing.T) {
+	client := localpkg.Package{Name: "@acme/client", Dir: filepath.Join("repo", "client"), Ranges: map[string]string{
+		"solid-js":  "^2.0.4",
+		"@qumo/moq": "jsr:^0.31.0",
+		"greet":     "workspace:^",
+		"absent":    "^1.0.0",
+	}}
+	jsr := map[string]string{"@qumo/moq": "@jsr/qumo__moq"}
+	tests := map[string]struct {
+		packages []npm.Package
+		want     []string
+	}{
+		"inside": {packages: []npm.Package{
+			{Name: "solid-js", Version: "2.1.0"}, {Name: "@jsr/qumo__moq", Version: "0.31.2"}, {Name: "greet", Version: "9.0.0"},
+		}},
+		"outside": {
+			packages: []npm.Package{{Name: "solid-js", Version: "3.0.0"}, {Name: "@jsr/qumo__moq", Version: "0.32.0"}},
+			want: []string{
+				`repo/client/package.json gives @qumo/moq "jsr:^0.31.0", but the app has @qumo/moq 0.32.0, which its modules get too`,
+				`repo/client/package.json gives solid-js "^2.0.4", but the app has solid-js 3.0.0, which its modules get too`,
+			},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, OutsideRanges([]localpkg.Package{client}, tt.packages, jsr))
+		})
+	}
 }
