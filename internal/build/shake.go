@@ -734,6 +734,10 @@ func (s *shaker) readAll(codes map[string][]byte) {
 	wg.Wait()
 }
 
+// appScript starts the name by which a shaker reads each of the app's scripts,
+// as bundle wrote them, among the importers.
+const appScript = "\x00app/"
+
 // read reads what the importer, of code, takes from the modules to shake.
 func (s *shaker) read(importer string, code []byte) {
 	names := func(module string) bool {
@@ -747,12 +751,20 @@ func (s *shaker) read(importer string, code []byte) {
 			return bytes.Contains(code, []byte(quoteJS(specifier)))
 		})
 	}
+	target := func(specifier string) (string, bool) {
+		module, ok := s.target(importer, specifier)
+		return module, ok && s.modules[module] != nil
+	}
 	var taken map[string]*uses
 	if slices.ContainsFunc(slices.Collect(maps.Keys(s.modules)), names) {
-		taken = importsOf(code, func(specifier string) (string, bool) {
-			module, ok := s.target(importer, specifier)
-			return module, ok && s.modules[module] != nil
-		})
+		// esbuild minified the app's scripts, which spares parsing them again.
+		var read bool
+		if strings.HasPrefix(importer, appScript) {
+			taken, read = minifiedImports(code, target)
+		}
+		if !read {
+			taken = importsOf(code, target)
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -784,7 +796,7 @@ func (s *shaker) run(app [][]byte) ([]string, error) {
 	}
 	scripts := map[string][]byte{}
 	for i, code := range app {
-		scripts[fmt.Sprintf("\x00app/%d", i)] = code
+		scripts[fmt.Sprintf("%s%d", appScript, i)] = code
 	}
 	s.readAll(scripts)
 	after := map[string][]string{} // the shaken importers of each
