@@ -44,7 +44,12 @@ func testServe(tb testing.TB, ctx context.Context) (string, context.CancelFunc, 
 		"src/plain.js":             `export const plain = 1;`,
 		"src/unused.css":           `p { color: blue }`,
 		"README.md":                "# app",
-		"robots.txt":               "User-agent: *",
+		"robots.txt":               "User-agent: *\nSitemap: https://example.test/sitemap.xml\n",
+		"sitemap.xml":              "<urlset/>",
+		"404.html":                 `<link rel="stylesheet" href="/404.css">`,
+		"404.css":                  "p { background: url(404.png) }",
+		"404.png":                  "png",
+		"src/icons/a.svg":          "<svg/>",
 		".well-known/security.txt": "Contact: mailto:a@example.test",
 	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -170,8 +175,11 @@ func TestServe(t *testing.T) {
 		"a style sheet the page does not refer to": {
 			path: "/src/unused.css", wantStatus: http.StatusNotFound, wantType: "text/plain", wantBody: "build leaves it out",
 		},
-		"a well-known file":        {path: "/robots.txt", wantStatus: http.StatusOK, wantBody: "User-agent"},
-		"a file below .well-known": {path: "/.well-known/security.txt", wantStatus: http.StatusOK, wantBody: "Contact:"},
+		"a well-known file":               {path: "/robots.txt", wantStatus: http.StatusOK, wantBody: "User-agent"},
+		"a file below .well-known":        {path: "/.well-known/security.txt", wantStatus: http.StatusOK, wantBody: "Contact:"},
+		"a sitemap robots.txt names":      {path: "/sitemap.xml", wantStatus: http.StatusOK, wantBody: "<urlset/>"},
+		"a style sheet 404.html links":    {path: "/404.css", wantStatus: http.StatusOK, wantBody: "404.png"},
+		"an image that style sheet names": {path: "/404.png", wantStatus: http.StatusOK, wantBody: "png"},
 		"route of the app is the page": {
 			path: "/docs/commands", wantStatus: http.StatusOK, wantType: "text/html", wantBody: `"greet":`,
 		},

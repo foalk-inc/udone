@@ -473,48 +473,48 @@ func (s *server) note(name, code string) {
 }
 
 // referred reports whether the page refers to the app file at rel, so that
-// build writes it, and dev serves it: index.html; a well-known file; what
-// index.html or a module served names; and what those name in turn, if they
-// are style sheets, pages or manifests (reach.Of). It reads them as they
-// are, as a style sheet's @import of another, which build reads compiled.
+// build writes it, and dev serves it: index.html, a well-known file, what
+// index.html or a module served names, and what those name in turn, as
+// reach.Walk finds them, as build does. It reads them as they are, as a style
+// sheet's @import of another, which build reads compiled.
 func (s *server) referred(rel string) bool {
 	if rel == "index.html" || reach.WellKnown(rel) {
 		return true
 	}
-	var queue []string
-	if page, err := fs.ReadFile(s.app, "index.html"); err == nil {
-		queue = reach.HTML("index.html", page)
-	}
-	matched := false
+	seeds := []string{"index.html"}
+	var patterns []string
 	s.named.Range(func(_, v any) bool {
 		n := v.(named) // not actionable: note stores only named
-		queue = append(queue, n.files...)
-		for _, pattern := range n.patterns {
-			if ok, _ := path.Match(pattern, rel); ok {
-				matched = true
-			}
-		}
-		return !matched
-	})
-	if matched {
+		seeds, patterns = append(seeds, n.files...), append(patterns, n.patterns...)
 		return true
+	})
+	for _, pattern := range patterns {
+		files, err := reach.Glob(s.app, pattern)
+		if err != nil {
+			s.log.Warn("not served", "file", rel, "error", err)
+			return false
+		}
+		seeds = append(seeds, files...)
 	}
-	seen := map[string]bool{}
-	for len(queue) > 0 {
-		file := queue[0]
-		queue = queue[1:]
+	found := false
+	err := reach.Walk(s.app, seeds, func(file string, read bool) (reach.File, error) {
 		if file == rel {
-			return true
+			found = true
 		}
-		if seen[file] || !reach.Followed(file) {
-			continue
+		if !read {
+			return reach.File{}, nil
 		}
-		seen[file] = true
-		if content, err := fs.ReadFile(s.app, file); err == nil {
-			queue = append(queue, reach.Of(file, content)...)
+		content, err := fs.ReadFile(s.app, file)
+		if err != nil {
+			return reach.File{}, nil // what the page names that is not there is the browser's to report
 		}
+		return reach.File{Content: content}, nil
+	})
+	if err != nil {
+		s.log.Warn("not served", "file", rel, "error", err)
+		return false
 	}
-	return false
+	return found
 }
 
 // notServed answers for an app file that the page does not refer to: build
@@ -522,7 +522,8 @@ func (s *server) referred(rel string) bool {
 func (s *server) notServed(w http.ResponseWriter, rel string) {
 	s.log.Warn("not served: the page does not refer to it, so build leaves it out", "file", rel)
 	http.Error(w, rel+" is not served: nothing the page loaded refers to it, so build leaves it out. "+
-		"Link it from index.html, import it, or name it with new URL("+quote("./"+path.Base(rel))+", import.meta.url) in the module that uses it", http.StatusNotFound)
+		"Link it from index.html, import it, or name it with new URL("+quote("./"+path.Base(rel))+", import.meta.url) in the module that uses it. "+
+		"A string URL is not followed: register a service worker with new URL(\"../sw.js\", import.meta.url) from src, not \"/sw.js\"", http.StatusNotFound)
 }
 
 // cssModule compiles the CSS module named name, as compat.CSSModule does, and

@@ -949,6 +949,24 @@ func TestBuild_Referenced(t *testing.T) {
 			},
 			want: []string{"index.html", "src/main.#.js", "src/style.#.css", "src/base.css", "src/bg.png", "src/fonts/f.woff2"},
 		},
+		"what the review found build missed or overdid": {
+			files: map[string]string{
+				"index.html": `<link rel="manifest" href="/site.json"><link rel="stylesheet" href="/MAIN.CSS">` + script +
+					`<a href="https://example.com/README.md">readme</a>`,
+				"src/main.tsx":    "const n = \"a\"; console.log(new URL(`./icons/${n}.svg?inline`, import.meta.url));",
+				"src/icons/a.svg": `<svg/>`,
+				"site.json":       `{"icons":[{"src":"icons/192.png"}]}`,
+				"icons/192.png":   "png",
+				"MAIN.CSS":        `body { background: url(bg.png) } .a { background: image-set("one.png" 1x, "two.png" 2x) }`,
+				"bg.png":          "png",
+				"one.png":         "png",
+				"two.png":         "png",
+				"README.md":       "# app",
+				"_worker.js":      "export default {};",
+			},
+			want:        []string{"index.html", "src/main.#.js", "src/icons/a.svg", "site.json", "icons/192.png", "MAIN.CSS", "bg.png", "one.png", "two.png", "_worker.js"},
+			wantLeftOut: []string{"README.md"},
+		},
 		"a module named by URL, and what it imports": {
 			files: map[string]string{
 				"index.html":      script,

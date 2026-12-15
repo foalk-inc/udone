@@ -249,26 +249,22 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
+	var seeds []string
 	if page != nil {
-		if err := c.page(string(page), head, scripts, sheetOf); err != nil {
+		if seeds, err = c.page(string(page), head, scripts, sheetOf); err != nil {
 			return nil, err
 		}
 	}
-	c.queue = append(c.queue, scripts.refs...)
+	seeds = append(seeds, scripts.refs...)
 	for _, pattern := range scripts.patterns {
-		if err := c.glob(pattern); err != nil {
+		files, err := reach.Glob(c.app, pattern)
+		if err != nil {
 			return nil, err
 		}
+		seeds = append(seeds, files...)
 	}
-	if err := c.wellKnown(); err != nil {
+	if err := reach.Walk(c.app, seeds, c.visit); err != nil {
 		return nil, err
-	}
-	for len(c.queue) > 0 {
-		next := c.queue[0]
-		c.queue = c.queue[1:]
-		if err := c.copy(next); err != nil {
-			return nil, err
-		}
 	}
 	return c.leftOut()
 }
@@ -288,23 +284,30 @@ type copier struct {
 	reserved map[string]string
 	// done holds what content made of each app file, which may be written
 	// under two names.
-	done  map[string]copied
-	queue []string // files to write, relative to the output, as they are named
+	done map[string]copied
 }
 
 // copied is what copier.content made of an app file.
 type copied struct {
 	content []byte
-	refs    []string // the files it names, relative to the output
+	// refs, if not nil, are the files a module names, relative to the
+	// output; reach.Walk reads what other files name in content.
+	refs []string
+}
+
+// file is made as reach.Walk reads it.
+func (made copied) file() reach.File {
+	return reach.File{Content: made.content, Refs: made.refs}
 }
 
 // page writes index.html, with head and the links to the style sheets, and
-// the sheets it links under the names that carry their hashes, and queues
-// what it refers to.
-func (c *copier) page(page, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool)) error {
+// the sheets it links under the names that carry their hashes. It returns
+// the files it wrote, for reach.Walk to read.
+func (c *copier) page(page, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool)) ([]string, error) {
 	hashed := maps.Clone(scripts.entries) // app file -> the file index.html links to
 	linked := linkedSheets(page)
 	var sheets []string // under src, linked or imported, in the order they apply
+	wrote := []string{"index.html"}
 	for _, sheet := range slices.Sorted(maps.Keys(linked)) {
 		if strings.HasPrefix(sheet, "src/") && path.Ext(sheet) == ".css" {
 			sheets = append(sheets, sheet)
@@ -321,18 +324,19 @@ func (c *copier) page(page, head string, scripts *bundled, sheetOf func(specifie
 		}
 		made, err := c.content(sheet)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		hashed[sheet] = contentName(sheet, string(made.content))
 		if err := c.write(hashed[sheet], sheet, made); err != nil {
-			return err
+			return nil, err
 		}
+		wrote = append(wrote, hashed[sheet])
 	}
 	for _, sheet := range scripts.styles {
 		if specifier, ok := strings.CutPrefix(sheet, packageSheet); ok {
 			href, integrity, ok := sheetOf(specifier)
 			if !ok {
-				return fmt.Errorf("the app imports %q, which js.importmap.json does not list as a style sheet; run udone tidy", specifier)
+				return nil, fmt.Errorf("the app imports %q, which js.importmap.json does not list as a style sheet; run udone tidy", specifier)
 			}
 			head += `<link rel="stylesheet" href="` + html.EscapeString(href) + `" integrity="` + html.EscapeString(integrity) + `" crossorigin="anonymous">`
 			continue
@@ -347,63 +351,40 @@ func (c *copier) page(page, head string, scripts *bundled, sheetOf func(specifie
 	}
 	built, err := builtPage(page, head, hashed)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.write("index.html", "index.html", copied{content: []byte(built), refs: reach.HTML("index.html", []byte(built))})
+	c.done["index.html"] = copied{content: []byte(built)}
+	return wrote, c.write("index.html", "index.html", c.done["index.html"])
 }
 
-// wellKnown queues the well-known files the app has beside index.html.
-func (c *copier) wellKnown() error {
-	top, err := os.ReadDir(c.appDir)
-	if err != nil {
-		return err
-	}
-	for _, entry := range top {
-		if entry.Type().IsRegular() && reach.WellKnown(entry.Name()) {
-			c.queue = append(c.queue, entry.Name())
+// visit writes the output's file at name, as reach.Walk visits it, and
+// gives what reach.Walk reads of it.
+func (c *copier) visit(name string, _ bool) (reach.File, error) {
+	if from, ok := c.written[name]; ok {
+		if from == "" {
+			return reach.File{}, nil // udone's
 		}
+		return c.done[from].file(), nil // written by page
 	}
-	err = fs.WalkDir(c.app, ".well-known", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.Type().IsRegular() && reach.WellKnown(name) {
-			c.queue = append(c.queue, name)
-		}
-		return nil
-	})
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	return err
-}
-
-// glob queues the app files that pattern, one of reach.Module's, matches.
-func (c *copier) glob(pattern string) error {
-	files, err := fs.Glob(c.app, pattern)
-	if err != nil {
-		return fmt.Errorf("the pattern %q of a new URL(): %w", pattern, err)
-	}
-	c.queue = append(c.queue, files...)
-	return nil
+	return c.copy(name)
 }
 
 // copy writes the file that the output's file at name comes from, if the app
 // has one that build writes as it is: a module under src that the bundle
 // holds, what udone and the tools before it read, and what is in the output
-// already are not. It queues what the file refers to. A missing file is
-// skipped: a URL that the page names may be the host's, or a route of the
-// app's, and one that names nothing is the browser's to report.
-func (c *copier) copy(name string) error {
+// already are not. It returns what reach.Walk reads of what it wrote. A
+// missing file is skipped: a URL that the page names may be the host's, or a
+// route of the app's, and one that names nothing is the browser's to report.
+func (c *copier) copy(name string) (reach.File, error) {
 	if _, ok := c.written[name]; ok || strings.HasPrefix(name, udone+"/") {
-		return nil
+		return reach.File{}, nil
 	}
 	if compat.HiddenAppPath(name) && !reach.WellKnown(name) {
-		return nil
+		return reach.File{}, nil
 	}
 	file := filepath.Join(c.appDir, filepath.FromSlash(name))
 	if inOut, err := filepath.Rel(c.outDir, file); err == nil && (inOut == "." || filepath.IsLocal(inOut)) {
-		return nil
+		return reach.File{}, nil
 	}
 	if sheet, ok := strings.CutSuffix(name, ".css.js"); ok {
 		if _, err := fs.Stat(c.app, name); errors.Is(err, fs.ErrNotExist) {
@@ -412,54 +393,53 @@ func (c *copier) copy(name string) error {
 	}
 	info, err := fs.Stat(c.app, name)
 	if err != nil || !info.Mode().IsRegular() {
-		return nil
+		return reach.File{}, nil
 	}
 	if strings.HasPrefix(name, "src/") && importmap.Compiled(path.Ext(name)) {
-		return nil // bundled
+		return reach.File{}, nil // bundled
 	}
 	if entry, ok := c.reserved[name]; ok {
 		if entry == name {
-			return nil // a plain entry, which bundle wrote
+			return reach.File{}, nil // a plain entry, which bundle wrote
 		}
-		return fmt.Errorf("%s and %s both build to %s", entry, name, name)
+		return reach.File{}, fmt.Errorf("%s and %s both build to %s", entry, name, name)
 	}
 	made, err := c.content(name)
 	if err != nil {
-		return err
+		return reach.File{}, err
 	}
-	return c.write(name, name, made)
+	return made.file(), c.write(name, name, made)
 }
 
 // styleModule writes what an import of the style sheet by a copied module
-// loads, as in dev, beside the sheet, and queues the sheet.
-func (c *copier) styleModule(sheet string) error {
+// loads, as in dev, beside the sheet, which it refers to.
+func (c *copier) styleModule(sheet string) (reach.File, error) {
 	if info, err := fs.Stat(c.app, sheet); err != nil || !info.Mode().IsRegular() {
-		return nil
+		return reach.File{}, nil
 	}
 	if _, ok := c.reserved[sheet+".js"]; ok {
-		return fmt.Errorf("%s.js is what an import of %[1]s builds to; rename it", sheet)
+		return reach.File{}, fmt.Errorf("%s.js is what an import of %[1]s builds to; rename it", sheet)
 	}
 	code := compat.StyleModule("./"+path.Base(sheet), "")
 	if compat.IsCSSModule(sheet) {
 		_, classes, err := compat.CSSModule(c.appDir, sheet, false)
 		if err != nil {
-			return err
+			return reach.File{}, err
 		}
 		code = compat.CSSModuleScript(classes, path.Base(sheet))
 	}
-	return c.write(sheet+".js", "", copied{content: []byte(code), refs: []string{sheet}})
+	made := copied{content: []byte(code), refs: []string{sheet}}
+	return made.file(), c.write(sheet+".js", "", made)
 }
 
-// write writes made as the output's file at name, from the app file from,
-// and queues what it refers to.
+// write writes made as the output's file at name, from the app file from.
 func (c *copier) write(name, from string, made copied) error {
 	c.written[name] = from
-	c.queue = append(c.queue, made.refs...)
 	return writeFile(c.outDir, name, string(made.content))
 }
 
-// content is what the output holds of the app file at name, and the files
-// it refers to. A style sheet under src is minified, or compiled if it is a
+// content is what the output holds of the app file at name, and for a
+// module, the files it refers to. A style sheet under src is minified, or compiled if it is a
 // CSS module or imports Tailwind. A plain module under src has its imports
 // pointed at the built files, and import.meta.env written in if a plugin
 // gives it. Other files are as they are.
@@ -472,7 +452,7 @@ func (c *copier) content(name string) (copied, error) {
 		return copied{}, err
 	}
 	inSrc := strings.HasPrefix(name, "src/")
-	var refs []string
+	var refs []string // nil but for a module
 	switch ext := path.Ext(name); {
 	case inSrc && ext == ".css":
 		if content, err = c.sheet(name, content); err != nil {
@@ -492,15 +472,15 @@ func (c *copier) content(name string) (copied, error) {
 		files, patterns := reach.Module(name, string(content))
 		refs = append(refs, files...)
 		for _, pattern := range patterns {
-			matched, err := fs.Glob(c.app, pattern)
+			matched, err := reach.Glob(c.app, pattern)
 			if err != nil {
-				return copied{}, fmt.Errorf("%s: the pattern %q of a new URL(): %w", name, pattern, err)
+				return copied{}, fmt.Errorf("%s: %w", name, err)
 			}
 			refs = append(refs, matched...)
 		}
-	}
-	if refs == nil {
-		refs = reach.Of(name, content)
+		if refs == nil {
+			refs = []string{} // what Walk need not read
+		}
 	}
 	made := copied{content: content, refs: refs}
 	c.done[name] = made
