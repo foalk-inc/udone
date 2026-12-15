@@ -2,10 +2,10 @@ package build
 
 import (
 	"context"
-	"fmt"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -1190,6 +1190,30 @@ func TestSplitFaces(t *testing.T) {
 	}
 }
 
+// A page has static content if its body shows text or an element before its
+// scripts run; its scripts, the empty element they draw into, comments and
+// the head do not count.
+func TestStaticContent(t *testing.T) {
+	tests := map[string]struct {
+		page string
+		want bool
+	}{
+		"a splash":      {page: `<html><head><title>App</title></head><body><div id="splash"><img src="/logo.svg"></div><script type="module" src="/src/main.tsx"></script></body></html>`, want: true},
+		"a heading":     {page: `<body><h1>Tasks</h1><div id="root"></div><script type="module" src="/src/main.tsx"></script></body>`, want: true},
+		"text":          {page: `<body>Loading<script type="module" src="/src/main.tsx"></script></body>`, want: true},
+		"a mount point": {page: `<html><head><title>App</title><style>p { color: red }</style></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>`},
+		"nested mounts": {page: `<body><main><div id="root"> </div></main><script type="module" src="/src/main.tsx"></script></body>`},
+		"a comment":     {page: `<body><!-- <h1>Tasks</h1> --><noscript>Turn on JavaScript</noscript><script type="module" src="/src/main.tsx"></script></body>`},
+		"no body tag":   {page: `<link rel="stylesheet" href="/src/style.css"><script type="module" src="/src/main.tsx"></script>`},
+		"no page":       {page: ``},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, staticContent(tt.page))
+		})
+	}
+}
+
 // The @font-face rules of a style sheet that the page links, all with
 // font-display: swap, are written to a sheet of their own, which the head
 // preloads and the end of the body links, after the page's content, where it
@@ -1213,7 +1237,7 @@ func TestBuild_SheetFaces(t *testing.T) {
 			link:    `<script type="module" src="./src/main.[0-9a-f]{8}.js"></script><link rel="stylesheet" href="./FACES"></body>`,
 		},
 		"imported by a module": {
-			page:    `<html><head><!-- importmap --></head><body><script type="module" src="/src/main.tsx"></script></body></html>`,
+			page:    `<html><head><!-- importmap --></head><body><h1>x</h1><script type="module" src="/src/main.tsx"></script></body></html>`,
 			main:    `import "./style.css"; console.log(1);`,
 			display: "swap",
 			linked:  "/*! greet license */p{color:red}\n",
@@ -1221,7 +1245,7 @@ func TestBuild_SheetFaces(t *testing.T) {
 			link:    `<link rel="stylesheet" href="\./src/style\.[0-9a-f]{8}\.css">.*<link rel="stylesheet" href="./FACES"></body>`,
 		},
 		"a page without a body tag": {
-			page:    `<link rel="stylesheet" href="/src/style.css"><!-- importmap --><script type="module" src="/src/main.tsx"></script>`,
+			page:    `<link rel="stylesheet" href="/src/style.css"><!-- importmap -->Loading<script type="module" src="/src/main.tsx"></script>`,
 			main:    `console.log(1);`,
 			display: "swap",
 			linked:  "/*! greet license */p{color:red}\n",
@@ -1234,6 +1258,28 @@ func TestBuild_SheetFaces(t *testing.T) {
 			display: "block",
 			linked:  "/*! greet license */@font-face{font-family:g;src:url(../%40udone/npm/DIR/greet%401.0.0/font.woff2);font-display:block}p{color:red}\n",
 			link:    `<script type="module" src="./src/main.[0-9a-f]{8}.js"></script></body>`,
+		},
+		"a page its scripts draw": {
+			page:    `<html><head><link rel="stylesheet" href="/src/style.css"><!-- importmap --></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>`,
+			main:    `console.log(1);`,
+			display: "swap",
+			linked:  "/*! greet license */" + face + "p{color:red}\n",
+			link:    `<div id="root"></div><script type="module" src="./src/main.[0-9a-f]{8}.js"></script></body>`,
+		},
+		"linked under a media condition": {
+			page:    `<html><head><link rel="stylesheet" href="/src/style.css" media="print"><!-- importmap --></head><body><p>x</p><script type="module" src="/src/main.tsx"></script></body></html>`,
+			main:    `console.log(1);`,
+			display: "swap",
+			linked:  "/*! greet license */" + face + "p{color:red}\n",
+			link:    `<script type="module" src="./src/main.[0-9a-f]{8}.js"></script></body>`,
+		},
+		"an end tag in a comment": {
+			page:    `<html><head><link rel="stylesheet" href="/src/style.css"><!-- importmap --></head><body><p>x</p><script type="module" src="/src/main.tsx"></script></body><!-- </body> --></html>`,
+			main:    `console.log(1);`,
+			display: "swap",
+			linked:  "/*! greet license */p{color:red}\n",
+			faces:   "/*! greet license */" + face,
+			link:    `<script type="module" src="./src/main.[0-9a-f]{8}.js"></script><link rel="stylesheet" href="./FACES"></body><!-- </body> -->`,
 		},
 	}
 	for name, tt := range tests {
@@ -1277,7 +1323,7 @@ func TestBuild_SheetFaces(t *testing.T) {
 			require.NoError(t, err)
 			if tt.faces == "" {
 				assert.Empty(t, faceSheets)
-				assert.Regexp(t, tt.link+"</html>$", string(page))
+				assert.Regexp(t, dir(tt.link)+"</html>$", string(page))
 				assert.NotContains(t, string(page), `rel="preload"`)
 				return
 			}

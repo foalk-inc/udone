@@ -269,7 +269,16 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 	styleModules := map[string]bool{}     // style sheets a copied module imports
 	faces := map[string]string{}          // app sheet -> the file of the @font-face rules taken out of it
 	app := os.DirFS(appDir)
-	err := filepath.WalkDir(appDir, func(name string, entry fs.DirEntry, err error) error {
+	// The @font-face rules are taken out of the sheets of a page that shows
+	// something before its scripts run, but for a sheet the page links under
+	// a media condition.
+	source, err := os.ReadFile(filepath.Join(appDir, "index.html"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	splits := staticContent(string(source))
+	_, conditioned := linkedSheets(string(source))
+	err = filepath.WalkDir(appDir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -334,6 +343,9 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 			}
 			// The page links what is left; the sheet's own name, which a
 			// module may import it by, serves all of it.
+			if !splits || slices.Contains(conditioned, slashRel) {
+				break
+			}
 			rest, faceRules := splitFaces(string(content))
 			if faceRules != "" {
 				faces[slashRel] = contentName(strings.TrimSuffix(slashRel, ".css")+".fonts.css", faceRules)
@@ -396,7 +408,7 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 	if page == nil {
 		return nil
 	}
-	linked := linkedSheets(string(page))
+	linked, _ := linkedSheets(string(page))
 	ordered := slices.Clone(linked) // the app's sheets the page links, in its order
 	for _, sheet := range scripts.styles {
 		if specifier, ok := strings.CutPrefix(sheet, packageSheet); ok {
@@ -526,13 +538,14 @@ var (
 	linkTag      = regexp.MustCompile(`(?i)<link\b[^>]*>`)
 	styleRelAttr = regexp.MustCompile(`(?i)\brel\s*=\s*["']stylesheet["']`)
 	hrefAttr     = regexp.MustCompile(`(?i)\bhref\s*=\s*["']([^"']+)["']`)
+	mediaAttr    = regexp.MustCompile(`(?i)\bmedia\s*=`)
 )
 
 // linkedSheets gives the style sheets the page links, in its order, by their
-// names relative to the app.
-func linkedSheets(page string) []string {
+// names relative to the app, and those of them it links under a media
+// condition, as media="print".
+func linkedSheets(page string) (linked, conditioned []string) {
 	stripped := htmlComments.ReplaceAllString(page, "")
-	var linked []string
 	for _, tag := range linkTag.FindAllString(stripped, -1) {
 		if !styleRelAttr.MatchString(tag) {
 			continue
@@ -545,8 +558,43 @@ func linkedSheets(page string) []string {
 		if href = path.Clean(href); !slices.Contains(linked, href) {
 			linked = append(linked, href)
 		}
+		if mediaAttr.MatchString(tag) {
+			conditioned = append(conditioned, href)
+		}
 	}
-	return linked
+	return linked, conditioned
+}
+
+var (
+	headEnd = regexp.MustCompile(`(?i)</head\s*>`)
+	// unseen matches what a page has that shows nothing: an element whose
+	// content is not shown, or a tag that holds the document's parts or
+	// describes it.
+	unseen = regexp.MustCompile(`(?is)<(script|style|template|title|noscript)\b.*?</(script|style|template|title|noscript)\s*>|</?(html|head|body|link|meta|base)\b[^>]*>`)
+	// emptyElement matches an element with nothing in it, as the
+	// <div id="root"></div> a script draws the app into.
+	emptyElement = regexp.MustCompile(`(?is)<[a-z][a-z0-9-]*\b[^>]*>\s*</[a-z][a-z0-9-]*\s*>`)
+)
+
+// staticContent reports whether the page shows something of its own before
+// its scripts have run, as a splash or a heading: text, or an element other
+// than its scripts and the empty element they draw into, in its body. Then
+// its first paint is worth having sooner, without waiting for the fonts'
+// rules; a page that its scripts draw has nothing to show before them.
+func staticContent(page string) bool {
+	page = htmlComments.ReplaceAllString(page, "")
+	if end := headEnd.FindStringIndex(page); end != nil {
+		page = page[end[1]:]
+	}
+	page = unseen.ReplaceAllString(page, "")
+	for {
+		emptied := emptyElement.ReplaceAllString(page, "")
+		if emptied == page {
+			break
+		}
+		page = emptied
+	}
+	return strings.TrimSpace(page) != ""
 }
 
 // bodyEnd finds the end tag of the page's body.
@@ -564,7 +612,10 @@ func faceLinks(page string, sheets []string) string {
 	for _, file := range sheets {
 		links.WriteString(`<link rel="stylesheet" href="` + html.EscapeString(href(file)) + `">`)
 	}
-	ends := bodyEnd.FindAllStringIndex(page, -1)
+	// Each comment is blanked, keeping the page's length, so that an end tag
+	// in one is not taken for the body's.
+	blanked := htmlComments.ReplaceAllStringFunc(page, func(comment string) string { return strings.Repeat(" ", len(comment)) })
+	ends := bodyEnd.FindAllStringIndex(blanked, -1)
 	if len(ends) == 0 {
 		return page + links.String()
 	}

@@ -213,6 +213,11 @@ export default function Commands() {
           <code>font-display: swap</code>, as Fontsource's do, and is not inside an{" "}
           <code>@media</code>, <code>@supports</code> or <code>@layer</code>. The links need no
           script, so a Content-Security-Policy without <code>'unsafe-inline'</code> allows them.
+          This is done only on a page that shows something before its scripts run, as a splash or
+          a heading: one whose <code>{"<body>"}</code> holds text, or an element besides its
+          scripts and the empty element they draw into, as <code>{'<div id="root"></div>'}</code>.
+          A page its script draws has nothing to paint sooner, and would only start later, so its
+          sheets stay whole; so does a sheet the page links under a <code>media</code> condition.
         </p>
         <p>
           The output holds everything the page loads, packages included, so a host that serves from
