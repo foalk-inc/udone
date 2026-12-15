@@ -121,20 +121,20 @@ func (r *Map) Stale(app *App) []string {
 // replaces, a name relative to pkgDir. It is nil when the specifier's package
 // is not marked free of side effects, or its entry defines one of the names
 // itself rather than re-export it from a file of its own package: then the
-// package loads as it is.
-func barrel(pkgDir, specifier string, names []string, conditions []string, define map[string]string) (*Barrel, string, error) {
+// package loads as it is, and own lists, sorted, the names the entry defines.
+func barrel(pkgDir, specifier string, names []string, conditions []string, define map[string]string) (b *Barrel, entry string, own []string, err error) {
 	if len(names) == 0 || slices.Contains(names, wholeModule) {
-		return nil, "", nil
+		return nil, "", nil, nil
 	}
 	output, entry, err := reexports(pkgDir, specifier, "export { "+strings.Join(names, ", ")+" } from "+quote(specifier)+";", conditions, define)
 	if err != nil || output == "" {
-		return nil, "", err
+		return nil, "", nil, err
 	}
-	module, ok := wrapper(output)
-	if !ok {
-		return nil, "", nil
+	module, own := wrapper(output)
+	if module == "" {
+		return nil, "", own, nil
 	}
-	return &Barrel{Names: names, Module: module}, entry, nil
+	return &Barrel{Names: names, Module: module}, entry, nil, nil
 }
 
 // reexports bundles source, which re-exports from specifier, leaving the files
@@ -264,31 +264,31 @@ func mentions(code, name string) bool {
 }
 
 // wrapper is the module that re-exports what esbuild's output for an entry
-// exports, each name from the package file it comes from. It reports false
-// when the entry defines a name itself, or its code uses one, as by
+// exports, each name from the package file it comes from. It is "" when the
+// entry defines a name itself, or its code uses one, as by
 // Menu.Item = MenuItem: the wrapper would have to load the entry, which
-// imports every file it re-exports.
-func wrapper(output string) (string, bool) {
+// imports every file it re-exports. own lists, sorted, those names.
+func wrapper(output string) (module string, own []string) {
 	exports := exportsOf(output)
 	byFile := map[string][]string{} // what each file exports, as name as exported
 	var lines []string
 	for _, exported := range slices.Sorted(maps.Keys(exports)) {
 		switch o := exports[exported]; {
 		case o.file == "":
-			return "", false
+			own = append(own, exported)
 		case o.name == wholeModule:
 			lines = append(lines, "export*as "+exported+" from"+quote(o.file)+";")
 		default:
 			byFile[o.file] = append(byFile[o.file], o.name+" as "+exported)
 		}
 	}
-	if len(exports) == 0 {
-		return "", false
+	if len(own) > 0 || len(exports) == 0 {
+		return "", own
 	}
 	for _, file := range slices.Sorted(maps.Keys(byFile)) {
 		lines = append(lines, "export{"+strings.Join(byFile[file], ",")+"}from"+quote(file)+";")
 	}
-	return strings.Join(lines, "\n"), true
+	return strings.Join(lines, "\n"), nil
 }
 
 // fromFiles reports whether esbuild's output for an entry exports a name that

@@ -86,7 +86,12 @@ func TestMake_Slow(t *testing.T) {
 			files: 120, marked: true, own: own,
 			main: `import { I0 } from "icons"; import { draw } from "./draw"; console.log(I0, draw);`,
 			more: map[string]string{"src/draw.ts": `import { make, I1 } from "icons"; export const draw = () => make(I1);`},
-			want: []importmap.Slow{{Specifier: "icons", Files: 121, App: "src/draw.ts", Name: "make", Bytes: barrelBytes(120, own)}},
+			want: []importmap.Slow{{Specifier: "icons", Files: 121, App: "src/draw.ts", Names: []string{"make"}, Bytes: barrelBytes(120, own)}},
+		},
+		"imports names its entry defines itself": {
+			files: 120, marked: true, own: own + "export const other = 1;",
+			main: `import { I0, other, make } from "icons"; console.log(I0, other, make);`,
+			want: []importmap.Slow{{Specifier: "icons", Files: 121, App: "src/main.tsx", Names: []string{"make", "other"}, Bytes: barrelBytes(120, own+"export const other = 1;")}},
 		},
 		"imports only names its entry re-exports, with code of its own": {
 			files: 120, marked: true, own: own, main: `import { I0 } from "icons"; console.log(I0);`,
@@ -132,8 +137,8 @@ func TestSlow_String(t *testing.T) {
 			want: []string{"src/Menu.tsx uses icons as a whole", "121", `import { name } from "icons"`},
 		},
 		"a name the entry defines itself": {
-			slow: importmap.Slow{Specifier: "lucide", Files: 2195, App: "src/icons.tsx", Name: "createIcons", Bytes: 1_234_567},
-			want: []string{`src/icons.tsx imports createIcons from "lucide"`, "all 2195 of its files", "1235 kB", "import only names the entry re-exports"},
+			slow: importmap.Slow{Specifier: "lucide", Files: 2195, App: "src/icons.tsx", Names: []string{"createIcons", "icons"}, Bytes: 1_234_567},
+			want: []string{`src/icons.tsx imports createIcons, icons from "lucide"`, "all 2195 of its files", "1235 kB", "import only names the entry re-exports"},
 		},
 		"a package's": {
 			slow: importmap.Slow{Specifier: "icons", Files: 121, Package: "widget"},
@@ -154,7 +159,7 @@ func TestSlow_String(t *testing.T) {
 func TestMap_Mended(t *testing.T) {
 	made := importmap.Map{Slow: []importmap.Slow{
 		{Specifier: "icons", App: "src/main.tsx"},
-		{Specifier: "lucide", App: "src/icons.tsx", Name: "createIcons"},
+		{Specifier: "lucide", App: "src/icons.tsx", Names: []string{"createIcons", "icons"}},
 		{Specifier: "shared", Package: "widget"},
 	}}
 	imports := map[string]bool{"icons": true, "lucide": true, "shared": true}
@@ -168,6 +173,9 @@ func TestMap_Mended(t *testing.T) {
 		"own name dropped": {
 			app:  importmap.App{Imports: imports, Names: map[string][]string{"lucide": {"House"}}, Whole: map[string]string{"icons": "src/main.tsx"}},
 			want: []string{"lucide"},
+		},
+		"one of the own names left": {
+			app: importmap.App{Imports: imports, Names: map[string][]string{"lucide": {"House", "icons"}}, Whole: map[string]string{"icons": "src/main.tsx"}},
 		},
 		"no longer used": {app: importmap.App{}},
 	}

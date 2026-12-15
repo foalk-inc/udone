@@ -261,6 +261,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	type found struct {
 		barrel *Barrel
 		entry  string
+		own    []string // the names the entry defines, when barrel is nil
 	}
 	var mu sync.Mutex
 	barrels := map[string]found{}       // by specifier; a nil barrel loads as it is
@@ -320,11 +321,11 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 				}
 				f, ok := barrels[args.Path]
 				if !ok {
-					b, entry, err := barrel(pkgDir, args.Path, app.Names[args.Path], conditions, define)
+					b, entry, own, err := barrel(pkgDir, args.Path, app.Names[args.Path], conditions, define)
 					if err != nil {
 						return api.OnResolveResult{}, err
 					}
-					f = found{b, entry}
+					f = found{b, entry, own}
 					barrels[args.Path] = f
 				}
 				if f.barrel == nil {
@@ -660,7 +661,11 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	slices.Sort(made.CommonJS)
 	slices.Sort(made.Relative)
 	slices.Sort(made.Styles)
-	if made.Slow, err = slow(pkgDir, app, fromPackages, meta.sizes(), conditions, define); err != nil {
+	own := map[string][]string{} // by specifier
+	for specifier, f := range barrels {
+		own[specifier] = f.own
+	}
+	if made.Slow, err = slow(pkgDir, app, fromPackages, own, meta.sizes(), conditions, define); err != nil {
 		return nil, err
 	}
 	if production {
