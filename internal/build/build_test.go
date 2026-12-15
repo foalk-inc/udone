@@ -193,6 +193,7 @@ func TestBuild_React(t *testing.T) {
 	require.NoError(t, err)
 	_, main := readHashed(t, out, "src/main.js")
 	assert.Contains(t, main, `from"react/jsx-runtime"`, "JSX must be compiled for React's automatic runtime")
+	assert.Equal(t, 1, strings.Count(main, `from"react/jsx-runtime"`), "the modules share one import of the runtime")
 	assert.NotContains(t, main, "jsxDEV", "with the production runtime")
 	assert.NotContains(t, main, "Props", "types must be stripped")
 	assert.Contains(t, main, `"https://a.example"`, "a module that reads the env gets it")
