@@ -130,7 +130,8 @@ export default function PackageManagement() {
       <p>
         <code>build</code>{" "}
         checks each package file against its hash before it minifies it, and gives the file it writes
-        a hash of its own, which the browser checks.
+        a hash of its own, which the browser checks. <a href="/supply-chain">Supply chain</a>{" "}
+        says what this covers, and what it does not.
       </p>
 
       <KnownLimits>

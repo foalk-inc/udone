@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // Manifest is the part of package.json that udone reads.
@@ -25,7 +26,8 @@ func ParseManifest(content []byte) (Manifest, error) {
 	return m, nil
 }
 
-// Reqs lists every dependency as "name@range", sorted.
+// Reqs lists every dependency as "name@range", sorted, but for Vite's: see
+// ViteTools.
 func (m Manifest) Reqs() []string {
 	merged := map[string]string{}
 	for name, version := range m.DevDependencies {
@@ -33,6 +35,9 @@ func (m Manifest) Reqs() []string {
 	}
 	for name, version := range m.Dependencies {
 		merged[name] = version
+	}
+	for _, name := range m.ViteTools() {
+		delete(merged, name)
 	}
 	if len(merged) == 0 {
 		return nil
@@ -43,6 +48,35 @@ func (m Manifest) Reqs() []string {
 	}
 	slices.Sort(reqs)
 	return reqs
+}
+
+// ViteTools lists, sorted, the dependencies that are Vite's own, such as
+// vite, @vitejs/plugin-react, vite-plugin-solid and @tailwindcss/vite. They
+// run in Node to build the app, which udone does instead, so udone does not
+// fetch them: an app moved from Vite may still declare them.
+func (m Manifest) ViteTools() []string {
+	var tools []string
+	for _, deps := range []map[string]string{m.Dependencies, m.DevDependencies} {
+		for name := range deps {
+			if IsViteTool(name) && !slices.Contains(tools, name) {
+				tools = append(tools, name)
+			}
+		}
+	}
+	slices.Sort(tools)
+	return tools
+}
+
+// IsViteTool reports whether the package named name is Vite's own: vite,
+// one under @vitejs, or one whose name starts with vite- or ends in -vite.
+func IsViteTool(name string) bool {
+	scope, base, scoped := strings.Cut(name, "/")
+	if !scoped {
+		base = scope
+	} else if scope == "@vitejs" {
+		return true
+	}
+	return base == "vite" || strings.HasPrefix(base, "vite-") || strings.HasSuffix(base, "-vite")
 }
 
 // Declares reports whether name is a dependency of either kind.

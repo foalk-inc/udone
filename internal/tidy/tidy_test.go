@@ -118,6 +118,41 @@ func TestTidy_UnknownPackage(t *testing.T) {
 	assert.ErrorContains(t, err, "nope")
 }
 
+func TestTidy_ViteTool(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testApp(t, map[string]string{"main.tsx": `import { ViteSSG } from "vite-ssg"; console.log(ViteSSG);`})
+	client := npmtest.Client(t, npmtest.Registry(t, nil, nil))
+
+	_, err := Tidy(ctx, wasmtest.Helper(t), client, app, []byte(`{ "dependencies": { "vite-ssg": "^28" } }`), nil)
+
+	assert.ErrorContains(t, err, `the app imports "vite-ssg", a Vite package udone does not run`)
+}
+
+func TestTidy_Alias(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testApp(t, map[string]string{"main.tsx": `import { cn } from "@/lib/utils"; import { x } from "~/x"; console.log(cn, x);`, "lib/utils.ts": `export const cn = 1;`})
+	client := npmtest.Client(t, npmtest.Registry(t, nil, nil))
+
+	_, err := Tidy(ctx, wasmtest.Helper(t), client, app, []byte(`{}`), nil)
+
+	assert.ErrorContains(t, err, `the app imports "~/x", an alias: udone has none; import from src as "@/...", or from the app's root as "/src/..."`)
+}
+
+// An import from src through @/ is the app's own file, not a package.
+func TestTidy_FromSrc(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testApp(t, map[string]string{"main.tsx": `import { cn } from "@/lib/utils"; console.log(cn);`, "lib/utils.ts": `export const cn = 1;`})
+	client := npmtest.Client(t, npmtest.Registry(t, nil, nil))
+
+	got, err := Tidy(ctx, wasmtest.Helper(t), client, app, []byte(`{}`), nil)
+
+	require.NoError(t, err)
+	assert.Empty(t, got.Added)
+}
+
 func TestWithDependencies(t *testing.T) {
 	tests := map[string]struct {
 		content string
