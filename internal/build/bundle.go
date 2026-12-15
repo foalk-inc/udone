@@ -64,7 +64,8 @@ type bundled struct {
 	// modules.
 	script string
 	// entries maps each entry, relative to the app, to the file written for
-	// it, relative to the output: script, or a file that imports it.
+	// it, relative to the output: script, or a file that imports it. An
+	// entry split makes chunks for is here once name names them.
 	entries map[string]string
 	// styles are the style sheets the app's modules import, relative to the
 	// app or, after packageSheet, by the specifier of a package's, in the
@@ -94,6 +95,18 @@ type bundled struct {
 	// read it, giving it the env or its own URL, and with it, perhaps, what
 	// the module imports.
 	rewritten bool
+}
+
+// entryNames are the entries, relative to the app, that b writes files
+// for, named yet or not.
+func (b *bundled) entryNames() []string {
+	names := slices.Collect(maps.Keys(b.entries))
+	for _, ch := range b.unnamed {
+		if ch.entry != "" {
+			names = append(names, ch.entry)
+		}
+	}
+	return names
 }
 
 // write writes the files of b into outDir.
@@ -157,11 +170,10 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 			return nil, err
 		}
 		relEntries[i] = filepath.ToSlash(rel)
-		made.entries[relEntries[i]] = builtName(relEntries[i])
 	}
 	script, input := appEntry+".js", "app"
 	if len(entries) == 1 {
-		script, input = made.entries[relEntries[0]], entries[0]
+		script, input = builtName(relEntries[0]), entries[0]
 	}
 	points := []api.EntryPoint{{InputPath: input, OutputPath: strings.TrimSuffix(script, path.Ext(script))}}
 	result := api.Build(api.BuildOptions{
@@ -210,7 +222,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		return made, nil
 	}
 	for _, entry := range relEntries {
-		out := made.entries[entry]
+		out := builtName(entry)
 		quotedURL, _ := json.Marshal(relativeURL(path.Dir(out), made.script))
 		code := `import ` + string(quotedURL) + `;`
 		made.entries[entry] = contentName(out, code)

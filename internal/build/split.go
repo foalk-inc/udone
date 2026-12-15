@@ -1,6 +1,7 @@
 package build
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -36,8 +37,9 @@ const (
 	// lazyMark starts an import() of a module of another chunk, which split
 	// replaces with an import() of the chunk that has it.
 	lazyMark = "udone-lazy:"
-	// packageSheetMark starts a package's style sheet that a lazy chunk
-	// loads through the import map.
+	// packageSheetMark starts a string that name replaces with the URL and
+	// the integrity of a package's style sheet that a chunk links, by the
+	// specifier the app imports it by: known once the packages are hosted.
 	packageSheetMark = "udone-package-sheet:"
 	// sheetsMark starts the import of a lazy chunk's sheets module, by the
 	// chunk's index.
@@ -53,10 +55,11 @@ const (
 )
 
 var (
-	lazyImport = regexp.MustCompile(`import\("` + regexp.QuoteMeta(lazyMark) + `([^"]*)"\)`)
-	starExport = regexp.MustCompile(`(?m)^export \* from ("(?:[^"\\]|\\.)*");$`)
-	sheetMarked = regexp.MustCompile(`"` + regexp.QuoteMeta(sheetMark) + `([^"]*)"`)
-	loadMarked  = regexp.MustCompile(`"` + regexp.QuoteMeta(loadMark) + `([^"]*)"`)
+	lazyImport         = regexp.MustCompile(`import\("` + regexp.QuoteMeta(lazyMark) + `([^"]*)"\)`)
+	starExport         = regexp.MustCompile(`(?m)^export \* from ("(?:[^"\\]|\\.)*");$`)
+	sheetMarked        = regexp.MustCompile(`"` + regexp.QuoteMeta(sheetMark) + `([^"]*)"`)
+	packageSheetMarked = regexp.MustCompile(`"` + regexp.QuoteMeta(packageSheetMark) + `([^"]*)"`)
+	loadMarked         = regexp.MustCompile(`"` + regexp.QuoteMeta(loadMark) + `([^"]*)"`)
 )
 
 // metaInputs is what split reads of an esbuild metafile: what each input
@@ -67,6 +70,8 @@ type metaInputs struct {
 			Path     string `json:"path"`
 			Kind     string `json:"kind"`
 			External bool   `json:"external"`
+			// Original is the specifier as the module writes it.
+			Original string `json:"original"`
 		} `json:"imports"`
 	} `json:"inputs"`
 }
@@ -112,6 +117,24 @@ func (m *metaInputs) order(root string, skip map[string]bool) []string {
 	return order
 }
 
+// isPackage reports whether path, of an external import in the metafile,
+// names a package, for the import map: not a URL, nor a file of the app's
+// that bundle marks.
+func isPackage(path string) bool {
+	return !strings.HasPrefix(path, ".") && !strings.HasPrefix(path, "/") && !strings.Contains(path, ":")
+}
+
+// starTarget is the app's module that key's `export * from specifier` names,
+// if it is one.
+func (m *metaInputs) starTarget(key, specifier string) (string, bool) {
+	for _, imp := range m.Inputs[key].Imports {
+		if imp.Original == specifier && imp.Kind == "import-statement" && !imp.External && appModule(imp.Path) {
+			return imp.Path, true
+		}
+	}
+	return "", false
+}
+
 // chunk is a file of the split build.
 type chunk struct {
 	// stem is the file's name, relative to the output, before its hash is
@@ -123,6 +146,11 @@ type chunk struct {
 	// before are the chunks it imports first, in this order, so that their
 	// modules run before its own, as they would unbundled.
 	before []int
+	// ahead holds, for each chunk of before, the packages it imports just
+	// before that chunk: those that run, unbundled, before that chunk's
+	// modules and after the modules of the chunks before it. A package its
+	// own modules import would otherwise run only after all of before.
+	ahead [][]string
 	// exports are the modules whose exports it gives to other chunks, by
 	// mangled names.
 	exports []string
@@ -142,9 +170,10 @@ type splitPlan struct {
 	chunks []chunk
 	// chunkOf is the chunk that holds each module.
 	chunkOf map[string]int
-	// page holds the page's chunks: the first, and the one with the modules
-	// the entry imports, if the entry awaits at the top.
-	page map[int]bool
+	// pageChunks is how many of the first chunks are the page's: the first,
+	// and the one with the modules the entry imports, if the entry awaits at
+	// the top.
+	pageChunks int
 	// started is, for each lazy module an import() starts, the chunk the
 	// import() loads: the one that holds the module, or one that only
 	// starts it.
@@ -225,12 +254,12 @@ func plan(meta *metaInputs, entry string, awaits map[string]bool) (*splitPlan, b
 		}
 	}
 	made := &splitPlan{
-		chunks:  []chunk{{stem: builtName(entry), modules: []string{entry}, reexport: -1}},
-		chunkOf: map[string]int{},
-		page:    map[int]bool{0: true},
-		started: map[string]int{},
-		loads:   map[string][]int{},
-		ids:     map[string]string{},
+		chunks:     []chunk{{stem: builtName(entry), modules: []string{entry}, reexport: -1}},
+		chunkOf:    map[string]int{},
+		pageChunks: 1,
+		started:    map[string]int{},
+		loads:      map[string][]int{},
+		ids:        map[string]string{},
 	}
 	for _, key := range page {
 		made.chunkOf[key] = 0
@@ -246,9 +275,10 @@ func plan(meta *metaInputs, entry string, awaits map[string]bool) (*splitPlan, b
 			made.chunkOf[key] = 1
 		}
 		made.chunks[0].before = []int{1}
-		made.page[1] = true
+		made.chunks[0].ahead = made.ahead(meta, entry, nil, made.chunks[0].before)
+		made.pageChunks = 2
 	}
-	pageChunks := len(made.chunks)
+	pageChunks := made.pageChunks
 	// Runs of modules with the same users, in the order of their first
 	// user's, cut where any user runs another module between two of them.
 	groups := map[string][]string{}
@@ -292,10 +322,11 @@ func plan(meta *metaInputs, entry string, awaits map[string]bool) (*splitPlan, b
 		made.chunks[own].namespaces = append(made.chunks[own].namespaces, start)
 		if us := users[start]; len(us) == 1 && us[0] == start {
 			made.chunks[own].before = runs[:len(runs)-1]
+			made.chunks[own].ahead = made.ahead(meta, start, inPage, made.chunks[own].before)
 			made.started[start] = own
 			continue
 		}
-		made.chunks = append(made.chunks, chunk{stem: udone + "/" + builtName(start), before: runs, reexport: own})
+		made.chunks = append(made.chunks, chunk{stem: udone + "/" + builtName(start), before: runs, ahead: made.ahead(meta, start, inPage, runs), reexport: own})
 		made.started[start] = len(made.chunks) - 1
 	}
 	// What other chunks need of each chunk.
@@ -337,11 +368,52 @@ func sortChunks(made *splitPlan, n int) {
 	}
 }
 
+// ahead is, for each chunk of before, the packages that root, which runs the
+// chunks of before in that order, runs before that chunk's first module and
+// after the modules of the chunks before it: see chunk.ahead. It does not
+// enter the modules in skip, which have run.
+func (p *splitPlan) ahead(meta *metaInputs, root string, skip map[string]bool, before []int) [][]string {
+	ahead := make([][]string, len(before))
+	var pending []string
+	seen := map[string]bool{}
+	var visit func(string)
+	visit = func(key string) {
+		if seen[key] || skip[key] {
+			return
+		}
+		seen[key] = true
+		for _, imp := range meta.Inputs[key].Imports {
+			switch {
+			case imp.Kind != "import-statement":
+			case imp.External && isPackage(imp.Path):
+				if !seen[imp.Path] {
+					seen[imp.Path] = true
+					pending = append(pending, imp.Path)
+				}
+			case !imp.External && appModule(imp.Path):
+				visit(imp.Path)
+			}
+		}
+		// key runs now, after the packages pending.
+		if i := slices.Index(before, p.chunkOf[key]); i >= 0 {
+			ahead[i] = append(ahead[i], pending...)
+		}
+		pending = nil
+	}
+	visit(root)
+	return ahead
+}
+
+// page reports whether chunk k is one of the page's.
+func (p *splitPlan) page(k int) bool {
+	return k < p.pageChunks
+}
+
 // bundles reports whether an import() in chunk k of a module of chunk owner
 // stays in k, as esbuild bundles it: in one of the page's chunks, which have
 // run whole before any import() returns, of a module of the same chunk.
 func (p *splitPlan) bundles(k, owner int) bool {
-	return k == owner && p.page[k]
+	return k == owner && p.page(k)
 }
 
 // exportNames reads, for each module, the names it exports itself and the
@@ -422,7 +494,10 @@ func (s *splitter) entryCode(k int) string {
 		quoted, _ := json.Marshal(v) // not actionable: a string always marshals
 		return string(quoted)
 	}
-	for _, before := range c.before {
+	for i, before := range c.before {
+		for _, specifier := range c.ahead[i] {
+			b.WriteString("import " + quote(specifier) + ";\n")
+		}
 		b.WriteString("import " + quote(s.specifier(before)) + ";\n")
 	}
 	if c.reexport >= 0 {
@@ -437,11 +512,7 @@ func (s *splitter) entryCode(k int) string {
 	if len(c.sheets) > 0 {
 		b.WriteString("import " + quote(sheetsMark+strconv.Itoa(k)) + ";\n")
 	}
-	for i, key := range c.modules {
-		if k == 0 && i == 0 {
-			b.WriteString("export * from " + quote("./"+key) + ";\n")
-			continue
-		}
+	for _, key := range c.modules {
 		b.WriteString("import " + quote("./"+key) + ";\n")
 	}
 	for _, key := range c.exports {
@@ -474,36 +545,53 @@ func (s *splitter) refCode(key string) string {
 	return code
 }
 
-// sheetsCode loads the style sheets of chunk k, each unless the page has it
-// already, and waits for them, so that the chunk's modules run once the page
-// is styled for them, as the page's own do.
-func sheetsCode(sheets []string) string {
+// sheetURLs is the style sheets, the app's relative to the app or, after
+// packageSheet, a package's by its specifier, as the strings of a JS array
+// that the chunk's code gives sheetLink: each the URL of an app's sheet, or a
+// mark that split replaces with the URL and the integrity of a package's.
+func sheetURLs(sheets []string) []string {
 	var urls []string
-	var b strings.Builder
 	for _, sheet := range sheets {
+		mark := sheetMark + sheet
 		if specifier, ok := strings.CutPrefix(sheet, packageSheet); ok {
-			quoted, _ := json.Marshal(packageSheetMark + specifier) // not actionable: a string always marshals
-			b.WriteString("import " + string(quoted) + ";\n")
-			continue
+			mark = packageSheetMark + specifier
 		}
-		quoted, _ := json.Marshal(sheetMark + sheet) // not actionable: a string always marshals
+		quoted, _ := json.Marshal(mark) // not actionable: a string always marshals
 		urls = append(urls, string(quoted))
 	}
-	if len(urls) > 0 {
-		b.WriteString(`await Promise.all([` + strings.Join(urls, ",") + `].map((u) => {
-  const href = new URL(u, import.meta.url).href;
-  for (const l of document.querySelectorAll('link[rel="stylesheet"]')) {
-    if (l.href === href) return l.sheet ? undefined : new Promise((done) => { l.addEventListener("load", done); l.addEventListener("error", done); });
-  }
-  const link = document.createElement("link");
-  link.rel = "stylesheet";
-  link.href = href;
-  document.head.append(link);
-  return new Promise((done) => { link.onload = link.onerror = done; });
-}));
-`)
+	return urls
+}
+
+// sheetLink is a function that links the style sheet s, a URL relative to
+// the chunk or a URL and the integrity it must have, unless the page links it
+// already, and returns the link. The link notes in data-udone whether it
+// loaded or failed, so that a chunk that finds it later can tell.
+const sheetLink = `(s)=>{const[u,integrity]=typeof s=="string"?[s,""]:s;const href=new URL(u,import.meta.url).href;` +
+	`let l=[...document.querySelectorAll('link[rel="stylesheet"]')].find(l=>l.href===href);if(l)return l;` +
+	`l=document.createElement("link");l.rel="stylesheet";if(integrity){l.integrity=integrity;l.crossOrigin="anonymous"}l.href=href;` +
+	`l.addEventListener("load",()=>{l.dataset.udone="load"});l.addEventListener("error",()=>{l.dataset.udone="error"});` +
+	`document.head.append(l);return l}`
+
+// sheetsCode links the style sheets of a chunk, in order, each unless the page
+// has it already, and waits for them, so that the chunk's modules run once
+// the page is styled for them, as the page's own do. A sheet that fails to
+// load fails the chunk, so that the import() rejects rather than waits.
+func sheetsCode(sheets []string) string {
+	if len(sheets) == 0 {
+		return ""
 	}
-	return b.String()
+	return `const link = ` + sheetLink + `;
+await Promise.all([` + strings.Join(sheetURLs(sheets), ",") + `].map((s) => {
+  const l = link(s);
+  if (l.sheet || l.dataset.udone === "load") return undefined;
+  const failed = () => new Error("udone: could not load the style sheet " + l.href);
+  if (l.dataset.udone === "error") return Promise.reject(failed());
+  return new Promise((done, fail) => {
+    l.addEventListener("load", done);
+    l.addEventListener("error", () => fail(failed()));
+  });
+}));
+`
 }
 
 // importerChunk is the chunk whose build args comes from.
@@ -549,23 +637,20 @@ func (s *splitter) loadCall(key string) string {
 
 // lazyLoad is what an import() of a lazy module starts loading at once.
 type lazyLoad struct {
-	// sheets are the app's style sheets of the chunks it runs, relative to
-	// the app.
+	// sheets are the style sheets of the chunks it runs, in order: the
+	// app's relative to the app, or, after packageSheet, a package's by its
+	// specifier.
 	sheets []string
 	// modules are the specifiers of those chunks, but the one it imports,
 	// and of the packages they import.
 	modules []string
 }
 
-// lazyLoad is what an import() of the lazy module key starts loading at once.
-func (s *splitter) lazyLoad(key string) lazyLoad {
+// toLoad is what an import() of the lazy module key starts loading at once.
+func (s *splitter) toLoad(key string) lazyLoad {
 	var load lazyLoad
 	for _, k := range s.plan.loads[key] {
-		for _, sheet := range s.plan.chunks[k].sheets {
-			if !strings.HasPrefix(sheet, packageSheet) {
-				load.sheets = append(load.sheets, sheet)
-			}
-		}
+		load.sheets = append(load.sheets, s.plan.chunks[k].sheets...)
 		if k != s.plan.started[key] {
 			load.modules = append(load.modules, s.specifier(k))
 		}
@@ -583,14 +668,18 @@ func (s *splitter) lazyLoad(key string) lazyLoad {
 // package files the import() reaches that the page has not loaded, below dir:
 // declared with their hashes, as the page declares its own. A specifier that
 // names one of them, or one the page declares, is left out.
-func loadArgs(load lazyLoad, sheets map[string]string, packages *importmap.Map, prefix, dir string, files []string) string {
+func loadArgs(load lazyLoad, sheets map[string]string, packages *importmap.Map, prefix, dir string, files []string) (string, error) {
 	quote := func(v string) string {
 		quoted, _ := json.Marshal(v) // not actionable: a string always marshals
 		return string(quoted)
 	}
 	var urls, modules, preloads []string
 	for _, sheet := range load.sheets {
-		urls = append(urls, quote(relativeURL(dir, builtSheet(sheets, sheet))))
+		url, err := sheetURL(sheets, packages, prefix, dir, sheet)
+		if err != nil {
+			return "", err
+		}
+		urls = append(urls, url)
 	}
 	for _, specifier := range load.modules {
 		if file, ok := packages.Imports[specifier]; ok && (slices.Contains(files, file) || slices.Contains(packages.Preload, file)) {
@@ -601,28 +690,39 @@ func loadArgs(load lazyLoad, sheets map[string]string, packages *importmap.Map, 
 	for _, file := range files {
 		preloads = append(preloads, `[`+quote(relativeURL(dir, prefix+file))+`,`+quote(packages.Integrity[file])+`]`)
 	}
-	return `[` + strings.Join(urls, ",") + `],[` + strings.Join(modules, ",") + `],[` + strings.Join(preloads, ",") + `]`
+	return `[` + strings.Join(urls, ",") + `],[` + strings.Join(modules, ",") + `],[` + strings.Join(preloads, ",") + `]`, nil
 }
 
-// builtSheet is the file, relative to the output, written for the app's style
-// sheet named, relative to the app, in sheets.
-func builtSheet(sheets map[string]string, sheet string) string {
-	if built, ok := sheets[sheet]; ok {
-		return built
+// sheetURL is what a chunk written into dir, relative to the output, gives
+// sheetLink for the style sheet sheet: the URL of the file written for an
+// app's, relative to the app, in sheets; or, after packageSheet, the URL of a
+// package's, by its specifier in packages, below prefix, and its integrity.
+func sheetURL(sheets map[string]string, packages *importmap.Map, prefix, dir, sheet string) (string, error) {
+	if specifier, ok := strings.CutPrefix(sheet, packageSheet); ok {
+		file, integrity, ok := packages.Style(specifier)
+		if !ok {
+			return "", fmt.Errorf("%s is no style sheet of js.importmap.json; run udone tidy", specifier)
+		}
+		link, _ := json.Marshal([]string{relativeURL(dir, prefix+file), integrity}) // not actionable: strings always marshal
+		return string(link), nil
 	}
-	return sheet
+	built, ok := sheets[sheet]
+	if !ok {
+		return "", fmt.Errorf("%s: no file was written for this style sheet", sheet)
+	}
+	quoted, _ := json.Marshal(relativeURL(dir, built)) // not actionable: a string always marshals
+	return string(quoted), nil
 }
 
 // loadHelper names, in a chunk, the function that loadCall calls; loadCode
 // defines it.
 const loadHelper = "__udoneLoad"
 
-// loadCode links each style sheet of sheets the page does not have, and
-// declares up front each module of modules, by specifier, and each of files,
-// by URL and hash.
-const loadCode = `const ` + loadHelper + `=(sheets,modules,files)=>{` +
-	`for(const u of sheets){const href=new URL(u,import.meta.url).href;` +
-	`if(![...document.querySelectorAll('link[rel="stylesheet"]')].some(l=>l.href===href)){const l=document.createElement("link");l.rel="stylesheet";l.href=href;document.head.append(l)}}` +
+// loadCode links each style sheet of sheets the page does not have, in
+// order, as sheetLink does, and declares up front each module of modules, by
+// specifier, and each of files, by URL and hash.
+const loadCode = `const ` + loadHelper + `=(sheets,modules,files)=>{const link=` + sheetLink + `;` +
+	`for(const s of sheets)link(s);` +
 	`const preload=(href,integrity)=>{const l=document.createElement("link");l.rel="modulepreload";l.href=href;if(integrity)l.integrity=integrity;document.head.append(l)};` +
 	`if(typeof import.meta.resolve=="function")for(const m of modules)preload(import.meta.resolve(m));` +
 	`for(const[u,integrity]of files)preload(new URL(u,import.meta.url).href,integrity)};`
@@ -679,9 +779,9 @@ func splitStyles(meta *metaInputs, made *splitPlan, entry string) (page []string
 		}
 		return sheets
 	}
-	page = collect([]string{entry}, func(key string) bool { return made.page[made.chunkOf[key]] }, nil)
+	page = collect([]string{entry}, func(key string) bool { return made.page(made.chunkOf[key]) }, nil)
 	for k, c := range made.chunks {
-		if !made.page[k] {
+		if !made.page(k) {
 			chunks[k] = collect(c.modules, func(key string) bool { return made.chunkOf[key] == k }, page)
 		}
 	}
@@ -690,7 +790,8 @@ func splitStyles(meta *metaInputs, made *splitPlan, entry string) (page []string
 
 // split builds the page as chunks, by plan: see plan. Each chunk is named by
 // its content, as the other files bundle writes, and the chunks import each
-// other through the import map, by made.mapped.
+// other through the import map, by made.mapped. name names them once they
+// are whole.
 func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, entry string, meta *metaInputs, made *bundled) (bool, error) {
 	p, ok := plan(meta, entry, made.awaits)
 	if !ok {
@@ -703,6 +804,33 @@ func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, ent
 	names, stars, err := exportNames(ctx, c, env, appDir, outDir, exported)
 	if err != nil {
 		return false, err
+	}
+	// A chunk that imports a module of another re-exports, as refCode
+	// writes, what it exports all of from the modules it names: those must
+	// give their exports to other chunks too, and so on.
+	for next := exported; len(next) > 0; {
+		var found []string
+		for _, key := range next {
+			for _, star := range stars[key] {
+				if target, ok := meta.starTarget(key, star); ok && !slices.Contains(found, target) {
+					if _, named := names[target]; !named {
+						found = append(found, target)
+					}
+				}
+			}
+		}
+		slices.Sort(found)
+		moreNames, moreStars, err := exportNames(ctx, c, env, appDir, outDir, found)
+		if err != nil {
+			return false, err
+		}
+		maps.Copy(names, moreNames)
+		maps.Copy(stars, moreStars)
+		for _, key := range found {
+			k := p.chunkOf[key]
+			p.chunks[k].exports = append(p.chunks[k].exports, key)
+		}
+		next = found
 	}
 	pageSheets, sheets := splitStyles(meta, p, entry)
 	for k := range p.chunks {
@@ -747,7 +875,7 @@ func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, ent
 			key := lazyImport.FindStringSubmatch(found)[1]
 			if _, ok := p.started[key]; ok {
 				loads = true
-				made.loads[key] = s.lazyLoad(key)
+				made.loads[key] = s.toLoad(key)
 				return s.loadCall(key)
 			}
 			// A module of the page's chunks, which the page has loaded.
@@ -759,9 +887,9 @@ func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, ent
 		codes[k] = relativePaths(code, path.Dir(ch.stem))
 	}
 	for k, ch := range p.chunks {
-		made.unnamed = append(made.unnamed, unnamedChunk{stem: ch.stem, specifier: s.specifier(k), code: codes[k], page: p.page[k]})
+		made.unnamed = append(made.unnamed, unnamedChunk{stem: ch.stem, specifier: s.specifier(k), code: codes[k], page: p.page(k)})
 	}
-	made.entries[entry] = p.chunks[0].stem // until name names it
+	made.unnamed[0].entry = entry
 	made.styles = pageSheets
 	return true, nil
 }
@@ -775,38 +903,53 @@ type unnamedChunk struct {
 	code      string
 	// page is whether it is one of the page's chunks.
 	page bool
+	// entry is, for the page's first chunk, the entry it is written for,
+	// relative to the app.
+	entry string
 }
 
 // name gives the chunks split made their names, by their content, once that
 // is whole: the URLs of the app's style sheets they load, in sheets, the
-// files written for them by their names relative to the app, and those of the
-// package files below prefix, by their names in packages, with their hashes,
-// that each import() of a lazy module declares, the record's Lazy for it.
-func (b *bundled) name(sheets map[string]string, packages *importmap.Map, prefix string) {
+// files written for them by their names relative to the app; those of the
+// packages' style sheets, by the specifiers in packages, below prefix, with
+// their hashes; and those of the package files below prefix, by their names
+// in packages, with their hashes, that each import() of a lazy module
+// declares, the record's Lazy for it.
+func (b *bundled) name(sheets map[string]string, packages *importmap.Map, prefix string) error {
 	for k, ch := range b.unnamed {
 		dir := path.Dir(ch.stem)
+		var err error
 		code := sheetMarked.ReplaceAllStringFunc(ch.code, func(found string) string {
-			quoted, _ := json.Marshal(relativeURL(dir, builtSheet(sheets, sheetMarked.FindStringSubmatch(found)[1]))) // not actionable: a string always marshals
-			return string(quoted)
+			url, e := sheetURL(sheets, packages, prefix, dir, sheetMarked.FindStringSubmatch(found)[1])
+			err = cmp.Or(err, e)
+			return url
+		})
+		code = packageSheetMarked.ReplaceAllStringFunc(code, func(found string) string {
+			url, e := sheetURL(sheets, packages, prefix, dir, packageSheet+packageSheetMarked.FindStringSubmatch(found)[1])
+			err = cmp.Or(err, e)
+			return url
 		})
 		code = loadMarked.ReplaceAllStringFunc(code, func(found string) string {
 			key := loadMarked.FindStringSubmatch(found)[1]
-			return loadArgs(b.loads[key], sheets, packages, prefix, dir, packages.Lazy[key])
+			args, e := loadArgs(b.loads[key], sheets, packages, prefix, dir, packages.Lazy[key])
+			err = cmp.Or(err, e)
+			return args
 		})
+		if err != nil {
+			return err
+		}
 		file := contentName(ch.stem, code)
 		b.files[file] = code
 		b.mapped[ch.specifier] = file
 		switch {
 		case k == 0:
-			b.script = file
-			for entry := range b.entries {
-				b.entries[entry] = file
-			}
+			b.script, b.entries[ch.entry] = file, file
 		case ch.page:
 			b.preload = append(b.preload, file)
 		}
 	}
 	b.unnamed = nil
+	return nil
 }
 
 // specifier is what other chunks import chunk k by.
@@ -826,9 +969,6 @@ func (s *splitter) setup(b api.PluginBuild, appDir string) {
 	})
 	b.OnResolve(api.OnResolveOptions{Filter: `^` + regexp.QuoteMeta(chunkSpecifier)}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 		return api.OnResolveResult{Path: args.Path, External: true}, nil
-	})
-	b.OnResolve(api.OnResolveOptions{Filter: `^` + regexp.QuoteMeta(packageSheetMark)}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-		return api.OnResolveResult{Path: strings.TrimPrefix(args.Path, packageSheetMark), External: true}, nil
 	})
 	b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: chunkEntryNamespace}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 		k, err := strconv.Atoi(args.Path)

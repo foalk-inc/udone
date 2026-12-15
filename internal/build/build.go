@@ -117,7 +117,9 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	}
 	// The chunks name the sheets and package files they load, which only
 	// now have their names.
-	scripts.name(sheets, packages, "./"+dir)
+	if err := scripts.name(sheets, packages, "./"+dir); err != nil {
+		return nil, err
+	}
 	if err := scripts.write(outDir); err != nil {
 		return nil, err
 	}
@@ -230,7 +232,7 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 // what imports it by that.
 func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir string, scripts *bundled) (page []byte, hashed map[string]string, err error) {
 	written := map[string]string{} // output file -> the app file it came from
-	for entry := range scripts.entries {
+	for _, entry := range scripts.entryNames() {
 		// bundle names the entry's file by its content, but the entry's
 		// import.meta.url names where its module would be, as src/main.js, and
 		// nothing else may be written there.
