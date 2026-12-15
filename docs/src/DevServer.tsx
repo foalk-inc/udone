@@ -11,6 +11,15 @@ const hot = `if (import.meta.hot) {
   import.meta.hot.invalidate(); // fall back to a full reload
 }`;
 
+const proxyConfig = `{
+  "udone": {
+    "proxy": {
+      "/api": "http://127.0.0.1:8080",
+      "/ws": "$DEV_WS_BASE"
+    }
+  }
+}`;
+
 export default function DevServer() {
   return (
     <>
@@ -36,6 +45,41 @@ export default function DevServer() {
         the browser loads them from the CDN. Either way, each file is checked against its hash.
       </p>
       <CodeBlock code={urls} label="Package URLs" />
+
+      <h2 data-since="0.5.0">Proxy to a backend</h2>
+      <p data-since="0.5.0">
+        <code>udone.proxy</code> in <code>package.json</code> sends the requests whose path starts
+        with a prefix to a backend, as Vite's <code>server.proxy</code> does, so the app fetches{" "}
+        <code>/api/users</code> on its own origin and the backend needs no CORS in development.
+      </p>
+      <div data-since="0.5.0">
+        <CodeBlock code={proxyConfig} label="package.json" />
+      </div>
+      <ul data-since="0.5.0">
+        <li>
+          The path and query are kept: <code>/api/users?page=2</code> goes to{" "}
+          <code>http://127.0.0.1:8080/api/users?page=2</code>. The longest prefix wins, and a prefix
+          matches as text, so <code>/api</code> takes <code>/apix</code> too.
+        </li>
+        <li>
+          Any method goes, and WebSocket upgrades pass through. The backend gets its own{" "}
+          <code>Host</code>, as with Vite's <code>changeOrigin</code>, and the page's in{" "}
+          <code>X-Forwarded-Host</code>.
+        </li>
+        <li>
+          A target is an origin, <code>http</code> or <code>https</code>, with no path. One written
+          {" "}
+          <code>"$NAME"</code> is that environment variable, so one checkout can point at different
+          backends; while it is unset or empty, its prefix is not proxied.
+        </li>
+        <li>
+          A prefix may not take <code>/src/</code> or <code>/@udone/</code>, which dev serves itself.
+          When the backend does not answer, the request gets a 502 that says so.
+        </li>
+        <li>
+          Only <code>dev</code> proxies; <code>build</code> ignores it.
+        </li>
+      </ul>
 
       <h2>HMR</h2>
       <p>
