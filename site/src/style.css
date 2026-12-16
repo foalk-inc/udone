@@ -598,6 +598,10 @@ code {
   color: var(--text-dim);
 }
 
+.milestones-end {
+  height: 6rem;
+}
+
 /* ---------- Feature cards ---------- */
 .features {
   margin: 2.5rem 0 0;

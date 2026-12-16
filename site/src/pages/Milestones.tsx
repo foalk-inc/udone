@@ -110,7 +110,7 @@ const milestones: readonly Milestone[] = [
     ],
   },
   {
-    title: "Next",
+    title: "0.7.0",
     status: "Being designed",
     summary: "The rest of frontend work, without Node.js.",
     items: [
@@ -181,6 +181,7 @@ export default function Milestones() {
           </section>
         )}
       </For>
+      <div class="milestones-end" />
     </>
   );
 }
