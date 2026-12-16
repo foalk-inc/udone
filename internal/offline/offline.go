@@ -20,5 +20,9 @@ var _ http.RoundTripper = Transport{}
 
 // RoundTrip refuses req. net/http says which URL it was.
 func (Transport) RoundTrip(req *http.Request) (*http.Response, error) {
-	return nil, fmt.Errorf("%w, and this is not in the cache", Err)
+	err := fmt.Errorf("%w, and this is not in the cache", Err)
+	if req.Body != nil {
+		err = errors.Join(err, req.Body.Close())
+	}
+	return nil, err
 }

@@ -624,7 +624,10 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 			if strings.HasPrefix(imp.Original, ".") {
 				// A browser loads the file as written, without trying
 				// extensions or index files as esbuild did.
-				if written := path.Join(path.Dir(file), imp.Original); inPackage && written != imp.Path {
+				if written := path.Join(path.Dir(file), imp.Original); inPackage && (written != imp.Path || strings.HasSuffix(imp.Original, "/")) {
+					if imp.Original == "." || imp.Original == ".." || strings.HasSuffix(imp.Original, "/") || strings.HasSuffix(imp.Original, "/.") || strings.HasSuffix(imp.Original, "/..") {
+						return nil, fmt.Errorf("%s imports %q, a directory URL ending in \"/\", which an import map cannot redirect to %s", shown, imp.Original, imp.Path)
+					}
 					from, err := versioned(written)
 					if err != nil {
 						return nil, err
@@ -866,6 +869,16 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 	inputs := make(map[string]bool, len(meta.Inputs))
 	for file := range meta.Inputs {
 		inputs[file] = true
+	}
+	for _, file := range slices.Sorted(maps.Keys(inputs)) {
+		if compat.IsTest(file) {
+			continue
+		}
+		for _, imp := range meta.Inputs[file].Imports {
+			if !imp.External && compat.IsTest(imp.Path) {
+				return nil, fmt.Errorf("%s imports %q, which is a test: tests are not part of the app", file, imp.Original)
+			}
+		}
 	}
 	app := &App{Imports: found, Files: inputs}
 	app.Names, app.Whole = importedNames(result.OutputFiles, inputs, found)

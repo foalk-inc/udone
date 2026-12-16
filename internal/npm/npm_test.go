@@ -2,6 +2,7 @@ package npm_test
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -96,6 +97,18 @@ func TestClient_FetchTypes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "export type V3 = 3;", string(content), "of two versions the newest is kept")
 	assert.FileExists(t, filepath.Join(tree, "greet", "index.js"))
+}
+
+func TestClient_FetchTypes_RequiresFetchFirst(t *testing.T) {
+	cache := t.TempDir()
+	missingTree := filepath.Join(cache, "missing-tree")
+	unist, _ := npmtest.Package(t, "@types/unist", "3.0.3", map[string]string{"index.d.ts": "export type V3 = 3;"})
+	client := npm.NewClient("", nil, 0, t.TempDir(), slog.New(slog.DiscardHandler))
+
+	err := client.FetchTypes(t.Context(), cache, missingTree, []npm.Package{unist})
+
+	assert.Error(t, err)
+	assert.NoDirExists(t, missingTree, "FetchTypes must not create pkgDir before Fetch")
 }
 
 func TestClient_Fetch_Integrity(t *testing.T) {
