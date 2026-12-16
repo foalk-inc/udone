@@ -2,8 +2,8 @@
 // not take:
 //
 //   - as TypeScript resolves them with moduleResolution "bundler", without
-//     the extension, naming a folder for its index file, or through the
-//     aliases declared in package.json. udone compiles TypeScript, and
+//     the extension, naming a folder for its index file, from src through
+//     @/, or from the app's root (/src/...). udone compiles TypeScript, and
 //     resolves its imports as TypeScript does, with no plugin.
 //   - of a style sheet, as bundlers allow, which adds it to the page. It is
 //     rewritten to a module beside the sheet that adds it once, however many
