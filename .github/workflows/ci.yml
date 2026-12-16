@@ -155,8 +155,8 @@ jobs:
       # Catches what only a browser sees, such as a module that loads twice (#242).
       - name: the built apps render in a browser, without an uncaught error
         run: |
-          # Each app has a port of its own: on one origin, Chrome's cache gave
-          # later apps an earlier one's page.
+          # Each app has a port of its own: on one, later apps were given an
+          # earlier one's page.
           port=8765
           render() {
             port=$((port + 1))
@@ -167,15 +167,10 @@ jobs:
               --user-data-dir="$RUNNER_TEMP/chrome" --enable-logging=stderr --v=0 \
               --virtual-time-budget=10000 --dump-dom "http://127.0.0.1:$port/" \
               > "$RUNNER_TEMP/dom.html" 2> "$RUNNER_TEMP/chrome.log"
-            echo "$1: $(wc -c < "$RUNNER_TEMP/dom.html") bytes, fallback $(grep -c 'class="fallback"' "$RUNNER_TEMP/dom.html" || true)" # TEMP
             kill $!
             wait $! || true
             if grep 'CONSOLE.*Uncaught' "$RUNNER_TEMP/chrome.log"; then
               echo "::error::$1 throws when it loads"
-              return 1
-            fi
-            if ! grep -Eq 'id="root"[^>]*>[[:space:]]*<' "$RUNNER_TEMP/dom.html"; then
-              echo "::error::$1 renders nothing in #root"
               return 1
             fi
             # The site's #root holds plain HTML for readers without JavaScript,
@@ -184,9 +179,11 @@ jobs:
               echo "::error::$1 still shows its fallback: the app did not run"
               return 1
             fi
+            if ! grep -Eq 'id="root"[^>]*>[[:space:]]*<' "$RUNNER_TEMP/dom.html"; then
+              echo "::error::$1 renders nothing in #root"
+              return 1
+            fi
           }
-          find "$RUNNER_TEMP/site" -name "*.js" -delete # TEMP: a site whose app never runs
-          find "$RUNNER_TEMP/site" -name "*.js" | wc -l; grep -c fallback "$RUNNER_TEMP/site/index.html" || true # TEMP
           for app in react preact solid demo-react demo-preact demo-solid site docs play; do
             render "$RUNNER_TEMP/$app"
           done
