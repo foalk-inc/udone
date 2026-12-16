@@ -35,6 +35,9 @@ export default function SiteHeader() {
             <a href="https://docs.udone.dev/">Docs</a>
           </li>
           <li>
+            <a href="/milestones">Milestones</a>
+          </li>
+          <li>
             <a href="https://play.udone.dev/">Playground</a>
           </li>
           <li>
