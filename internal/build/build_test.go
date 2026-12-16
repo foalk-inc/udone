@@ -1398,7 +1398,7 @@ func TestBuild_SheetFaces(t *testing.T) {
 			link:    `</script><link rel="stylesheet" href="./FACES">$`,
 		},
 		"a face that blocks": {
-			page:    `<html><head><link rel="stylesheet" href="/src/style.css"><!-- importmap --></head><body><script type="module" src="/src/main.tsx"></script></body></html>`,
+			page:    `<html><head><link rel="stylesheet" href="/src/style.css"><!-- importmap --></head><body><p>x</p><script type="module" src="/src/main.tsx"></script></body></html>`,
 			main:    `console.log(1);`,
 			display: "block",
 			linked:  "/*! greet license */@font-face{font-family:g;src:url(../udone/npm/DIR/greet/1.0.0/font.woff2);font-display:block}p{color:red}\n",
