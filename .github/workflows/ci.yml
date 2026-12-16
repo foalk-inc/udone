@@ -25,19 +25,19 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-${{ runner.os }}-1.95-${{ hashFiles('Cargo.lock') }}
-      - run: rustup toolchain install 1.95 --profile minimal --target wasm32-wasip1 --component rustfmt,clippy
+          key: cargo-${{ runner.os }}-1.100-${{ hashFiles('Cargo.lock') }}
+      - run: rustup toolchain install 1.100 --profile minimal --target wasm32-wasip1 --component rustfmt,clippy
       - name: Format
-        run: cargo +1.95 fmt --check
+        run: cargo +1.100 fmt --check
       - name: Lint
-        run: cargo +1.95 clippy --locked --target wasm32-wasip1 --all-targets -- -D warnings
+        run: cargo +1.100 clippy --locked --target wasm32-wasip1 --all-targets -- -D warnings
       # Tests run as WASM, the way the code is used, with wazero as the runner.
       - name: Test
         env:
           CARGO_TARGET_WASM32_WASIP1_RUNNER: go run github.com/tetratelabs/wazero/cmd/wazero run # the version in go.mod
-        run: cargo +1.95 test --locked --target wasm32-wasip1
+        run: cargo +1.100 test --locked --target wasm32-wasip1
       - name: Build
-        run: cargo +1.95 build --locked --release --target wasm32-wasip1
+        run: cargo +1.100 build --locked --release --target wasm32-wasip1
       - if: github.event_name == 'push' && steps.cargo.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -69,7 +69,7 @@ jobs:
           restore-keys: go-${{ runner.os }}-
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.13.1
+          version: v2.16.0
 
   go:
     needs: wasm
