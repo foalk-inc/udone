@@ -3,6 +3,7 @@ package compat
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,19 +11,26 @@ import (
 )
 
 // On Windows, t.TempDir() may be named in the 8.3 short form, which Real must
-// keep as it is: filepath.EvalSymlinks would not.
+// keep as it is: filepath.EvalSymlinks would not. Elsewhere the two agree;
+// on macOS t.TempDir() is under /var, a link to /private/var.
 func TestReal_KeepsSpelling(t *testing.T) {
 	dir := t.TempDir()
+	want, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	if runtime.GOOS == "windows" {
+		want = filepath.Clean(dir)
+	}
 
-	assert.Equal(t, filepath.Clean(dir), Real(dir))
+	assert.Equal(t, want, Real(dir))
 }
 
 func TestReal_FollowsLinks(t *testing.T) {
-	target := t.TempDir()
+	dir := t.TempDir()
 	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(target, link); err != nil {
+	if err := os.Symlink(dir, link); err != nil {
 		t.Skip("cannot make a link here:", err)
 	}
+	target := Real(dir) // t.TempDir() itself may be reached through a link
 
 	tests := map[string]struct {
 		path string
