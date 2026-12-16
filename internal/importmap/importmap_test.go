@@ -256,6 +256,12 @@ func TestMake_CommonJS(t *testing.T) {
 		assert.ErrorContains(t, err, `unknown plugin "comonjs"`)
 	})
 
+	t.Run("a plugin of 0.4.0 that udone has built in", func(t *testing.T) {
+		_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, []string{importmap.CommonJSPlugin, "css-import"})
+
+		assert.EqualError(t, err, `package.json: udone does what the css-import plugin did with no plugin since 0.5.0 (a module imports a style sheet); take "css-import" out of udone.plugins`)
+	})
+
 	t.Run("with the plugin", func(t *testing.T) {
 		made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, []string{importmap.CommonJSPlugin})
 

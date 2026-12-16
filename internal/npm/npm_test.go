@@ -254,6 +254,29 @@ func TestManifest_ViteTools(t *testing.T) {
 	assert.Equal(t, []string{"@preact/preset-vite", "@tailwindcss/vite", "@vitejs/plugin-react", "vite", "vite-plugin-solid", "vite-tsconfig-paths"}, m.ViteTools())
 }
 
+func TestManifest_Gone(t *testing.T) {
+	tests := map[string]struct {
+		content string
+		want    []string
+	}{
+		"as 0.4.0 wrote it": {
+			content: `{"udone": {"plugins": ["react"], "tsconfig": true, "compilerOptions": {"paths": {"@/*": ["./src/*"]}}}}`,
+			want:    []string{"udone.compilerOptions", "udone.tsconfig"},
+		},
+		"tsconfig false": {content: `{"udone": {"tsconfig": false}}`, want: []string{"udone.tsconfig"}},
+		"neither":        {content: `{"udone": {"plugins": ["react"]}}`},
+		"no udone field": {content: `{}`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			m, err := npm.ParseManifest([]byte(tt.content))
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.want, m.Gone())
+		})
+	}
+}
+
 func TestManifest_Declares(t *testing.T) {
 	m, err := npm.ParseManifest([]byte(testManifest))
 	require.NoError(t, err)

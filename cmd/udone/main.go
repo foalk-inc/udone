@@ -35,6 +35,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"errors"
@@ -600,6 +601,12 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if tools := declared.ViteTools(); len(tools) > 0 {
 		fmt.Printf("left out Vite's %s; remove them from package.json once done with Vite\n", strings.Join(tools, ", "))
 	}
+	if gone := declared.Gone(); len(gone) > 0 {
+		fmt.Printf("udone no longer reads %s; remove them from package.json\n", strings.Join(gone, " and "))
+	}
+	if writtenByUdone(filepath.Join(appDir, "tsconfig.json")) {
+		fmt.Println("tsconfig.json is the one udone 0.4.0 wrote, which udone no longer reads; delete it, and its line in .gitignore")
+	}
 	if err := replace(lockPath, newLock); err != nil {
 		return err
 	}
@@ -628,6 +635,13 @@ func tailwindPin(ctx context.Context, releases string, declared npm.Manifest, pa
 }
 
 // warn tells the user what in the app makes its page slow.
+// writtenByUdone reports whether the file at path is a tsconfig.json that
+// udone 0.4.0 wrote for the editor, which starts so.
+func writtenByUdone(path string) bool {
+	content, err := os.ReadFile(path)
+	return err == nil && bytes.HasPrefix(content, []byte("// Written by udone"))
+}
+
 func warn(slow []importmap.Slow) {
 	for _, s := range slow {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", s)

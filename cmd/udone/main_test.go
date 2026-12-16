@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -141,6 +142,30 @@ func TestParse_Update(t *testing.T) {
 	assert.ErrorContains(t, err, "udone upgrade")
 	assert.ErrorContains(t, err, "udone tidy -u")
 }
+
+func TestWrittenByUdone(t *testing.T) {
+	tests := map[string]struct {
+		content *string
+		want    bool
+	}{
+		"as 0.4.0 wrote it": {content: ptr("// Written by udone from package.json: set compilerOptions in \"udone\" there.\n{}"), want: true},
+		"the app's own":     {content: ptr(`{"compilerOptions": {"strict": true}}`)},
+		"empty":             {content: ptr("")},
+		"none":              {},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "tsconfig.json")
+			if tt.content != nil {
+				require.NoError(t, os.WriteFile(path, []byte(*tt.content), 0o644))
+			}
+
+			assert.Equal(t, tt.want, writtenByUdone(path))
+		})
+	}
+}
+
+func ptr(s string) *string { return &s }
 
 func TestMissingRuntime(t *testing.T) {
 	tests := map[string]struct {
