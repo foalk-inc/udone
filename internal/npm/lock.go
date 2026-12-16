@@ -56,9 +56,7 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 	}
 	// The specifiers must be the requirements, written as the resolver
 	// writes them.
-	if len(file.Specifiers) != len(reqs) {
-		return nil, nil, false
-	}
+	seenSpecs := map[string]bool{}
 	var roots []string
 	for _, req := range reqs {
 		name, version, ok := splitNameAt(req)
@@ -69,11 +67,16 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 		if !ok {
 			return nil, nil, false
 		}
-		locked, ok := file.Specifiers["npm:"+name+"@"+normalized]
+		specKey := "npm:" + name + "@" + normalized
+		locked, ok := file.Specifiers[specKey]
 		if !ok {
 			return nil, nil, false
 		}
+		seenSpecs[specKey] = true
 		roots = append(roots, name+"@"+locked)
+	}
+	if len(seenSpecs) != len(file.Specifiers) {
+		return nil, nil, false
 	}
 	// How deno_lockfile reads a dependency written as a name alone: the
 	// version of the package of that name, the last one by id.
@@ -134,12 +137,12 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 			return nil, nil, false
 		}
 		seen[name+"@"+version] = true
+		if p.Tarball != nil {
+			return nil, nil, false
+		}
 		var pkg Package
 		pkg.ID, pkg.Name, pkg.Version = id, name, version
 		pkg.Dist.Tarball = defaultTarball(name, version)
-		if p.Tarball != nil {
-			pkg.Dist.Tarball = *p.Tarball
-		}
 		if p.Integrity != nil {
 			pkg.Dist.Integrity = *p.Integrity
 		}
