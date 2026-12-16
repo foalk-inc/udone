@@ -17,8 +17,8 @@ import (
 )
 
 // release serves files as a release's, and returns its URL.
-func release(t *testing.T, files map[string]string) string {
-	t.Helper()
+func release(tb testing.TB, files map[string]string) string {
+	tb.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, ok := files[r.URL.Path[1:]]
 		if !ok {
@@ -26,9 +26,9 @@ func release(t *testing.T, files map[string]string) string {
 			return
 		}
 		_, err := w.Write([]byte(body))
-		assert.NoError(t, err)
+		assert.NoError(tb, err)
 	}))
-	t.Cleanup(server.Close)
+	tb.Cleanup(server.Close)
 	return server.URL
 }
 
@@ -37,10 +37,10 @@ func sums(name, content string) string {
 }
 
 // installed writes content as the binary to upgrade.
-func installed(t *testing.T, content string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "udone")
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o755))
+func installed(tb testing.TB, content string) string {
+	tb.Helper()
+	path := filepath.Join(tb.TempDir(), "udone")
+	require.NoError(tb, os.WriteFile(path, []byte(content), 0o755))
 	return path
 }
 
@@ -57,7 +57,9 @@ func TestRun(t *testing.T) {
 	got, err := os.ReadFile(exe)
 	require.NoError(t, err)
 	assert.Equal(t, "new", string(got))
-	assert.NoFileExists(t, exe+".new")
+	leftover, err := filepath.Glob(exe + ".*.new")
+	require.NoError(t, err)
+	assert.Empty(t, leftover)
 }
 
 func TestRun_AlreadyThatBinary(t *testing.T) {
@@ -115,7 +117,9 @@ func TestRun_Refused(t *testing.T) {
 			got, err := os.ReadFile(exe)
 			require.NoError(t, err)
 			assert.Equal(t, "old", string(got))
-			assert.NoFileExists(t, exe+".new")
+			leftover, err := filepath.Glob(exe + ".*.new")
+			require.NoError(t, err)
+			assert.Empty(t, leftover)
 		})
 	}
 }

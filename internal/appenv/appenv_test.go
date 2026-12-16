@@ -21,7 +21,7 @@ func TestWrite_Read(t *testing.T) {
 	got, err := Read(&b)
 
 	require.NoError(t, err)
-	want.Version = Version
+	want.Version = version
 	assert.Equal(t, want, got)
 }
 

@@ -115,10 +115,6 @@ func Install(file string, binary []byte) (err error) {
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return err
 	}
-	old := file + ".old"
-	if err := os.Remove(old); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
 	next, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".*.new")
 	if err != nil {
 		return err
@@ -137,7 +133,14 @@ func Install(file string, binary []byte) (err error) {
 	if err := os.Chmod(next.Name(), 0o755); err != nil {
 		return err
 	}
+	if renameErr := os.Rename(next.Name(), file); renameErr == nil || runtime.GOOS != "windows" {
+		return renameErr
+	}
 	// A running program cannot be written over on Windows, but it can be renamed.
+	old := file + ".old"
+	if err := os.Remove(old); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	hadOld := false
 	if _, statErr := os.Stat(file); statErr == nil {
 		if err := os.Rename(file, old); err != nil {
