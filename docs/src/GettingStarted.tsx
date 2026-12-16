@@ -80,7 +80,11 @@ export default function GettingStarted() {
         React is published as CommonJS only. Turn on the <code>commonjs</code> plugin in{" "}
         <code>package.json</code>{" "}
         and a small loader runs React's files in the browser as they are published, checked against
-        their hashes; nothing is converted.{" "}
+        their hashes.{" "}
+        <span data-since="0.5.0">
+          With the packages in udone's cache, <code>dev</code> serves React's files as ES modules
+          instead.
+        </span>{" "}
         <span>
           <code>build</code> minifies them and makes them ES modules.
         </span>{" "}
