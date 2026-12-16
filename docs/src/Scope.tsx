@@ -7,6 +7,7 @@ const rules = [
   "No fixes for one particular library. What udone handles follows from a web or npm convention that any package can use.",
   "A different way of running packages is a plugin, which you turn on by name.",
   "What udone decides about your packages is written in js.importmap.json, where you can read it.",
+  "Package code never runs with your machine's rights. udone runs no install scripts and no package code while it resolves, builds or checks; package code runs only in a browser, inside its sandbox.",
   "What does not fit these rules is an error that says why, not a workaround.",
 ] as const;
 
