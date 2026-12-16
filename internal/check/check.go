@@ -285,11 +285,18 @@ func format(app string, diags []*ast.Diagnostic) []string {
 	return lines
 }
 
+// relAppPath is file's path in app, or file if it is not in app.
 func relAppPath(app, file string) string {
+	return relPath(app, file, runtime.GOOS == "windows" || runtime.GOOS == "darwin")
+}
+
+// relPath is relAppPath on a system whose paths fold case or not, so that
+// every system's answer can be tested on any.
+func relPath(app, file string, foldCase bool) string {
 	if rel, ok := strings.CutPrefix(file, app+"/"); ok {
 		return rel
 	}
-	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && len(file) > len(app) && file[len(app)] == '/' && strings.EqualFold(file[:len(app)], app) {
+	if foldCase && len(file) > len(app) && file[len(app)] == '/' && strings.EqualFold(file[:len(app)], app) {
 		return file[len(app)+1:]
 	}
 	return file
