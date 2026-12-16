@@ -5,7 +5,7 @@ import { worktrees, type Single } from "./worktrees.data.ts";
 const reproduce = `go build -o udone ./cmd/udone
 go run ./bench/worktree -udone ./udone -wasm udone-solid.wasm -n 15 -json report.json`;
 
-const rawData = "https://github.com/foalk-inc/udone/blob/main/docs/src/worktrees.data.ts";
+const rawData = "https://github.com/udone-dev/udone/blob/main/docs/src/worktrees.data.ts";
 
 const names: Record<string, string> = {
   udone: "udone",

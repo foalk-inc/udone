@@ -18,8 +18,8 @@ import (
 )
 
 // barrelPackage is a package whose entry re-exports count files, as I0 and on.
-func barrelPackage(t *testing.T, name string, count int, sideEffectsFree bool) npm.Package {
-	t.Helper()
+func barrelPackage(tb testing.TB, name string, count int, sideEffectsFree bool) npm.Package {
+	tb.Helper()
 	manifest := fmt.Sprintf(`{"name":%q,"version":"1.0.0","type":"module","main":"index.js","sideEffects":%t}`, name, !sideEffectsFree)
 	files := map[string]string{"package.json": manifest}
 	var entry strings.Builder
@@ -28,13 +28,14 @@ func barrelPackage(t *testing.T, name string, count int, sideEffectsFree bool) n
 		files[fmt.Sprintf("i%d.js", i)] = "export default 1;"
 	}
 	files["index.js"] = entry.String()
-	p, _ := npmtest.Package(t, name, "1.0.0", files)
+	p, _ := npmtest.Package(tb, name, "1.0.0", files)
 	return p
 }
 
 func TestMake_Slow(t *testing.T) {
-	widget := func(t *testing.T) npm.Package {
-		p, _ := npmtest.Package(t, "widget", "1.0.0", map[string]string{
+	widget := func(tb testing.TB) npm.Package {
+		tb.Helper()
+		p, _ := npmtest.Package(tb, "widget", "1.0.0", map[string]string{
 			"package.json": `{"name":"widget","version":"1.0.0","type":"module","main":"index.js"}`,
 			"index.js":     `import { I1 } from "icons"; export const widget = I1;`,
 		})

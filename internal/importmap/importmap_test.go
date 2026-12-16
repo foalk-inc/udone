@@ -27,7 +27,7 @@ func below(dir string) func(string) string {
 	return func(path string) string { return dir + path }
 }
 
-func TestRecord_Head(t *testing.T) {
+func TestMap_Head(t *testing.T) {
 	made := importmap.Map{
 		Imports: map[string]string{
 			"greet":      "greet@1.0.0/index.js",
@@ -56,7 +56,7 @@ func TestRecord_Head(t *testing.T) {
 	assert.NotContains(t, got, "process", "no package needs the shim")
 }
 
-func TestRecord_Head_Process(t *testing.T) {
+func TestMap_Head_Process(t *testing.T) {
 	made := importmap.Map{Imports: map[string]string{}, Process: true}
 
 	got, err := made.Head(below("https://cdn.test/npm/"), below("/@udone/"), "development")
@@ -469,7 +469,7 @@ func TestProvided(t *testing.T) {
 	}
 }
 
-func TestRecord_Wrapper(t *testing.T) {
+func TestMap_Wrapper(t *testing.T) {
 	made := importmap.Map{
 		Imports:  map[string]string{"old": "old@1.0.0/index.js", "@scope/old/client": "@scope/old@1.0.0/client.js"},
 		CommonJS: []string{"@scope/old/client", "old"},
@@ -505,10 +505,19 @@ func TestRecord_Wrapper(t *testing.T) {
 	assert.False(t, ok, "only CommonJS specifiers have a wrapper")
 }
 
-func TestRecord_Loader(t *testing.T) {
+func TestMap_Loader(t *testing.T) {
 	made := importmap.Map{
-		Integrity: map[string]string{"old@1.0.0/index.js": "sha384-a", "greet@1.0.0/index.js": "sha384-b"},
-		Requires:  map[string]map[string]string{"old@1.0.0/index.js": {"greet": "greet@1.0.0/index.js"}},
+		Integrity: map[string]string{
+			"old@1.0.0/index.js":   "sha384-a",
+			"greet@1.0.0/index.js": "sha384-b",
+			"old@1.0.0/data.json":  "sha384-j",
+		},
+		Requires: map[string]map[string]string{
+			"old@1.0.0/index.js": {
+				"greet":       "greet@1.0.0/index.js",
+				"./data.json": "old@1.0.0/data.json",
+			},
+		},
 	}
 
 	got, err := made.Loader("https://cdn.test/npm/", "development", nil)
@@ -516,9 +525,9 @@ func TestRecord_Loader(t *testing.T) {
 	require.NoError(t, err)
 	config, _, ok := strings.Cut(got, "\n")
 	require.True(t, ok)
-	assert.Equal(t, `const config = {"integrity":{"old@1.0.0/index.js":"sha384-a"},"modules":{},"nodeEnv":"development","prefix":"https://cdn.test/npm/",`+
-		`"requires":{"old@1.0.0/index.js":{"greet":"greet@1.0.0/index.js"}}};`, config,
-		"ES modules load through the import map, which has their hash")
+	assert.Equal(t, `const config = {"integrity":{"old@1.0.0/data.json":"sha384-j","old@1.0.0/index.js":"sha384-a"},"modules":{},"nodeEnv":"development","prefix":"https://cdn.test/npm/",`+
+		`"requires":{"old@1.0.0/index.js":{"./data.json":"old@1.0.0/data.json","greet":"greet@1.0.0/index.js"}}};`, config,
+		"ES modules load through the import map, while required .json files need their hash in the loader")
 	assert.Contains(t, got, "export async function load(")
 }
 
