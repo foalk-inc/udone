@@ -151,7 +151,16 @@ func appFile(b api.PluginBuild, appDir, realApp string, realPath func(string) (s
 // escape appDir through a symlink; realPath is filepath.EvalSymlinks.
 func inApp(appDir, realApp string, realPath func(string) (string, error), file string) (string, bool) {
 	rel, err := filepath.Rel(appDir, file)
-	if err != nil || !filepath.IsLocal(rel) || slices.Contains(strings.Split(filepath.ToSlash(rel), "/"), "node_modules") {
+	if err != nil || !filepath.IsLocal(rel) {
+		// esbuild names what it resolves by its real path, so in an app
+		// reached through a link, the app's files are under realApp (#350).
+		// They are given back under appDir, as the app knows them.
+		if rel, err = filepath.Rel(realApp, file); err != nil || !filepath.IsLocal(rel) {
+			return "", false
+		}
+		file = filepath.Join(appDir, rel)
+	}
+	if slices.Contains(strings.Split(filepath.ToSlash(rel), "/"), "node_modules") {
 		return "", false
 	}
 	realFile, err := realPath(file)
