@@ -830,8 +830,53 @@ code {
   margin: 0.35rem 0 1.25rem;
 }
 
+/* At the foot of the goal: a way onto the road for anyone. */
+.road-idea {
+  display: inline-block;
+  margin-top: 1rem;
+  padding: 0.25rem 0.8rem;
+  border: 1px dashed var(--line-strong);
+  border-radius: 999px;
+  color: var(--text-dim);
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.road-idea:hover {
+  border-color: var(--text);
+  color: var(--text);
+  text-decoration: none;
+}
+
+/* The invitation to shape the road, right after it. */
+.invite {
+  margin-top: 4rem;
+  padding: 2.5rem 1.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background:
+    radial-gradient(30rem 12rem at 0% 0%, color-mix(in srgb, var(--dashi) 30%, transparent), transparent 70%),
+    var(--bg-raised);
+  scroll-margin-top: 6rem;
+}
+
+.invite-title {
+  margin: 0;
+  font-size: clamp(1.6rem, 3.5vw, 2.25rem);
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+}
+
+.invite-lead {
+  max-width: 40rem;
+  margin: 0.75rem 0 1.75rem;
+  color: var(--text-dim);
+  font-size: 1.05rem;
+}
+
 .road-more {
-  margin: 3rem 0 6rem;
+  margin: 2rem 0 6rem;
   color: var(--text-dim);
 }
 
@@ -907,6 +952,10 @@ code {
 
   .road-item p {
     font-size: 0.88rem;
+  }
+
+  .invite {
+    padding: 3rem;
   }
 
   /* Two lines for every summary, so the first cards of each stop line up. */

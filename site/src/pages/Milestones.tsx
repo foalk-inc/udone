@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import ButtonLink from "../components/ButtonLink.tsx";
 import Icon from "../components/Icon.tsx";
 import type { IconName } from "../components/Icon.tsx";
 
@@ -325,10 +326,34 @@ export default function Milestones() {
                     )}
                   </For>
                 </ul>
+                <Show when={milestone.stage === "goal"}>
+                  <a class="road-idea" href="#contribute">
+                    + Your idea
+                  </a>
+                </Show>
               </li>
             )}
           </For>
         </ol>
+        <section id="contribute" class="invite" aria-labelledby="contribute-title">
+          <p class="kicker">Before 1.0</p>
+          <h2 id="contribute-title" class="invite-title">Something you want on the road?</h2>
+          <p class="invite-lead">
+            Features, bug reports and pull requests are welcome. What the team takes on gets a place on
+            this page.
+          </p>
+          <div class="hero-actions">
+            <ButtonLink variant="primary" href={`${repo}/issues/new`}>
+              Open an issue
+            </ButtonLink>
+            <ButtonLink variant="ghost" href={`${repo}/discussions/new?category=ideas`}>
+              Start a discussion
+            </ButtonLink>
+            <ButtonLink variant="ghost" href={`${repo}/blob/main/CONTRIBUTING.md`}>
+              Contribute a pull request
+            </ButtonLink>
+          </div>
+        </section>
         <p class="road-more">
           Not planned for a release yet: <a href={`${repo}/milestone/5`}>the Backlog</a>. Ideas:{" "}
           <a href={`${repo}/discussions`}>Discussions</a>.
