@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/foalk-inc/udone/internal/apptest"
+	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/npm/npmtest"
 	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
@@ -150,7 +153,7 @@ func TestServe(t *testing.T) {
 		},
 		"missing CSS module": {path: "/src/nope.module.css", wantStatus: http.StatusNotFound},
 		"missing module":     {path: "/src/nope.tsx", wantStatus: http.StatusNotFound},
-		"test":               {path: "/src/util_test.ts", wantStatus: http.StatusNotFound, wantBody: "is a test"},
+		"test":               {path: "/src/util_test.ts", wantStatus: http.StatusNotFound, wantBody: "is a test: tests are not part of the app"},
 		"client":             {path: "/@udone/client", wantStatus: http.StatusOK, wantType: "text/javascript"},
 		"page sends a package's style sheet to its module": {
 			path: "/", wantStatus: http.StatusOK, wantType: "text/html", wantBody: `"greet/style.css":"/@udone/css/greet/style.css.js"`,
@@ -235,37 +238,45 @@ func TestServe_StopsWithOpenHMRConnection(t *testing.T) {
 }
 
 // The type errors are printed when they change, as a block of the errors
-// now, and a failure to check is reported once until it changes. The steps
-// run in order, each one check; synctest has no subtests.
+// now, and so are the browsers that run the app, as a line; a failure to
+// check is reported once until it changes. The steps run in order, each one
+// check; synctest has no subtests.
 func TestServer_Check(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var out, logged strings.Builder
 		s := &server{checks: make(chan struct{}, 1), log: slog.New(slog.NewTextHandler(&logged, nil))}
 		steps := []struct {
 			name     string
-			lines    []string
+			found    Checked
 			err      error
 			printed  string // what this check adds to out
 			warnings int    // of the failures so far
 		}{
 			{name: "none at the start: nothing to say"},
-			{name: "one comes", lines: []string{"a.ts:1:1: x"}, printed: "type errors now: 1\n  a.ts:1:1: x\n"},
-			{name: "the same again", lines: []string{"a.ts:1:1: x"}},
+			{name: "one comes", found: Checked{Errors: []string{"a.ts:1:1: x"}}, printed: "type errors now: 1\n  a.ts:1:1: x\n"},
+			{name: "the same again", found: Checked{Errors: []string{"a.ts:1:1: x"}}},
 			{
-				name: "another joins", lines: []string{"a.ts:1:1: x", "b.ts:2:1: y"},
+				name: "another joins", found: Checked{Errors: []string{"a.ts:1:1: x", "b.ts:2:1: y"}},
 				printed: "type errors now: 2\n  a.ts:1:1: x\n  b.ts:2:1: y\n",
 			},
 			{name: "a failure is a warning, and leaves the block", err: errors.New("boom"), warnings: 1},
 			{name: "the same failure again", err: errors.New("boom"), warnings: 1},
 			{name: "another failure", err: errors.New("bang"), warnings: 2},
-			{name: "after a failure, the same errors are not printed again", lines: []string{"a.ts:1:1: x", "b.ts:2:1: y"}, warnings: 2},
+			{name: "after a failure, the same errors are not printed again", found: Checked{Errors: []string{"a.ts:1:1: x", "b.ts:2:1: y"}}, warnings: 2},
 			{name: "they go", printed: "type errors now: none\n", warnings: 2},
 			{name: "the first failure, once more, is new again", err: errors.New("boom"), warnings: 3},
+			{name: "the browsers come", found: Checked{Browsers: "Runs in Chrome 111"}, printed: "Runs in Chrome 111\n", warnings: 3},
+			{name: "the same browsers again", found: Checked{Browsers: "Runs in Chrome 111"}, warnings: 3},
+			{name: "the browsers unknown: what was printed stands", warnings: 3},
+			{
+				name: "an error and other browsers", found: Checked{Errors: []string{"a.ts:1:1: x"}, Browsers: "Runs in Chrome 123"},
+				printed: "type errors now: 1\n  a.ts:1:1: x\nRuns in Chrome 123\n", warnings: 3,
+			},
 		}
 		next := make(chan int, 1) // the step the next check answers
-		check := func(context.Context) ([]string, error) {
+		check := func(context.Context) (Checked, error) {
 			step := steps[<-next]
-			return step.lines, step.err
+			return step.found, step.err
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan struct{})
@@ -295,9 +306,9 @@ func TestServer_Check_Stopping(t *testing.T) {
 		var out, logged strings.Builder
 		s := &server{checks: make(chan struct{}, 1), log: slog.New(slog.NewTextHandler(&logged, nil))}
 		ctx, cancel := context.WithCancel(t.Context())
-		check := func(ctx context.Context) ([]string, error) {
+		check := func(ctx context.Context) (Checked, error) {
 			<-ctx.Done()
-			return nil, ctx.Err()
+			return Checked{}, ctx.Err()
 		}
 		done := make(chan struct{})
 		go func() {
@@ -340,4 +351,57 @@ func TestTypeErrors(t *testing.T) {
 			assert.Equal(t, tt.want, typeErrors(tt.lines))
 		})
 	}
+}
+
+// With the packages on disk, a strict CommonJS file is an ES module the
+// browser may keep for good, at a URL of this run of dev.
+func TestServe_CommonJSModule(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	old, _ := npmtest.Package(t, "old", "1.0.0", map[string]string{
+		"package.json": `{"name":"old","version":"1.0.0","main":"index.js"}`,
+		"index.js":     `"use strict"; exports.hello = () => "hi";`,
+	})
+	app := apptest.App(t, map[string]string{
+		"index.html":   `<html><!-- importmap --><script type="module" src="/src/main.tsx"></script></html>`,
+		"src/main.tsx": `import { hello } from "old"; document.title = hello();`,
+	})
+	declared := npm.Manifest{Dependencies: map[string]string{"old": "^1.0.0"}}
+	declared.Udone.Plugins = []string{importmap.CommonJSPlugin}
+	cacheDir := t.TempDir()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	go func() {
+		_ = Serve(ctx, ln, Options{ // not actionable: the test ends it
+			Compiler: wasmtest.Helper(t), Production: wasmtest.Helper(t).Production(), Fetcher: npmtest.Client(t, ""), AppDir: app, LockID: "lock-1",
+			CacheDir: cacheDir, PkgDir: filepath.Join(cacheDir, "tree"),
+			Packages: []npm.Package{old}, Declared: declared, CDN: "https://cdn.test/npm/", Log: slog.New(slog.DiscardHandler),
+		})
+	}()
+	base := "http://" + ln.Addr().String()
+	require.Eventually(t, func() bool {
+		res, err := http.Get(base + "/")
+		if err != nil {
+			return false
+		}
+		_ = res.Body.Close() // not actionable: only the status counts
+		return res.StatusCode == http.StatusOK
+	}, time.Minute, 50*time.Millisecond)
+
+	status, _, wrapper := testGet(t, ctx, base+"/@udone/cjs/old.js")
+	require.Equal(t, http.StatusOK, status)
+	url := regexp.MustCompile(`/@udone/esm/[^"]+`).FindString(wrapper)
+	require.NotEmpty(t, url, wrapper)
+	res, err := http.Get(base + url)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, res.Body.Close()) }()
+	body, err := io.ReadAll(res.Body)
+	require.NoError(t, err)
+
+	assert.Equal(t, http.StatusOK, res.StatusCode)
+	assert.Equal(t, "public, max-age=31536000, immutable", res.Header.Get("Cache-Control"))
+	assert.Contains(t, string(body), `exports.hello = () => "hi";`)
+	assert.Contains(t, string(body), "export function r() {")
 }

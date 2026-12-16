@@ -22,6 +22,12 @@ const data = `{
     "safari": {"name": "Safari"}, "safari_ios": {"name": "Safari on iOS"}
   },
   "features": {
+    "html.elements.dialog": {"kind": "feature", "name": "html.elements.dialog", "status": {"by_compat_key": {"html.elements.dialog": {"baseline": "high", "support": {"chrome": "37"}}}}},
+    "html.elements.input.type_date": {"kind": "feature", "name": "html.elements.input.type_date", "status": {"by_compat_key": {"html.elements.input.type_date": {"baseline": "high", "support": {"chrome": "20"}}}}},
+    "html.global_attributes.popover": {"kind": "feature", "name": "html.global_attributes.popover", "status": {"by_compat_key": {"html.global_attributes.popover": {"baseline": "high", "support": {"chrome": "114"}}}}},
+    "html.global_attributes.hidden": {"kind": "feature", "name": "html.global_attributes.hidden", "status": {"by_compat_key": {"html.global_attributes.hidden": {"baseline": "high", "support": {"chrome": "10"}}}}},
+    "html.global_attributes.hidden.until-found": {"kind": "feature", "name": "html.global_attributes.hidden.until-found", "status": {"by_compat_key": {"html.global_attributes.hidden.until-found": {"baseline": "high", "support": {"chrome": "102"}}}}},
+    "html.global_attributes.tabindex": {"kind": "feature", "name": "html.global_attributes.tabindex", "status": {"by_compat_key": {"html.global_attributes.tabindex": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "api.fetch": {"kind": "feature", "name": "api.fetch", "status": {"by_compat_key": {"api.fetch": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "api.structuredClone": {"kind": "feature", "name": "api.structuredClone", "status": {"by_compat_key": {"api.structuredClone": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "api.console.log": {"kind": "feature", "name": "api.console.log", "status": {"by_compat_key": {"api.console.log": {"baseline": "high", "support": {"chrome": "1"}}}}},
@@ -264,6 +270,94 @@ export declare function jsxs(type: unknown, props: unknown): JSX.Element;`,
 				uses = append(uses, u.Pos()+" "+u.Key)
 			}
 			assert.Equal(t, tt.want, uses)
+		})
+	}
+}
+
+// htmlJSX is a JSX runtime whose elements take any attribute.
+var htmlJSX = map[string]string{
+	"ui/package.json": `{"name":"ui","exports":{"./jsx-runtime":{"types":"./jsx-runtime.d.ts"},"./jsx-dev-runtime":{"types":"./jsx-runtime.d.ts"}}}`,
+	"ui/jsx-runtime.d.ts": `export namespace JSX { interface IntrinsicElements { [tag: string]: Record<string, unknown> } type Element = unknown }
+export declare function jsx(type: unknown, props: unknown): JSX.Element;
+export declare function jsxs(type: unknown, props: unknown): JSX.Element;`,
+}
+
+func TestCheck_HTMLInJSX(t *testing.T) {
+	tests := map[string]struct {
+		main string
+		want []string
+	}{
+		"an element, at its name": {
+			main: `export const a = <dialog open />;`,
+			want: []string{"src/main.tsx:1:19 html.elements.dialog"},
+		},
+		"a global attribute and its value": {
+			main: `export const a = <div popover hidden="until-found" />;`,
+			want: []string{"src/main.tsx:1:23 html.global_attributes.popover", "src/main.tsx:1:31 html.global_attributes.hidden", "src/main.tsx:1:39 html.global_attributes.hidden.until-found"},
+		},
+		"an input's type, a string in braces": {
+			main: `export const a = <input type={"date"} />;`,
+			want: []string{"src/main.tsx:1:32 html.elements.input.type_date"},
+		},
+		"an attribute as React names it": {
+			main: `export const a = <div tabIndex={0} />;`,
+			want: []string{"src/main.tsx:1:23 html.global_attributes.tabindex"},
+		},
+		"a value not a string, only the attribute": {
+			main: `declare const h: string; export const a = <div hidden={h} />;`,
+			want: []string{"src/main.tsx:1:48 html.global_attributes.hidden"},
+		},
+		"a component, nothing": {
+			main: `const Dialog = (p: { popover?: boolean }) => p; export const a = <Dialog popover />;`,
+		},
+	}
+	tree := apptest.App(t, htmlJSX)
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := apptest.App(t, map[string]string{"src/main.tsx": tt.main})
+
+			got, err := check.Check(t.Context(), check.Config{AppDir: app, PkgDir: tree, JSXImportSource: "ui", Features: features(t)})
+
+			require.NoError(t, err)
+			assert.Empty(t, got.Errors)
+			var uses []string
+			for _, u := range got.Uses {
+				uses = append(uses, u.Pos()+" "+u.Key)
+			}
+			assert.Equal(t, tt.want, uses)
+		})
+	}
+}
+
+func TestFeatureAt_HTMLInJSX(t *testing.T) {
+	const main = `export const a = <dialog popover hidden="until-found" title="dialog"><p>dialog</p></dialog>;`
+	tests := map[string]struct {
+		at   string // the text at whose start, plus offset, the editor hovers
+		off  int
+		want string // the key, or empty for none
+	}{
+		"an element":                   {at: "dialog popover", off: 2, want: "html.elements.dialog"},
+		"just after an element's name": {at: " popover", want: "html.elements.dialog"},
+		"a global attribute":           {at: "popover", off: 3, want: "html.global_attributes.popover"},
+		"a keyword of its value":       {at: "until-found", off: 6, want: "html.global_attributes.hidden.until-found"},
+		"a value no feature names":     {at: `dialog">`, off: 2},
+		"the element's children":       {at: "dialog</p>", off: 2},
+	}
+	tree := apptest.App(t, htmlJSX)
+	app := apptest.App(t, map[string]string{"src/main.tsx": main})
+	program, errs, err := check.NewProgram(check.Config{AppDir: app, PkgDir: tree, JSXImportSource: "ui"})
+	require.NoError(t, err)
+	require.Empty(t, errs)
+	file := program.GetSourceFile(filepath.ToSlash(filepath.Join(app, "src", "main.tsx")))
+	require.NotNil(t, file)
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			pos := strings.Index(main, tt.at) + tt.off
+
+			got, ok := check.FeatureAt(t.Context(), program, file, pos, features(t))
+
+			assert.Equal(t, tt.want != "", ok)
+			assert.Equal(t, tt.want, got.Key)
 		})
 	}
 }

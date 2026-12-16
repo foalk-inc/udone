@@ -90,7 +90,8 @@ func TestTidy_Remove(t *testing.T) {
 }
 
 // Tests are run by another tool, from packages it may find elsewhere, as Deno
-// finds @std/assert on JSR: what only they import is not the app's.
+// finds @std/assert on JSR: what only they import is not added, but what they
+// mention is kept, as for the app.
 func TestTidy_Tests(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
@@ -104,19 +105,19 @@ func TestTidy_Tests(t *testing.T) {
 		"ui/b.test.d.ts":    ``,
 		"ui/snap.test.json": `{}`,
 	})
-	content := []byte(`{"dependencies":{"solid-js":"1","@solidjs/testing-library":"1","vitest":"1","not-a-test":"1"},
+	content := []byte(`{"dependencies":{"solid-js":"1","@solidjs/testing-library":"1","not-a-test":"1","unused":"1"},
 		"devDependencies":{"vitest":"2"}}`)
 
 	got, err := Tidy(ctx, wasmtest.Helper(t), npmtest.Client(t, npmtest.Registry(t, nil, nil)), app, content, nil)
 
 	require.NoError(t, err, "nothing a test imports is resolved")
 	assert.Empty(t, got.Added)
-	assert.Equal(t, []string{"vitest"}, got.Removed, "declared as a devDependency already")
-	assert.Equal(t, []string{"@solidjs/testing-library"}, got.Moved)
+	assert.Equal(t, []string{"unused"}, got.Removed)
 	m, err := npm.ParseManifest(got.Manifest)
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"solid-js": "1", "not-a-test": "1"}, m.Dependencies)
-	assert.Equal(t, map[string]string{"vitest": "2", "@solidjs/testing-library": "1"}, m.DevDependencies)
+	assert.Equal(t, map[string]string{"solid-js": "1", "@solidjs/testing-library": "1", "not-a-test": "1"}, m.Dependencies,
+		"a dependency only a test mentions is kept")
+	assert.Equal(t, map[string]string{"vitest": "2"}, m.DevDependencies)
 }
 
 func TestTidy_AppImportsTest(t *testing.T) {
@@ -129,7 +130,7 @@ func TestTidy_AppImportsTest(t *testing.T) {
 
 	_, err := Tidy(ctx, wasmtest.Helper(t), npmtest.Client(t, npmtest.Registry(t, nil, nil)), app, []byte(`{}`), nil)
 
-	assert.ErrorContains(t, err, `src/main.tsx imports "./a_test.ts", which is a test`)
+	assert.ErrorContains(t, err, `src/main.tsx imports "./a_test.ts", which is a test: tests are not part of the app`)
 }
 
 func TestTidy_NothingToDo(t *testing.T) {
@@ -161,12 +162,45 @@ func TestTidy_UnknownPackage(t *testing.T) {
 	assert.ErrorContains(t, err, "nope")
 }
 
+func TestTidy_ViteTool(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testApp(t, map[string]string{"main.tsx": `import { ViteSSG } from "vite-ssg"; console.log(ViteSSG);`})
+	client := npmtest.Client(t, npmtest.Registry(t, nil, nil))
+
+	_, err := Tidy(ctx, wasmtest.Helper(t), client, app, []byte(`{ "dependencies": { "vite-ssg": "^28" } }`), nil)
+
+	assert.ErrorContains(t, err, `the app imports "vite-ssg", a Vite package udone does not run`)
+}
+
+func TestTidy_Alias(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testApp(t, map[string]string{"main.tsx": `import { cn } from "@/lib/utils"; import { x } from "~/x"; console.log(cn, x);`, "lib/utils.ts": `export const cn = 1;`})
+	client := npmtest.Client(t, npmtest.Registry(t, nil, nil))
+
+	_, err := Tidy(ctx, wasmtest.Helper(t), client, app, []byte(`{}`), nil)
+
+	assert.ErrorContains(t, err, `the app imports "~/x", an alias: udone has none; import from src as "@/...", or from the app's root as "/src/..."`)
+}
+
+// An import from src through @/ is the app's own file, not a package.
+func TestTidy_FromSrc(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testApp(t, map[string]string{"main.tsx": `import { cn } from "@/lib/utils"; console.log(cn);`, "lib/utils.ts": `export const cn = 1;`})
+	client := npmtest.Client(t, npmtest.Registry(t, nil, nil))
+
+	got, err := Tidy(ctx, wasmtest.Helper(t), client, app, []byte(`{}`), nil)
+
+	require.NoError(t, err)
+	assert.Empty(t, got.Added)
+}
+
 func TestWithDependencies(t *testing.T) {
-	deps := map[string]string{"b": ">=1 <2"}
 	tests := map[string]struct {
-		content  string
-		replaced map[string]map[string]string
-		want     string
+		content string
+		want    string
 	}{
 		"keeps order": {
 			content: "{\"name\":\"a\",\"dependencies\":{},\"private\":true}",
@@ -180,19 +214,10 @@ func TestWithDependencies(t *testing.T) {
 			content: "{\r\n}\r\n",
 			want:    "{\r\n  \"dependencies\": {\r\n    \"b\": \">=1 <2\"\r\n  }\r\n}\r\n",
 		},
-		"devDependencies too": {
-			content:  "{\"devDependencies\":{},\"name\":\"a\"}",
-			replaced: map[string]map[string]string{"dependencies": {}, "devDependencies": deps},
-			want:     "{\n  \"devDependencies\": {\n    \"b\": \">=1 <2\"\n  },\n  \"name\": \"a\",\n  \"dependencies\": {}\n}\n",
-		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			if tt.replaced == nil {
-				tt.replaced = map[string]map[string]string{"dependencies": deps}
-			}
-
-			got, err := withDependencies([]byte(tt.content), tt.replaced)
+			got, err := withDependencies([]byte(tt.content), map[string]string{"b": ">=1 <2"})
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, string(got))

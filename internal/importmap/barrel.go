@@ -1,7 +1,6 @@
 package importmap
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -176,14 +175,22 @@ var (
 	// as an import and a local export.
 	importFrom = regexp.MustCompile(`(?m)^import ([A-Za-z_$][\w$]*\s*,\s*\{[^}]*\}|\{[^}]*\}|[^\n;]+) from ("[^"]+");$`)
 	importOnly = regexp.MustCompile(`(?m)^import ("[^"]+");$`)
+	// moduleLoad matches a specifier where it loads a module: after from, as
+	// in import and export ... from, after import, and in import() and
+	// require(), which esbuild writes as __require() in an ES module. A
+	// specifier loaded beyond the imports importFrom and importOnly read,
+	// such as by export * from, import() or require(), is used whole. The
+	// same name as a string anywhere else, such as a class name, loads
+	// nothing.
+	moduleLoad = regexp.MustCompile(`(?:\bfrom\s*|\bimport\s*\(?\s*|\b(?:__)?require\s*\(\s*)("(?:[^"\\\n]|\\.)*")`)
 	// esbuild heads the code of each file with a comment naming it.
 	fileComment = regexp.MustCompile(`(?m)^// (.+)$`)
 )
 
 // importedNames reads, from esbuild's output for the app, the names imported
 // from each specifier, and a file that uses it as a whole if one does. A
-// specifier written anywhere else in the output, as in import() or export *
-// from, counts as used whole.
+// specifier that a file loads other than by the imports read, as by import()
+// or export * from, counts as used whole.
 func importedNames(outputs []api.OutputFile, inputs map[string]bool, specifiers map[string]bool) (names map[string][]string, whole map[string]string) {
 	names, whole = map[string][]string{}, map[string]string{}
 	for _, output := range outputs {
@@ -232,8 +239,15 @@ func fileNames(code []byte, specifiers map[string]bool) map[string][]string {
 	for _, m := range importOnly.FindAllSubmatch(code, -1) {
 		add(m[1])
 	}
+	loads := map[string]int{} // the mentions that load a module, by specifier
+	for _, m := range moduleLoad.FindAllSubmatch(code, -1) {
+		var specifier string
+		if json.Unmarshal(m[1], &specifier) == nil {
+			loads[specifier]++
+		}
+	}
 	for specifier := range specifiers {
-		if bytes.Count(code, []byte(quote(specifier))) > read[specifier] {
+		if loads[specifier] > read[specifier] {
 			names[specifier] = append(names[specifier], wholeModule)
 		}
 	}

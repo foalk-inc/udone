@@ -71,7 +71,6 @@ import (
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/testrun"
 	"github.com/foalk-inc/udone/internal/tidy"
-	"github.com/foalk-inc/udone/internal/tsconfig"
 	"github.com/foalk-inc/udone/internal/upgrade"
 	"github.com/foalk-inc/udone/internal/wasm"
 )
@@ -380,9 +379,6 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
-	if tsconfig.WrittenByUdone(appDir) {
-		fmt.Fprintln(os.Stderr, `note: udone 0.4.0 wrote tsconfig.json for the editor, which udonels now serves: delete tsconfig.json, and "tsconfig": true from package.json`)
-	}
 	// From the plugins, which tidy leaves as they are.
 	runtime, err := importmap.Runtime(declared.Udone.Plugins)
 	if err != nil {
@@ -400,14 +396,14 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			return err
 		}
 	}
-	var added, removed, moved []string // what tidy changed in package.json
+	var added, removed []string // what tidy changed in package.json
 	if cfg.command == "tidy" {
 		result, err := tidy.Tidy(ctx, development, client, appDir, content, locked)
 		if err != nil {
 			return err
 		}
 		content, locked = result.Manifest, result.Lock
-		added, removed, moved = result.Added, result.Removed, result.Moved
+		added, removed = result.Added, result.Removed
 		if declared, err = npm.ParseManifest(content); err != nil {
 			return err
 		}
@@ -470,7 +466,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 		env := appenv.Env{
 			App: filepath.ToSlash(appDir), Packages: filepath.ToSlash(pkgDir), JSXImportSource: jsxSource,
-			Aliases: tsconfig.Aliases(appDir), Plugins: declared.Udone.Plugins,
+			Plugins: declared.Udone.Plugins,
 		}
 		if withWebFeatures {
 			data, err := webFeatures(ctx, client, cacheDir)
@@ -578,27 +574,38 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		if err != nil {
 			return err
 		}
-		var checkTypes func(context.Context) ([]string, error)
+		var checkApp func(context.Context) (dev.Checked, error)
 		if cfg.check {
 			// Found once: offline, dev warns once, not at every save.
 			findUdonels := sync.OnceValues(func() (string, error) { return udonels(ctx, cacheDir) })
-			checkTypes = func(ctx context.Context) ([]string, error) {
+			// The browsers are worth a warning, not the type errors: dev checks
+			// the types without web-features when it cannot fetch them.
+			findFeatures := sync.OnceValue(func() string {
+				data, err := webFeatures(ctx, client, cacheDir)
+				if err != nil {
+					log.Warn("no browsers to print: web-features", "err", err)
+					return ""
+				}
+				return filepath.ToSlash(data)
+			})
+			checkApp = func(ctx context.Context) (dev.Checked, error) {
 				ls, err := findUdonels()
 				if err != nil {
-					return nil, err
+					return dev.Checked{}, err
 				}
-				// dev prints type errors only: a baseline is check's, -baseline.
+				// No baseline: that is check's, -baseline.
 				env, err := appEnv(ctx, false)
 				if err != nil {
-					return nil, err
+					return dev.Checked{}, err
 				}
-				return checkLines(ctx, ls, env)
+				env.WebFeatures = findFeatures()
+				return devCheck(ctx, ls, env)
 			}
 		}
 		return dev.Serve(ctx, ln, dev.Options{
 			Compiler: development, Production: production, Styles: watched, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir, PkgDir: pkgDir,
 			LockID: lockID, Packages: packages, Declared: declared, CDN: cfg.cdn, Log: log,
-			Check: checkTypes, Out: os.Stdout,
+			Check: checkApp, Out: os.Stdout,
 		})
 	}
 
@@ -623,8 +630,8 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	for _, name := range removed {
 		fmt.Printf("removed %s\n", name)
 	}
-	for _, name := range moved {
-		fmt.Printf("moved %s to devDependencies\n", name)
+	if tools := declared.ViteTools(); len(tools) > 0 {
+		fmt.Printf("left out Vite's %s; remove them from package.json once done with Vite\n", strings.Join(tools, ", "))
 	}
 	if err := replace(lockPath, newLock); err != nil {
 		return err

@@ -26,7 +26,7 @@ import (
 )
 
 // udone is where the output holds udone's own files, relative to it.
-const udone = "@udone"
+const udone = "udone"
 
 type compiler interface {
 	Compile(ctx context.Context, name string, source []byte) (string, error)
@@ -67,6 +67,16 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if err != nil {
 		return nil, err
 	}
+	// The packages are minified meanwhile: they need nothing of the bundle,
+	// which leaves cores idle. Their errors come after the bundle's, as
+	// they would if they were minified after it.
+	var hosted *hostedPackages
+	var hostErr error
+	var minifying sync.WaitGroup
+	minifying.Go(func() {
+		hosted, hostErr = hostPackages(pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
+	})
+	defer minifying.Wait()
 	// The bundle finds the packages the app imports, which spares a walk of
 	// the app's modules to check the record, but for when it cannot tell, or
 	// fails: then the walk's error comes first, as it would without the
@@ -92,24 +102,33 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if err := scripts.write(outDir); err != nil {
 		return nil, err
 	}
-	dir, packages, err := hostPackages(outDir, pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
-	if err != nil {
+	minifying.Wait()
+	if hostErr != nil {
+		return nil, hostErr
+	}
+	if err := hosted.write(outDir); err != nil {
 		return nil, err
 	}
+	dir, packages := hosted.dir, hosted.made
 	own, err := writeModules(outDir, dir, packages)
 	if err != nil {
 		return nil, err
 	}
-	head, err := packages.Head("./"+dir, own.url, "production")
+	packageURL := func(file string) string { return href(dir + file) }
+	head, err := packages.Head(packageURL, own.url, "production")
 	if err != nil {
 		return nil, err
 	}
-	head += preloads("./"+dir, scripts, packages, own)
-	sheetOf := func(specifier string) (href, integrity string, ok bool) {
+	head += preloads(packageURL, scripts, packages, own)
+	sheetOf := func(specifier string) (url, integrity string, ok bool) {
 		file, integrity, ok := packages.Style(specifier)
-		return "./" + dir + file, integrity, ok
+		return packageURL(file), integrity, ok
 	}
-	if err := copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf); err != nil {
+	app := os.DirFS(appDir)
+	sheetImports := func(name string, css []byte) ([]byte, error) {
+		return packages.Sheet(app, name, css, func(file string) string { return relativeURL(path.Dir(name), dir+file) })
+	}
+	if err := copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf, sheetImports); err != nil {
 		return nil, err
 	}
 	return env.Unset(), nil
@@ -120,9 +139,9 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 // which the record lists with their hashes, so that the browser need not find
 // them one import at a time. That includes udone's own modules, the wrappers
 // of barrels, and the CommonJS files, which hostPackages made modules; those
-// the record lists to fetch. Package files are below prefix. The page's own
-// scripts need no preload.
-func preloads(prefix string, scripts *bundled, made *importmap.Map, own ownModules) string {
+// the record lists to fetch. packageURL gives the URL of a package file. The
+// page's own scripts need no preload.
+func preloads(packageURL func(file string) string, scripts *bundled, made *importmap.Map, own ownModules) string {
 	var b strings.Builder
 	link := func(href, integrity string) {
 		b.WriteString(`<link rel="modulepreload" href="` + html.EscapeString(href) + `"`)
@@ -132,16 +151,16 @@ func preloads(prefix string, scripts *bundled, made *importmap.Map, own ownModul
 		b.WriteString(">")
 	}
 	if !slices.Contains(slices.Collect(maps.Values(scripts.entries)), scripts.script) {
-		link("./"+scripts.script, "")
+		link(href(scripts.script), "")
 	}
 	for _, specifier := range slices.Sorted(maps.Keys(made.Barrels)) {
 		link(own.url(importmap.BarrelPath(specifier)), "")
 	}
 	for _, file := range made.Preload {
-		link(prefix+file, made.Integrity[file])
+		link(packageURL(file), made.Integrity[file])
 	}
 	for _, file := range made.Fetch {
-		link(prefix+file, made.Integrity[file])
+		link(packageURL(file), made.Integrity[file])
 	}
 	return b.String()
 }
@@ -161,7 +180,16 @@ type ownModules map[string]string
 
 // url is the URL of the module at path, relative to the page.
 func (o ownModules) url(path string) string {
-	return "./" + udone + "/" + o[path]
+	return href(udone + "/" + o[path])
+}
+
+// href is the URL, relative to the page, of the file at name, relative to
+// the output. It is name as it is: the paths udone chooses have no @ (see
+// hostedPath), and a package's own file keeps its name, as logo@2x.png, so
+// that the URL is the one the package's own imports ask for. Written another
+// way, as %40, the browser would hold the module twice and run it twice.
+func href(name string) string {
+	return "./" + name
 }
 
 // writeModules writes udone's own modules: a module per style sheet a
@@ -172,11 +200,11 @@ func (o ownModules) url(path string) string {
 func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 	own := ownModules{}
 	write := func(path, code string) error {
-		own[path] = contentName(path, code)
+		own[path] = contentName(ownPath(path), code)
 		return writeFile(outDir, udone+"/"+own[path], code)
 	}
 	for _, specifier := range made.Styles {
-		module := udone + "/" + importmap.StylePath(specifier)
+		module := udone + "/" + ownPath(importmap.StylePath(specifier))
 		file, integrity, _ := made.Style(specifier) // one of Styles
 		if err := write(importmap.StylePath(specifier), compat.StyleModule(relativeURL(path.Dir(module), dir+file), integrity)); err != nil {
 			return nil, err
@@ -190,6 +218,13 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 	return own, nil
 }
 
+// ownPath is where udone's own module at path is written, below udone's
+// files: without the @ of a scoped specifier, which a host may redirect
+// (see hostedPath).
+func ownPath(path string) string {
+	return strings.ReplaceAll(path, "@", "")
+}
+
 // copyApp writes the app's files into outDir, but for the modules that bundle
 // wrote into scripts, and inserts the import map into index.html. A
 // plain .js is copied too, for a URL may name it.
@@ -200,7 +235,9 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 // it by that. index.html also links each style sheet the bundled modules
 // import, so that the page is styled when it first shows; sheetOf gives the
 // URL and integrity of a package's, by the specifier the app imports it by.
-func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool)) error {
+// A plain style sheet's, or a CSS module's, @imports of packages' sheets are
+// pointed at their files by sheetImports, as importmap.Map.Sheet does.
+func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports func(name string, css []byte) ([]byte, error)) error {
 	written := map[string]string{} // output file -> the app file it came from
 	for entry := range scripts.entries {
 		// bundle names the entry's file by its content, but the entry's
@@ -260,7 +297,9 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 			if err != nil {
 				return err
 			}
-			content = []byte(css)
+			if content, err = sheetImports(slashRel, []byte(css)); err != nil {
+				return err
+			}
 		case usesTailwind:
 			if styles == nil {
 				return tailwind.NotEnabled(slashRel)
@@ -269,6 +308,9 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 				return err
 			}
 		case sheet:
+			if content, err = sheetImports(slashRel, content); err != nil {
+				return err
+			}
 			minified := api.Transform(string(content), api.TransformOptions{
 				Loader: api.LoaderCSS, Sourcefile: slashRel,
 				MinifyWhitespace: true, MinifySyntax: true,
@@ -343,7 +385,7 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 			if !ok {
 				built = sheet
 			}
-			head += `<link rel="stylesheet" href="./` + html.EscapeString(built) + `">`
+			head += `<link rel="stylesheet" href="` + html.EscapeString(href(built)) + `">`
 		}
 	}
 	builtHTML, err := builtPage(string(page), head, hashed)
@@ -437,7 +479,7 @@ func builtPage(page, head string, hashed map[string]string) (string, error) {
 		if !ok {
 			built = builtName(m[2])
 		}
-		return m[1] + `="./` + built + `"`
+		return m[1] + `="` + href(built) + `"`
 	})
 	return strings.Replace(page, "<!-- importmap -->", head, 1), nil
 }

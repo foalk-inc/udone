@@ -11,27 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestStrict(t *testing.T) {
-	tests := map[string]struct {
-		source string
-		want   bool
-	}{
-		"directive":              {source: `"use strict"; exports.a = 1;`, want: true},
-		"single quotes":          {source: `'use strict'`, want: true},
-		"after a license header": {source: "/**\n * @license x\n */\n\"use strict\";", want: true},
-		"after line comments":    {source: "// a\n// b\n\"use strict\";", want: true},
-		"after a hashbang":       {source: "#!/usr/bin/env node\n'use strict';", want: true},
-		"none":                   {source: `exports.a = 1; "use strict";`, want: false},
-		"empty":                  {source: ``, want: false},
-		"unclosed comment":       {source: `/* "use strict"`, want: false},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tt.want, strict([]byte(tt.source)))
-		})
-	}
-}
-
 func TestJoinedFiles(t *testing.T) {
 	tests := map[string]struct {
 		made importmap.Map
@@ -231,4 +210,28 @@ func TestMinifier_Minify(t *testing.T) {
 			assert.NotEqual(t, "from the cache", string(code))
 		})
 	}
+}
+
+func TestHostedPath(t *testing.T) {
+	tests := map[string]struct {
+		file, want string
+	}{
+		"a package":             {file: "react@19.3.1/cjs/react.production.js", want: "react/19.3.1/cjs/react.production.js"},
+		"a scoped package":      {file: "@radix-ui/react-dialog@1.1.0/dist/index.mjs", want: "radix-ui/react-dialog/1.1.0/dist/index.mjs"},
+		"an @ in a file's name": {file: "icons@2.0.0/logo@2x.png", want: "icons/2.0.0/logo@2x.png"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, hostedPath(tt.file))
+		})
+	}
+}
+
+// Two package files that one path would hold are an error, not one lost.
+func TestHostFiles_Clash(t *testing.T) {
+	codes := map[string][]byte{"@a/1.0.0@2.0.0/x.js": nil, "a@1.0.0/2.0.0/x.js": nil}
+
+	err := hostFiles(&importmap.Map{}, codes)
+
+	assert.ErrorContains(t, err, "would both be written as a/1.0.0/2.0.0/x.js")
 }
