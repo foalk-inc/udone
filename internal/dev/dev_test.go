@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -404,4 +405,60 @@ func TestServe_CommonJSModule(t *testing.T) {
 	assert.Equal(t, "public, max-age=31536000, immutable", res.Header.Get("Cache-Control"))
 	assert.Contains(t, string(body), `exports.hello = () => "hi";`)
 	assert.Contains(t, string(body), "export function r() {")
+}
+
+// aliasFS is an app on a file system that also takes other names for a file,
+// as Windows takes ENV~1 for .env and any case for a name: it opens a name of
+// aliases as the file it stands for, while listing only the real names.
+type aliasFS struct {
+	fstest.MapFS
+	aliases map[string]string
+}
+
+func (a aliasFS) Open(name string) (fs.File, error) { return a.MapFS.Open(a.real(name)) }
+
+func (a aliasFS) Stat(name string) (fs.FileInfo, error) { return a.MapFS.Stat(a.real(name)) }
+
+func (a aliasFS) real(name string) string {
+	if real, ok := a.aliases[name]; ok {
+		return real
+	}
+	return name
+}
+
+func TestStaticFile(t *testing.T) {
+	app := aliasFS{
+		MapFS: fstest.MapFS{
+			".env":                            {Data: []byte("SECRET=1")},
+			".git/config":                     {Data: []byte("[core]")},
+			"package.json":                    {Data: []byte("{}")},
+			"favicon.svg":                     {Data: []byte("<svg/>")},
+			"public/logo.png":                 {Data: []byte("png")},
+			"dist/index.html":                 {Data: []byte("<html>")},
+			"node_modules/greet/package.json": {Data: []byte("{}")},
+		},
+		aliases: map[string]string{"ENV~1": ".env", "GIT~1/config": ".git/config", "GIT~1": ".git", "Package.json": "package.json"},
+	}
+	tests := map[string]struct {
+		rel  string
+		want bool
+	}{
+		"file at the root":                    {rel: "favicon.svg", want: true},
+		"file in a folder":                    {rel: "public/logo.png", want: true},
+		"hidden file":                         {rel: ".env", want: false},
+		"hidden file by its short name":       {rel: "ENV~1", want: false},
+		"file in a hidden folder, short name": {rel: "GIT~1/config", want: false},
+		"udone's own file":                    {rel: "package.json", want: false},
+		"udone's own file in another case":    {rel: "Package.json", want: false},
+		"file in dist":                        {rel: "dist/index.html", want: false},
+		"file in node_modules":                {rel: "node_modules/greet/package.json", want: false},
+		"folder":                              {rel: "public", want: false},
+		"missing":                             {rel: "nope.svg", want: false},
+		"root":                                {rel: ".", want: false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, staticFile(app, tt.rel))
+		})
+	}
 }

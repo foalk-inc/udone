@@ -35,6 +35,13 @@ export default function DevServer() {
           <a href="/getting-started">Imports</a>). A plain <code>.js</code> and the other files
           under <code>src</code> are served as they are.
         </li>
+        <li data-since="0.5.0">
+          The other files beside <code>index.html</code>, such as <code>/favicon.svg</code>, are
+          served as they are, except dotfiles and dot folders (<code>.env</code>,{" "}
+          <code>.git</code>), <code>package.json</code>, the lock files,{" "}
+          <code>js.importmap.json</code>, <code>vite.config.*</code>, and what is in{" "}
+          <code>node_modules</code> and <code>dist</code>.
+        </li>
         <li>Nothing is bundled. The browser loads each module as its own file.</li>
       </ul>
 

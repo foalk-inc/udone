@@ -221,13 +221,10 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	})
 	page := s.page(prefix)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		rel := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
-		if rel != "" && rel != "." && !compat.HiddenAppPath(rel) {
-			if info, err := fs.Stat(s.app, rel); err == nil && !info.IsDir() {
-				w.Header().Set("Cache-Control", "no-cache")
-				http.ServeFileFS(w, r, s.app, rel)
-				return
-			}
+		if rel := strings.TrimPrefix(path.Clean(r.URL.Path), "/"); staticFile(s.app, rel) {
+			w.Header().Set("Cache-Control", "no-cache")
+			http.ServeFileFS(w, r, s.app, rel)
+			return
 		}
 		// A path with no extension is a route of the app, as static hosts such
 		// as Cloudflare Pages treat it: the app reads location to show it.
@@ -380,6 +377,37 @@ func localHost(host string) bool {
 	}
 	_, err := netip.ParseAddr(strings.Trim(host, "[]"))
 	return err == nil
+}
+
+// staticFile reports whether rel, a clean slash path below the app, names a
+// file that dev serves as it is: neither one compat.HiddenAppPath keeps out
+// nor one inside such a directory, and named as its directory lists it. A
+// name the file system also takes for another, such as ENV~1 for .env on
+// Windows, or Package.json in another case, does not reach a hidden file.
+func staticFile(app fs.FS, rel string) bool {
+	if rel == "" || rel == "." {
+		return false
+	}
+	dir := "."
+	for part := range strings.SplitSeq(rel, "/") {
+		name := path.Join(dir, part)
+		if compat.HiddenAppPath(name) || !listed(app, dir, part) {
+			return false
+		}
+		dir = name
+	}
+	info, err := fs.Stat(app, rel)
+	return err == nil && !info.IsDir()
+}
+
+// listed reports whether the directory dir of app lists name, exactly.
+func listed(app fs.FS, dir, name string) bool {
+	entries, err := fs.ReadDir(app, dir) // sorted by name
+	if err != nil {
+		return false
+	}
+	_, found := slices.BinarySearchFunc(entries, name, func(e fs.DirEntry, name string) int { return strings.Compare(e.Name(), name) })
+	return found
 }
 
 // page is index.html with the import map and the HMR client, and with the
