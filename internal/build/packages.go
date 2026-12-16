@@ -91,11 +91,12 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map, page string) (
 			}
 			_, commonJS := made.Requires[file]
 			if !commonJS || !isScript(file) {
-				minify := m.minify
-				if effects.declared(file) {
-					minify = func(file string, source []byte, _ api.Format) ([]byte, error) { return m.annotated(file, source) }
-				}
-				r.code, r.err = minify(file, source, api.FormatESModule)
+				// A file of a package that declares its side effects keeps its
+				// whitespace, and with it the comments that mark a call free of
+				// side effects, /* @__PURE__ */, which esbuild drops with the
+				// whitespace: shaking leaves out what they mark, and minifies
+				// the module fully when it writes it.
+				r.code, r.err = m.transform(file, source, api.FormatESModule, !effects.declared(file))
 				return
 			}
 			// Minified first on its own, where process.env.NODE_ENV is
@@ -449,14 +450,7 @@ func (m minifier) minify(file string, source []byte, format api.Format) ([]byte,
 	return m.transform(file, source, format, true)
 }
 
-// annotated minifies an ES module but for its whitespace, so that it keeps
-// the comments that mark a call free of side effects, /* @__PURE__ */, which
-// esbuild drops with the whitespace, for a shaker to leave out what they
-// mark. The module is minified fully when it is written.
-func (m minifier) annotated(file string, source []byte) ([]byte, error) {
-	return m.transform(file, source, api.FormatESModule, false)
-}
-
+// transform minifies source, but for its whitespace unless whitespace is set.
 func (m minifier) transform(file string, source []byte, format api.Format, whitespace bool) ([]byte, error) {
 	if !isScript(file) {
 		return source, nil
