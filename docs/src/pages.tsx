@@ -4,6 +4,7 @@ import Commands from "./Commands.tsx";
 import PackageManagement from "./PackageManagement.tsx";
 import SupplyChain from "./SupplyChain.tsx";
 import DevServer from "./DevServer.tsx";
+import Experiments from "./Experiments.tsx";
 import Benchmarks from "./Benchmarks.tsx";
 import Plugins from "./Plugins.tsx";
 import FromVite from "./FromVite.tsx";
@@ -25,6 +26,7 @@ export const docsPages: readonly DocsPage[] = [
   { slug: "packages", title: "Package management", view: PackageManagement },
   { slug: "supply-chain", title: "Supply chain", view: SupplyChain },
   { slug: "dev-server", title: "Dev server and HMR", view: DevServer },
+  { slug: "experiments", title: "Experiments", view: Experiments, since: "0.6.0" },
   { slug: "benchmarks", title: "Benchmarks", view: Benchmarks },
   { slug: "plugins", title: "Plugins", view: Plugins },
   { slug: "from-vite", title: "Moving from Vite", view: FromVite, since: "0.5.0" },

@@ -34,17 +34,21 @@ export interface BarItem {
   readonly range?: Range;
 }
 
+/** A series' color: udone's, udone's second variant, or another tool's. */
+export type Tone = "udone" | "udone-alt" | "other";
+
 export interface SeriesMeta {
   readonly label: string;
-  readonly tone?: "udone" | "other";
+  readonly tone?: Tone;
 }
 
+/** A row of a grouped chart: one value, detail and range per series, in order. */
 export interface GroupedRow {
   readonly label: string;
   readonly highlight?: boolean;
-  readonly values: readonly [number, number];
-  readonly details?: readonly [string, string];
-  readonly ranges?: readonly [Range | undefined, Range | undefined];
+  readonly values: readonly number[];
+  readonly details?: readonly string[];
+  readonly ranges?: readonly (Range | undefined)[];
   /** More for the tooltip, such as how the two compare. */
   readonly note?: string;
 }
@@ -260,19 +264,17 @@ export function BarChart(props: {
 export function GroupedBarChart(props: {
   readonly title: string;
   readonly cue: string;
-  readonly series: readonly [SeriesMeta, SeriesMeta];
+  readonly series: readonly SeriesMeta[];
   readonly rows: readonly GroupedRow[];
 }) {
   const scale = createMemo(() =>
     logScale(props.rows.flatMap((r) => [
-      r.values[0],
-      r.values[1],
+      ...r.values,
       ...(r.ranges ?? []).flatMap((x) => (x ? [x.low, x.high] : [])),
     ]))
   );
 
-  const toneClass = (tone?: "udone" | "other") =>
-    tone === "udone" ? "tone-udone" : "tone-other";
+  const toneClass = (tone?: Tone) => `tone-${tone ?? "other"}`;
 
   return (
     <ChartCard title={props.title} cue={props.cue} scale={scale()}>
@@ -289,10 +291,10 @@ export function GroupedBarChart(props: {
       <div class="chart-rows chart-rows-valued chart-rows-paired">
         <For each={props.rows}>
           {(row) => {
-            const side = (i: 0 | 1) =>
-              withRange(row.details?.[i] ?? plain(row.values[i]), row.ranges?.[i]);
+            const side = (i: number) =>
+              withRange(row.details?.[i] ?? plain(row.values[i] ?? 0), row.ranges?.[i]);
             const values = row.details || row.ranges
-              ? `${row.label} — ${props.series[0].label}: ${side(0)}, ${props.series[1].label}: ${side(1)}`
+              ? `${row.label} — ${props.series.map((s, i) => `${s.label}: ${side(i)}`).join(", ")}`
               : row.label;
             const summary = row.note ? `${values}; ${row.note}` : values;
             return (
@@ -303,24 +305,24 @@ export function GroupedBarChart(props: {
               >
                 <span class="chart-label">{row.label}</span>
                 <div class="chart-bars-pair">
-                  <div class="chart-track chart-track-thin">
-                    <div
-                      class={["chart-bar", toneClass(props.series[0].tone), { "is-zero": row.values[0] <= 0 }]}
-                      style={{ width: scale().width(row.values[0]) }}
-                    />
-                    <RangeMark scale={scale()} range={row.ranges?.[0]} />
-                  </div>
-                  <div class="chart-track chart-track-thin">
-                    <div
-                      class={["chart-bar", toneClass(props.series[1].tone), { "is-zero": row.values[1] <= 0 }]}
-                      style={{ width: scale().width(row.values[1]) }}
-                    />
-                    <RangeMark scale={scale()} range={row.ranges?.[1]} />
-                  </div>
+                  <For each={props.series}>
+                    {(s, i) => (
+                      <div class="chart-track chart-track-thin">
+                        <div
+                          class={["chart-bar", toneClass(s.tone), { "is-zero": (row.values[i()] ?? 0) <= 0 }]}
+                          style={{ width: scale().width(row.values[i()] ?? 0) }}
+                        />
+                        <RangeMark scale={scale()} range={row.ranges?.[i()]} />
+                      </div>
+                    )}
+                  </For>
                 </div>
                 <div class="chart-values-pair">
-                  <span class="chart-value">{row.details?.[0] ?? plain(row.values[0])}</span>
-                  <span class="chart-value">{row.details?.[1] ?? plain(row.values[1])}</span>
+                  <For each={props.series}>
+                    {(_, i) => (
+                      <span class="chart-value">{row.details?.[i()] ?? plain(row.values[i()] ?? 0)}</span>
+                    )}
+                  </For>
                 </div>
               </div>
             );
