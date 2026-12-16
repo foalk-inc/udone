@@ -261,6 +261,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	type found struct {
 		barrel *Barrel
 		entry  string
+		own    []string // the names the entry defines, when barrel is nil
 	}
 	var mu sync.Mutex
 	barrels := map[string]found{}       // by specifier; a nil barrel loads as it is
@@ -320,11 +321,11 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 				}
 				f, ok := barrels[args.Path]
 				if !ok {
-					b, entry, err := barrel(pkgDir, args.Path, app.Names[args.Path], conditions, define)
+					b, entry, own, err := barrel(pkgDir, args.Path, app.Names[args.Path], conditions, define)
 					if err != nil {
 						return api.OnResolveResult{}, err
 					}
-					f = found{b, entry}
+					f = found{b, entry, own}
 					barrels[args.Path] = f
 				}
 				if f.barrel == nil {
@@ -660,7 +661,11 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	slices.Sort(made.CommonJS)
 	slices.Sort(made.Relative)
 	slices.Sort(made.Styles)
-	if made.Slow, err = slow(pkgDir, app, fromPackages, slices.Collect(maps.Keys(meta.Inputs)), conditions, define); err != nil {
+	own := map[string][]string{} // by specifier
+	for specifier, f := range barrels {
+		own[specifier] = f.own
+	}
+	if made.Slow, err = slow(pkgDir, app, fromPackages, own, meta.sizes(), conditions, define); err != nil {
 		return nil, err
 	}
 	if production {
@@ -722,7 +727,17 @@ type metafile struct {
 			With map[string]string `json:"with"`
 		} `json:"imports"`
 		Format string `json:"format"`
+		Bytes  int    `json:"bytes"`
 	} `json:"inputs"`
+}
+
+// sizes are the bytes of each input file, by its name.
+func (m metafile) sizes() map[string]int {
+	sizes := make(map[string]int, len(m.Inputs))
+	for file, input := range m.Inputs {
+		sizes[file] = input.Bytes
+	}
+	return sizes
 }
 
 // metaName is the name esbuild's metafile gives file when it runs in dir:
@@ -768,6 +783,9 @@ type App struct {
 	Names map[string][]string
 	// Whole names, by specifier, a module that uses it as a whole.
 	Whole map[string]string
+	// NamedIn names, by specifier and then by name, a module that imports
+	// the name from it.
+	NamedIn map[string]map[string]string
 	// Files are the files of the app the walk read, relative to it: the
 	// entries and all they reach.
 	Files map[string]bool
@@ -822,7 +840,7 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 		inputs[file] = true
 	}
 	app := &App{Imports: found, Files: inputs}
-	app.Names, app.Whole = importedNames(result.OutputFiles, meta, found)
+	app.Names, app.Whole, app.NamedIn = importedNames(result.OutputFiles, meta, found)
 	return app, nil
 }
 

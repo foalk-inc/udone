@@ -121,20 +121,20 @@ func (r *Map) Stale(app *App) []string {
 // replaces, a name relative to pkgDir. It is nil when the specifier's package
 // is not marked free of side effects, or its entry defines one of the names
 // itself rather than re-export it from a file of its own package: then the
-// package loads as it is.
-func barrel(pkgDir, specifier string, names []string, conditions []string, define map[string]string) (*Barrel, string, error) {
+// package loads as it is, and own lists, sorted, the names the entry defines.
+func barrel(pkgDir, specifier string, names []string, conditions []string, define map[string]string) (b *Barrel, entry string, own []string, err error) {
 	if len(names) == 0 || slices.Contains(names, WholeModule) {
-		return nil, "", nil
+		return nil, "", nil, nil
 	}
 	output, entry, err := reexports(pkgDir, specifier, "export { "+strings.Join(names, ", ")+" } from "+Quote(specifier)+";", conditions, define)
 	if err != nil || output == "" {
-		return nil, "", err
+		return nil, "", nil, err
 	}
-	module, ok := wrapper(output)
-	if !ok {
-		return nil, "", nil
+	module, own := wrapper(output)
+	if module == "" {
+		return nil, "", own, nil
 	}
-	return &Barrel{Names: names, Module: module}, entry, nil
+	return &Barrel{Names: names, Module: module}, entry, nil, nil
 }
 
 // reexports bundles source, which re-exports from specifier, leaving the files
@@ -286,31 +286,31 @@ func mentions(code, name string) bool {
 }
 
 // wrapper is the module that re-exports what esbuild's output for an entry
-// exports, each name from the package file it comes from. It reports false
-// when the entry defines a name itself, or its code uses one, as by
+// exports, each name from the package file it comes from. It is "" when the
+// entry defines a name itself, or its code uses one, as by
 // Menu.Item = MenuItem: the wrapper would have to load the entry, which
-// imports every file it re-exports.
-func wrapper(output string) (string, bool) {
+// imports every file it re-exports. own lists, sorted, those names.
+func wrapper(output string) (module string, own []string) {
 	exports := exportsOf(output)
 	byFile := map[string][]string{} // what each file exports, as name as exported
 	var lines []string
 	for _, exported := range slices.Sorted(maps.Keys(exports)) {
 		switch o := exports[exported]; {
 		case o.file == "":
-			return "", false
+			own = append(own, exported)
 		case o.name == WholeModule:
 			lines = append(lines, "export*as "+exported+" from"+Quote(o.file)+";")
 		default:
 			byFile[o.file] = append(byFile[o.file], o.name+" as "+exported)
 		}
 	}
-	if len(exports) == 0 {
-		return "", false
+	if len(own) > 0 || len(exports) == 0 {
+		return "", own
 	}
 	for _, file := range slices.Sorted(maps.Keys(byFile)) {
 		lines = append(lines, "export{"+strings.Join(byFile[file], ",")+"}from"+Quote(file)+";")
 	}
-	return strings.Join(lines, "\n"), true
+	return strings.Join(lines, "\n"), nil
 }
 
 // fromFiles reports whether esbuild's output for an entry exports a name that
@@ -374,14 +374,19 @@ var (
 	staticLoad = regexp.MustCompile(`(?:\bfrom\s*|\bimport\s*)("(?:[^"\\\n]|\\.)*")`)
 	// esbuild heads the code of each file with a comment naming it.
 	fileComment = regexp.MustCompile(`(?m)^// (.+)$`)
+	// Minified, esbuild writes the imports of packages one after another,
+	// with no spaces but around as.
+	minifiedImportFrom = regexp.MustCompile(`(?:^|[;}\n])import\s*((?:[A-Za-z_$][\w$]*\s*,\s*)?(?:\{[^}]*\}|\*\s*as\s+[A-Za-z_$][\w$]*)|[A-Za-z_$][\w$]*)\s*from\s*("[^"]+")`)
+	minifiedImportOnly = regexp.MustCompile(`(?:^|[;}\n])import\s*("[^"]+")`)
 )
 
 // importedNames reads, from esbuild's output for the app and its metafile,
-// the names imported from each specifier, and a file that uses it as a whole
-// if one does. A specifier that a file loads other than by the imports read,
-// as by import() or export * from, counts as used whole.
-func importedNames(outputs []api.OutputFile, meta metafile, specifiers map[string]bool) (names map[string][]string, whole map[string]string) {
-	names, whole = map[string][]string{}, map[string]string{}
+// the names imported from each specifier, a file that uses it as a whole if
+// one does, and, by specifier and name, a file that imports the name. A
+// specifier that a file loads other than by the imports read, as by import()
+// or export * from, counts as used whole.
+func importedNames(outputs []api.OutputFile, meta metafile, specifiers map[string]bool) (names map[string][]string, whole map[string]string, namedIn map[string]map[string]string) {
+	names, whole, namedIn = map[string][]string{}, map[string]string{}, map[string]map[string]string{}
 	inputs := make(map[string]bool, len(meta.Inputs))
 	for _, file := range slices.Sorted(maps.Keys(meta.Inputs)) {
 		inputs[file] = true
@@ -410,6 +415,14 @@ func importedNames(outputs []api.OutputFile, meta metafile, specifiers map[strin
 				if slices.Contains(used, WholeModule) && whole[specifier] == "" {
 					whole[specifier] = file
 				}
+				if namedIn[specifier] == nil {
+					namedIn[specifier] = map[string]string{}
+				}
+				for _, name := range used {
+					if namedIn[specifier][name] == "" {
+						namedIn[specifier][name] = file
+					}
+				}
 			}
 		}
 	}
@@ -417,11 +430,42 @@ func importedNames(outputs []api.OutputFile, meta metafile, specifiers map[strin
 		slices.Sort(names[specifier])
 		names[specifier] = slices.Compact(names[specifier])
 	}
-	return names, whole
+	return names, whole, namedIn
+}
+
+// MinifiedNames reads, from code that esbuild bundled and minified and from
+// the build's metafile, the names imported from each of specifiers, as
+// App.Names has them. An import or export statement of a specifier that it
+// cannot read counts as used whole, so an import it misreads can only add
+// "*", never leave a name out; import() and require() it reads from the
+// metafile, as WalkApp does.
+func MinifiedNames(code []byte, metafileJSON string, specifiers map[string]bool) (map[string][]string, error) {
+	var meta metafile
+	if err := json.Unmarshal([]byte(metafileJSON), &meta); err != nil {
+		return nil, err
+	}
+	names := readNames(code, specifiers, minifiedImportFrom, minifiedImportOnly)
+	for input := range meta.Inputs {
+		for _, specifier := range meta.loads(input, specifiers) {
+			names[specifier] = append(names[specifier], WholeModule)
+		}
+	}
+	for specifier := range names {
+		slices.Sort(names[specifier])
+		names[specifier] = slices.Compact(names[specifier])
+	}
+	return names, nil
 }
 
 // fileNames reads the names one file's code imports from each specifier.
 func fileNames(code []byte, specifiers map[string]bool) map[string][]string {
+	return readNames(code, specifiers, importFrom, importOnly)
+}
+
+// readNames reads the names code imports from each specifier, by from, which
+// matches an import's clause and its quoted specifier, and only, which matches
+// an import of the specifier alone.
+func readNames(code []byte, specifiers map[string]bool, from, only *regexp.Regexp) map[string][]string {
 	names := map[string][]string{}
 	read := map[string]int{} // the mentions understood, by specifier
 	add := func(quoted []byte, more ...string) {
@@ -432,10 +476,10 @@ func fileNames(code []byte, specifiers map[string]bool) map[string][]string {
 		read[specifier]++
 		names[specifier] = append(names[specifier], more...)
 	}
-	for _, m := range importFrom.FindAllSubmatch(code, -1) {
+	for _, m := range from.FindAllSubmatch(code, -1) {
 		add(m[2], clauseNames(string(m[1]))...)
 	}
-	for _, m := range importOnly.FindAllSubmatch(code, -1) {
+	for _, m := range only.FindAllSubmatch(code, -1) {
 		add(m[1])
 	}
 	loads := map[string]int{} // the statements that load a module, by specifier
