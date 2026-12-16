@@ -41,8 +41,8 @@ export interface Worktrees {
 }
 
 export const worktrees: Worktrees = {
-  "date": "2026-12-13",
-  "commit": "f83d887",
+  "date": "2026-12-15",
+  "commit": "276e5df",
   "browser": "Chrome/158.0.8127.88",
   "machine": "linux/amd64, 4 cpus",
   "single": [
@@ -51,216 +51,216 @@ export const worktrees: Worktrees = {
       "cache": "cold",
       "runs": 15,
       "median": {
-        "checkoutMs": 6.814145,
+        "checkoutMs": 9.654985,
         "installMs": 0,
-        "serverMs": 2171.269944,
-        "pageMs": 158.39999999999418,
-        "totalMs": 2343.040045,
+        "serverMs": 21.959948,
+        "pageMs": 178.6999999999971,
+        "totalMs": 212.337727,
         "files": 7,
         "bytes": 12533
       },
-      "totalCV": 4.5004310033281945,
-      "totalMaxMs": 2725.5346029999973
+      "totalCV": 11.458571576080388,
+      "totalMaxMs": 293.6750299999971
     },
     {
       "tool": "udone",
       "cache": "warm",
       "runs": 15,
       "median": {
-        "checkoutMs": 10.037017,
+        "checkoutMs": 10.193292,
         "installMs": 0,
-        "serverMs": 21.841457,
-        "pageMs": 163,
-        "totalMs": 194.23339999998254,
+        "serverMs": 21.763903,
+        "pageMs": 179.8000000000029,
+        "totalMs": 213.155735,
         "files": 7,
         "bytes": 12533
       },
-      "totalCV": 4.677079439009127,
-      "totalMaxMs": 213.16839100001746
+      "totalCV": 4.1316415076341375,
+      "totalMaxMs": 219.75476400000872
     },
     {
       "tool": "vite+npm",
       "cache": "cold",
       "runs": 15,
       "median": {
-        "checkoutMs": 6.569876,
-        "installMs": 1241.155856,
-        "serverMs": 285.712595,
-        "pageMs": 271.20000000001164,
-        "totalMs": 1804.8771970000118,
+        "checkoutMs": 6.384618,
+        "installMs": 1248.209512,
+        "serverMs": 284.183479,
+        "pageMs": 274,
+        "totalMs": 1808.7861759999942,
         "files": 387,
         "bytes": 83122020
       },
-      "totalCV": 2.4581118878423935,
-      "totalMaxMs": 1935.1767160000115
+      "totalCV": 1.5676826886536255,
+      "totalMaxMs": 1865.3052849999972
     },
     {
       "tool": "vite+npm",
       "cache": "warm",
       "runs": 15,
       "median": {
-        "checkoutMs": 7.259563,
-        "installMs": 829.718087,
-        "serverMs": 284.076867,
-        "pageMs": 278.80000000001746,
-        "totalMs": 1397.8968819999768,
+        "checkoutMs": 7.144913,
+        "installMs": 821.566924,
+        "serverMs": 282.975642,
+        "pageMs": 268.3999999999942,
+        "totalMs": 1377.8685660000174,
         "files": 387,
         "bytes": 83122020
       },
-      "totalCV": 2.1138613322396655,
-      "totalMaxMs": 1486.914412
+      "totalCV": 2.3117877314763544,
+      "totalMaxMs": 1468.8302670000173
     },
     {
       "tool": "vite+pnpm",
       "cache": "cold",
       "runs": 15,
       "median": {
-        "checkoutMs": 6.57593,
-        "installMs": 1080.363501,
-        "serverMs": 289.217884,
-        "pageMs": 270.20000000001164,
-        "totalMs": 1651.230151999965,
+        "checkoutMs": 6.369356,
+        "installMs": 1085.505904,
+        "serverMs": 287.509651,
+        "pageMs": 253.60000000000582,
+        "totalMs": 1638.8050740000058,
         "files": 395,
         "bytes": 2837558
       },
-      "totalCV": 1.4851583638086225,
-      "totalMaxMs": 1694.2689700000117
+      "totalCV": 3.4456023068599535,
+      "totalMaxMs": 1804.4296069999941
     },
     {
       "tool": "vite+pnpm",
       "cache": "warm",
       "runs": 15,
       "median": {
-        "checkoutMs": 6.957732,
-        "installMs": 463.543286,
-        "serverMs": 289.422676,
-        "pageMs": 273.20000000001164,
-        "totalMs": 1037.234624000035,
+        "checkoutMs": 6.800312,
+        "installMs": 458.566625,
+        "serverMs": 289.705,
+        "pageMs": 256.9000000000233,
+        "totalMs": 1013.6537410000233,
         "files": 395,
         "bytes": 2837558
       },
-      "totalCV": 1.5071098847346618,
-      "totalMaxMs": 1068.0115109999651
+      "totalCV": 2.0460822827124785,
+      "totalMaxMs": 1039.858591999965
     },
     {
       "tool": "vite+bun",
       "cache": "cold",
       "runs": 15,
       "median": {
-        "checkoutMs": 6.253597,
-        "installMs": 189.560964,
-        "serverMs": 283.063161,
-        "pageMs": 265.70000000001164,
-        "totalMs": 752.4573590000233,
+        "checkoutMs": 6.230794,
+        "installMs": 195.520838,
+        "serverMs": 284.476363,
+        "pageMs": 276.6000000000349,
+        "totalMs": 758.601426000035,
         "files": 386,
         "bytes": 2805043
       },
-      "totalCV": 4.512485136515521,
-      "totalMaxMs": 797.1435469999883
+      "totalCV": 5.188173546077474,
+      "totalMaxMs": 864.4097699999884
     },
     {
       "tool": "vite+bun",
       "cache": "warm",
       "runs": 15,
       "median": {
-        "checkoutMs": 7.137216,
-        "installMs": 13.140519,
-        "serverMs": 281.79946,
-        "pageMs": 271.1000000000349,
-        "totalMs": 569.5019700000349,
+        "checkoutMs": 6.925107,
+        "installMs": 13.169282,
+        "serverMs": 284.858741,
+        "pageMs": 255.40000000002328,
+        "totalMs": 564.6473800000117,
         "files": 386,
         "bytes": 2805043
       },
-      "totalCV": 3.3239136912916756,
-      "totalMaxMs": 603.3165719999884
+      "totalCV": 3.151592450671788,
+      "totalMaxMs": 587.8477170000349
     },
     {
       "tool": "vite+deno",
       "cache": "cold",
       "runs": 15,
       "median": {
-        "checkoutMs": 6.266622,
-        "installMs": 255.328064,
-        "serverMs": 287.005838,
-        "pageMs": 254.29999999998836,
-        "totalMs": 809.965929999965,
+        "checkoutMs": 6.376387,
+        "installMs": 261.09157,
+        "serverMs": 291.93696,
+        "pageMs": 266.20000000001164,
+        "totalMs": 826.6215729999883,
         "files": 409,
         "bytes": 2808578
       },
-      "totalCV": 2.006928177794929,
-      "totalMaxMs": 829.2925370000467
+      "totalCV": 3.806879168881755,
+      "totalMaxMs": 895.9258300000233
     },
     {
       "tool": "vite+deno",
       "cache": "warm",
       "runs": 15,
       "median": {
-        "checkoutMs": 7.020253,
-        "installMs": 18.207832,
-        "serverMs": 285.147991,
-        "pageMs": 251.90000000002328,
-        "totalMs": 564.9473250000233,
+        "checkoutMs": 6.845704,
+        "installMs": 17.36322,
+        "serverMs": 287.630145,
+        "pageMs": 266.30000000004657,
+        "totalMs": 584.1870790000465,
         "files": 409,
         "bytes": 2808578
       },
-      "totalCV": 2.7111664892823137,
-      "totalMaxMs": 593.5576360000349
+      "totalCV": 2.664273662457,
+      "totalMaxMs": 607.7481100000466
     }
   ],
   "atOnce": [
     {
       "tool": "udone",
       "worktrees": 10,
-      "totalMs": 1243.8674589999944,
+      "totalMs": 1292.705456999994,
       "files": 70,
       "bytes": 125330,
       "runs": 5,
-      "totalCV": 2.9768255671790538,
-      "totalMaxMs": 1260.6543210000175,
-      "cacheBytes": 18929157
+      "totalCV": 8.79412690585164,
+      "totalMaxMs": 1539.445302,
+      "cacheBytes": 0
     },
     {
       "tool": "vite+npm",
       "worktrees": 10,
-      "totalMs": 7417.947845000035,
+      "totalMs": 7268.335046000023,
       "files": 3870,
       "bytes": 831220180,
       "runs": 5,
-      "totalCV": 4.947203063660922,
-      "totalMaxMs": 7955.329615999965,
+      "totalCV": 2.8375369585472403,
+      "totalMaxMs": 7587.952279000006,
       "cacheBytes": 30395182
     },
     {
       "tool": "vite+pnpm",
       "worktrees": 10,
-      "totalMs": 5848.036022,
+      "totalMs": 5630.208723,
       "files": 3950,
       "bytes": 28375080,
       "runs": 5,
-      "totalCV": 2.7284511415800172,
-      "totalMaxMs": 6054.199388,
+      "totalCV": 2.1774827415633737,
+      "totalMaxMs": 5819.4156189999885,
       "cacheBytes": 80298514
     },
     {
       "tool": "vite+bun",
       "worktrees": 10,
-      "totalMs": 3097.069724,
+      "totalMs": 3088.4246409999887,
       "files": 3860,
       "bytes": 28050410,
       "runs": 5,
-      "totalCV": 4.405806967579908,
-      "totalMaxMs": 3208.7759700000115,
+      "totalCV": 6.058180466465512,
+      "totalMaxMs": 3191.9014220000113,
       "cacheBytes": 80287021
     },
     {
       "tool": "vite+deno",
       "worktrees": 10,
-      "totalMs": 3147.4931179999303,
+      "totalMs": 3219.3066229999886,
       "files": 4090,
       "bytes": 28085760,
       "runs": 5,
-      "totalCV": 8.08902061451156,
-      "totalMaxMs": 3636.730111000023,
+      "totalCV": 6.386748425886103,
+      "totalMaxMs": 3511.5855429999883,
       "cacheBytes": 80315693
     }
   ],

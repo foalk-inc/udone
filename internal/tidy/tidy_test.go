@@ -89,6 +89,50 @@ func TestTidy_Remove(t *testing.T) {
 	assert.Equal(t, map[string]string{"tool": "1"}, m.DevDependencies)
 }
 
+// Tests are run by another tool, from packages it may find elsewhere, as Deno
+// finds @std/assert on JSR: what only they import is not added, but what they
+// mention is kept, as for the app.
+func TestTidy_Tests(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testApp(t, map[string]string{
+		"main.tsx":          `import "solid-js";`,
+		"a_test.ts":         `import "@std/assert"; import "solid-js"; import "@solidjs/testing-library";`,
+		"ui/b.test.tsx":     `import "vitest"; import "./c.spec.ts";`,
+		"ui/c.spec.ts":      `import "only-here";`,
+		"ui/test.ts":        `import "not-a-test";`, // only the suffixes name a test
+		"ui/latest.ts":      ``,
+		"ui/b.test.d.ts":    ``,
+		"ui/snap.test.json": `{}`,
+	})
+	content := []byte(`{"dependencies":{"solid-js":"1","@solidjs/testing-library":"1","not-a-test":"1","unused":"1"},
+		"devDependencies":{"vitest":"2"}}`)
+
+	got, err := Tidy(ctx, wasmtest.Helper(t), npmtest.Client(t, npmtest.Registry(t, nil, nil)), app, content, nil)
+
+	require.NoError(t, err, "nothing a test imports is resolved")
+	assert.Empty(t, got.Added)
+	assert.Equal(t, []string{"unused"}, got.Removed)
+	m, err := npm.ParseManifest(got.Manifest)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"solid-js": "1", "@solidjs/testing-library": "1", "not-a-test": "1"}, m.Dependencies,
+		"a dependency only a test mentions is kept")
+	assert.Equal(t, map[string]string{"vitest": "2"}, m.DevDependencies)
+}
+
+func TestTidy_AppImportsTest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testApp(t, map[string]string{
+		"main.tsx":  `import { a } from "./a_test.ts"; console.log(a);`,
+		"a_test.ts": `export const a = 1;`,
+	})
+
+	_, err := Tidy(ctx, wasmtest.Helper(t), npmtest.Client(t, npmtest.Registry(t, nil, nil)), app, []byte(`{}`), nil)
+
+	assert.ErrorContains(t, err, `src/main.tsx imports "./a_test.ts", which is a test: tests are not part of the app`)
+}
+
 func TestTidy_NothingToDo(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
@@ -132,12 +176,25 @@ func TestTidy_ViteTool(t *testing.T) {
 func TestTidy_Alias(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
-	app := testApp(t, map[string]string{"main.tsx": `import { cn } from "@/lib/utils"; import { x } from "~/x"; console.log(cn, x);`})
+	app := testApp(t, map[string]string{"main.tsx": `import { cn } from "@/lib/utils"; import { x } from "~/x"; console.log(cn, x);`, "lib/utils.ts": `export const cn = 1;`})
 	client := npmtest.Client(t, npmtest.Registry(t, nil, nil))
 
 	_, err := Tidy(ctx, wasmtest.Helper(t), client, app, []byte(`{}`), nil)
 
-	assert.ErrorContains(t, err, `the app imports "@/lib/utils", "~/x", an alias: udone has none; import from the app's root, as "/src/..."`)
+	assert.ErrorContains(t, err, `the app imports "~/x", an alias: udone has none; import from src as "@/...", or from the app's root as "/src/..."`)
+}
+
+// An import from src through @/ is the app's own file, not a package.
+func TestTidy_FromSrc(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testApp(t, map[string]string{"main.tsx": `import { cn } from "@/lib/utils"; console.log(cn);`, "lib/utils.ts": `export const cn = 1;`})
+	client := npmtest.Client(t, npmtest.Registry(t, nil, nil))
+
+	got, err := Tidy(ctx, wasmtest.Helper(t), client, app, []byte(`{}`), nil)
+
+	require.NoError(t, err)
+	assert.Empty(t, got.Added)
 }
 
 func TestWithDependencies(t *testing.T) {

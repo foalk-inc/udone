@@ -28,13 +28,18 @@ func WrapperPath(specifier string) string {
 }
 
 // Loader is the loader for the map, fetching package files below prefix. The
-// packages it runs see nodeEnv as process.env.NODE_ENV.
-func (r *Map) Loader(prefix, nodeEnv string) (string, error) {
+// packages it runs see nodeEnv as process.env.NODE_ENV. modules gives the
+// URL of each CommonJS file that runs as an ES module of its own, as Module
+// makes it, which the loader imports instead.
+func (r *Map) Loader(prefix, nodeEnv string, modules map[string]string) (string, error) {
 	integrity := map[string]string{}
 	for file := range r.Requires {
 		integrity[file] = r.Integrity[file]
 	}
-	config, err := json.Marshal(map[string]any{"prefix": prefix, "nodeEnv": nodeEnv, "requires": r.Requires, "integrity": integrity})
+	if modules == nil {
+		modules = map[string]string{}
+	}
+	config, err := json.Marshal(map[string]any{"prefix": prefix, "nodeEnv": nodeEnv, "requires": r.Requires, "integrity": integrity, "modules": modules})
 	if err != nil {
 		return "", err
 	}

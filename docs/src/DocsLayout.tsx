@@ -35,6 +35,9 @@ export default function DocsLayout(props: { page: DocsPage }) {
               </li>
             )}
           </For>
+          <li>
+            <a href="https://github.com/udone-dev/udone/discussions">Design notes</a>
+          </li>
         </ul>
       </nav>
       <article class="docs-article" ref={(element) => (article = element)}>
