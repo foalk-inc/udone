@@ -23,7 +23,8 @@ type Slow struct {
 	Package string `json:"package,omitempty"`
 	// Names are the names the app imports that the entry defines itself
 	// rather than re-export from a file, as lucide's createIcons, or that its
-	// code uses: the page loads the entry for them, which imports every file.
+	// code changes, as by Menu.Item = MenuItem: the entry defines or changes
+	// them itself, so the page loads it for them, which imports every file.
 	// App is then the file that imports the first. Bytes are what the files
 	// weigh together.
 	Names []string `json:"names,omitempty"`
@@ -38,7 +39,7 @@ func (s Slow) String() string {
 		return fmt.Sprintf("the page loads all %d files of %s, because the package %s imports it too", s.Files, s.Specifier, s.Package)
 	case len(s.Names) > 0:
 		names := strings.Join(s.Names, ", ")
-		return fmt.Sprintf("%s imports %s from %q, which its entry defines itself, so the page loads all %d of its files (%d kB); import only names the entry re-exports from its files, which load alone, and do without %s",
+		return fmt.Sprintf("%s imports %s from %q, which its entry defines or changes itself, so the page loads all %d of its files (%d kB); import only names the entry re-exports from its files, which load alone, and do without %s",
 			s.App, names, s.Specifier, s.Files, (s.Bytes+500)/1000, names)
 	}
 	return fmt.Sprintf("%s uses %s as a whole (import * as, export * or import()), so the page loads all %d of its files; import only the names you need: import { name } from %q",
@@ -47,8 +48,8 @@ func (s Slow) String() string {
 
 // slow lists the barrels among the app's imports that load whole and large.
 // fromPackages names, by specifier, a package that imports it, and own the
-// names the app imports that its entry defines itself. sizes are the package
-// files of the walk, with their bytes.
+// names the app imports that its entry defines or changes itself. sizes are
+// the package files of the walk, with their bytes.
 func slow(pkgDir string, app *App, fromPackages map[string]string, own map[string][]string, sizes map[string]int, conditions []string, define map[string]string) ([]Slow, error) {
 	var found []Slow
 	for _, specifier := range slices.Sorted(maps.Keys(app.Imports)) {
@@ -77,7 +78,7 @@ func slow(pkgDir string, app *App, fromPackages map[string]string, own map[strin
 		}
 		if s.Package == "" && s.App == "" {
 			// The app imports names alone: it loads whole only for one the
-			// entry defines itself.
+			// entry defines or changes itself.
 			if len(own[specifier]) == 0 {
 				continue
 			}
@@ -89,8 +90,8 @@ func slow(pkgDir string, app *App, fromPackages map[string]string, own map[strin
 }
 
 // Mended lists the specifiers that are slow because of how the app used them,
-// and that it no longer uses as a whole, or whose name the entry defines
-// itself it no longer imports.
+// and that it no longer uses as a whole, or whose name the entry defines or
+// changes itself it no longer imports.
 func (r *Map) Mended(app *App) []string {
 	var mended []string
 	for _, s := range r.Slow {
