@@ -105,9 +105,13 @@ func TestRun_Mismatch(t *testing.T) {
 			reports: []string{`{"commit": "abc"}`, `{"commit": "abc"}`, `{"commit": "def"}`},
 			wantErr: "abc in replica 1 but def in replica 3",
 		},
-		"versions": {
-			reports: []string{`{"versions": ["vite 8"]}`, `{"versions": ["vite 9"]}`, `{"versions": ["vite 8"]}`},
-			wantErr: "versions: differs between replica 1 and replica 2",
+		"machine": {
+			reports: []string{`{"machine": "linux/amd64, 4 cpus"}`, `{"machine": "linux/amd64, 4 cpus"}`, `{"machine": "linux/arm64, 4 cpus"}`},
+			wantErr: "4 cpus in replica 1 but linux/arm64, 4 cpus in replica 3",
+		},
+		"string list": {
+			reports: []string{`{"installScripts": ["esbuild"]}`, `{"installScripts": []}`, `{"installScripts": ["esbuild"]}`},
+			wantErr: "installScripts: differs between replica 1 and replica 2",
 		},
 		"missing row": {
 			reports: []string{`{"r": [{"tool": "vite"}, {"tool": "udone"}]}`, `{"r": [{"tool": "vite"}, {"tool": "udone"}]}`, `{"r": [{"tool": "vite"}, {"tool": "bun"}]}`},
@@ -131,6 +135,24 @@ func TestRun_Mismatch(t *testing.T) {
 			assert.Contains(t, err.Error(), tt.wantErr)
 		})
 	}
+}
+
+func TestRun_VersionsDifferWarn(t *testing.T) {
+	report := func(chrome, vite string) string {
+		return `{"commit": "abc", "browser": "` + chrome + `", "versions": ["node v22", "` + vite + `"],
+			"pageLoads": [{"browser": "` + chrome + `", "a": "vite", "ms": 1}]}`
+	}
+	dirs := writeReplicas(t, "build.json", report("Chrome/158", "vite 8"), report("Chrome/159", "vite 8"), report("Chrome/158", "vite 9"))
+
+	report1, warnings := combined(t, dirs, "build.json")
+	assert.Equal(t, "Chrome/158", report1["browser"], "replica 1's")
+	assert.Equal(t, []any{"node v22", "vite 8"}, report1["versions"], "replica 1's")
+	assert.Len(t, report1["pageLoads"], 1, "rows still match when their browser differs")
+	assert.Equal(t, "Chrome/158", report1["pageLoads"].([]any)[0].(map[string]any)["browser"])
+	require.Len(t, warnings, 3)
+	assert.Contains(t, warnings[0], `build.json.browser differs between replicas: replica 1 has "Chrome/158", replica 2 "Chrome/159"`)
+	assert.Contains(t, warnings[1], "build.json.versions differs between replicas")
+	assert.Contains(t, warnings[2], `build.json.pageLoads[a=vite].browser differs`)
 }
 
 func TestRun_MissingReplicaReport(t *testing.T) {

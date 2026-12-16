@@ -8,9 +8,11 @@
 // computed again from the combined medians. Sizes, counts and settings should
 // not differ and are warned of when they do. Rows are matched by the strings
 // and booleans that name them (tool, edit, protocol, ...); samples are put
-// together; loads left out as stalled are added up. Anything else, such as
-// the commit, the browser and the versions, must be the same in every
-// replica, but for dates, of which the latest is kept. The report gets a
+// together; loads left out as stalled are added up. The browser and the
+// versions of the tools should be the same in every replica: when one
+// differs, as when runner images roll out, replica 1's is kept with a
+// warning. Of dates the latest is kept. Anything else, such as the commit,
+// must be the same in every replica. The report gets a
 // "replicas" list, each replica's replica.json, if it has one.
 //
 //	go run ./bench/combine -out combined bench-1 bench-2 bench-3

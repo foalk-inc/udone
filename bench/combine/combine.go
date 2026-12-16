@@ -23,6 +23,11 @@ var deterministic = map[string]bool{
 // side of midnight: the combined report keeps the latest.
 var latest = map[string]bool{"date": true, "timestamp": true}
 
+// versions names what may differ when runner images roll out to some runners
+// before others: the combined report keeps replica 1's, and a warning says so,
+// rather than lose the run.
+var versions = map[string]bool{"browser": true, "versions": true}
+
 // combiner merges the same report from several replicas of a run.
 type combiner struct {
 	warnings []string
@@ -38,6 +43,9 @@ func (c *combiner) combine(path, key string, vs []*node) (*node, error) {
 		if kind(v) != kind(first) {
 			return nil, fmt.Errorf("%s: %s in replica 1 but %s in replica %d", path, kind(first), kind(v), i+2)
 		}
+	}
+	if versions[key] {
+		return c.version(path, vs), nil
 	}
 	switch {
 	case first.isObject():
@@ -187,6 +195,20 @@ func (c *combiner) rows(path string, vs []*node) (*node, error) {
 	return out, nil
 }
 
+// version is replica 1's value, with a warning when another differs.
+func (c *combiner) version(path string, vs []*node) *node {
+	want, err := vs[0].encode()
+	for i, v := range vs[1:] {
+		got, err2 := v.encode()
+		if err == nil && err2 == nil && string(got) == string(want) {
+			continue
+		}
+		c.warnings = append(c.warnings, fmt.Sprintf("%s differs between replicas: replica 1 has %s, replica %d %s; keeping replica 1's",
+			path, strings.TrimSpace(string(want)), i+2, strings.TrimSpace(string(got))))
+	}
+	return vs[0]
+}
+
 // numbers is the median of vs. A setting or size that differs is warned of.
 func (c *combiner) numbers(path, key string, vs []*node) *node {
 	if spread(vs) == nil {
@@ -267,14 +289,14 @@ func concat(vs []*node) *node {
 
 // identity names a row by its strings and booleans, which say what was
 // measured (a tool, an edit, a protocol, an encoding), in key order. Dates
-// are left out: replicas may end on different days.
+// and versions are left out: they may differ between replicas.
 func identity(n *node) string {
 	var parts []string
 	for _, k := range n.keys {
 		v := n.fields[k]
 		switch s := v.scalar.(type) {
 		case string:
-			if !latest[k] {
+			if !latest[k] && !versions[k] {
 				parts = append(parts, k+"="+s)
 			}
 		case bool:
