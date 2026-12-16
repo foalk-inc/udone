@@ -230,9 +230,6 @@ export default function Home() {
           <ButtonLink variant="ghost" href={`${repo}/discussions`}>
             Discussions
           </ButtonLink>
-          <ButtonLink variant="ghost" href={`${docs}/decisions`}>
-            Design decisions
-          </ButtonLink>
         </div>
       </section>
 
