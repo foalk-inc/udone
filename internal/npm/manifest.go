@@ -12,7 +12,8 @@ type Manifest struct {
 	Dependencies    map[string]string `json:"dependencies"`
 	DevDependencies map[string]string `json:"devDependencies"`
 	Udone           struct {
-		Plugins []string `json:"plugins"` // sorted by ParseManifest
+		Plugins []string          `json:"plugins"` // sorted by ParseManifest
+		Proxy   map[string]string `json:"proxy"`   // path prefix to origin, for dev
 	} `json:"udone"`
 }
 
