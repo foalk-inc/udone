@@ -26,9 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - { package: ./internal/npm, name: FuzzNormalizeRange_AsResolver }
-          - { package: ./internal/npm, name: FuzzLockAnswer_AsResolver }
+        target: [FuzzNormalizeRange_AsResolver, FuzzLockAnswer_AsResolver] # in internal/npm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -56,11 +54,11 @@ jobs:
       # one does while it compiles the WASM. Running the seeds first leaves
       # the machine code in the cache, where the workers find it.
       - name: Seeds
-        run: go test ${{ matrix.target.package }} -run '^${{ matrix.target.name }}$'
+        run: go test ./internal/npm -run '^${{ matrix.target }}$'
       - name: Fuzz
-        run: go test ${{ matrix.target.package }} -run '^$' -fuzz '^${{ matrix.target.name }}$' -fuzztime ${{ inputs.time || (github.event_name == 'pull_request' && '1m') || '10m' }}
+        run: go test ./internal/npm -run '^$' -fuzz '^${{ matrix.target }}$' -fuzztime ${{ inputs.time || (github.event_name == 'pull_request' && '1m') || '10m' }}
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.target.name }}
-          path: ${{ matrix.target.package }}/testdata/fuzz/${{ matrix.target.name }}
+          name: ${{ matrix.target }}
+          path: ./internal/npm/testdata/fuzz/${{ matrix.target }}
