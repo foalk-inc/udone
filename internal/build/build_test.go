@@ -3,6 +3,7 @@ package build
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io/fs"
@@ -134,10 +135,11 @@ func TestBuild(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, `<link rel="stylesheet" href="./`+hashedStyle+`" />`+
 		`<script type="importmap">{"imports":{"@solidjs/web":"./`+solid+`","greet":"./`+greet+`"},`+
-		`"integrity":{"./`+greet+`":"`+importmap.Integrity(greetCode)+`","./`+solid+`":"`+importmap.Integrity(solidCode)+`"}}</script>`+
-		`<link rel="modulepreload" href="./`+greet+`" integrity="`+importmap.Integrity(greetCode)+`">`+
+		`"integrity":{"./`+solid+`":"`+sha256Integrity(solidCode)+`"}}</script>`+
+		`<link rel="modulepreload" href="./`+greet+`" integrity="`+sha256Integrity(greetCode)+`">`+
 		`<script type="module" src="./`+script+`"></script><a href="https://example.test/">x</a>`, string(page),
-		"the packages load from the output, each checked against the hash of the file as written")
+		"the packages load from the output, each checked against the hash of the file as written: "+
+			"a preloaded file by its link, any other by the import map")
 }
 
 func TestBuild_Languages(t *testing.T) {
@@ -218,7 +220,7 @@ func TestBuild_Preload(t *testing.T) {
 
 	page, err := os.ReadFile(filepath.Join(out, "index.html"))
 	require.NoError(t, err)
-	assert.Regexp(t, `<link rel="modulepreload" href="\./udone/npm/[0-9a-f]{8}/greet/1\.0\.0/index\.js" integrity="sha384-[^"]+">`, string(page))
+	assert.Regexp(t, `<link rel="modulepreload" href="\./udone/npm/[0-9a-f]{8}/greet/1\.0\.0/index\.js" integrity="sha256-[^"]+">`, string(page))
 	assert.NotContains(t, string(page), `modulepreload" href="./src/`, "the entry's file, which holds the app, is the page's own script")
 }
 
@@ -508,8 +510,8 @@ exports.hello = helper.greeting + require("./util.js").mark;`,
 	require.NoError(t, err)
 	assert.Contains(t, string(page), `"old":"./`+packages+`old/1.0.0/lib.js"`, "the specifier loads the file its entry forwards to")
 	assert.Contains(t, string(page), `"old/helper":"./`+packages+`old/1.0.0/helper.js"`)
-	assert.Contains(t, string(page), `<link rel="modulepreload" href="./`+packages+`old/1.0.0/helper.js" integrity="`+importmap.Integrity(helper)+`">`+
-		`<link rel="modulepreload" href="./`+packages+`old/1.0.0/lib.js" integrity="`+importmap.Integrity(lib)+`">`,
+	assert.Contains(t, string(page), `<link rel="modulepreload" href="./`+packages+`old/1.0.0/helper.js" integrity="`+sha256Integrity(helper)+`">`+
+		`<link rel="modulepreload" href="./`+packages+`old/1.0.0/lib.js" integrity="`+sha256Integrity(lib)+`">`,
 		"the files load first thing, each checked against its hash")
 	assert.NotContains(t, string(page), "old/1.0.0/index.js")
 	assert.NotContains(t, string(page), "old@1.0.0/util.js")
@@ -702,7 +704,7 @@ func TestBuild_ESModules(t *testing.T) {
 	for _, gone := range []string{"only-a.js", "deep.js", "lib/1.0.0/deep\""} {
 		assert.NotContains(t, string(page), gone, "a joined file is neither mapped nor preloaded")
 	}
-	assert.Contains(t, string(page), `<link rel="modulepreload" href="./`+"udone/npm/"+filepath.Base(dirs[0])+`/lib/1.0.0/state.js" integrity="`+importmap.Integrity([]byte(written["lib/1.0.0/state.js"]))+`">`)
+	assert.Contains(t, string(page), `<link rel="modulepreload" href="./`+"udone/npm/"+filepath.Base(dirs[0])+`/lib/1.0.0/state.js" integrity="`+sha256Integrity([]byte(written["lib/1.0.0/state.js"]))+`">`)
 }
 
 func TestBuild_Packages(t *testing.T) {
@@ -716,6 +718,41 @@ func TestBuild_Packages(t *testing.T) {
 
 	assert.ErrorContains(t, err, "greet@1.0.0/index.js in the cache does not match js.importmap.json",
 		"a package file must be the one the record names before it is minified")
+}
+
+// The record keeps a sha384 of each package file as published, and build
+// checks the file in the cache against that, not against the sha256 it gives
+// the file it writes.
+func TestBuild_PackagesRecordedHash(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{"index.html": testPage, "src/main.tsx": `import "greet";`})
+	tree := packageTree(t, app, nil)
+	name := filepath.Join(app, "js.importmap.json")
+	made, err := importmap.Read(name)
+	require.NoError(t, err)
+	for file, hash := range made.Production.Integrity {
+		require.True(t, strings.HasPrefix(hash, "sha384-"), "the record keeps a sha384 of %s", file)
+		treePath, err := importmap.TreePath(file)
+		require.NoError(t, err)
+		content, err := os.ReadFile(filepath.Join(tree, filepath.FromSlash(treePath)))
+		require.NoError(t, err)
+		made.Production.Integrity[file] = sha256Integrity(content)
+	}
+	_, err = importmap.Write(name, &made)
+	require.NoError(t, err)
+
+	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, filepath.Join(app, "dist"), tree, "", importmap.LockID([]byte(testLock)), nil)
+
+	assert.ErrorContains(t, err, "in the cache does not match js.importmap.json",
+		"a sha256 of the file in the cache is not the sha384 the record keeps")
+}
+
+// sha256Integrity is the Subresource Integrity hash build gives a file it
+// writes.
+func sha256Integrity(content []byte) string {
+	sum := sha256.Sum256(content)
+	return "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
 }
 
 func TestBuild_DevelopmentOnlyRecord(t *testing.T) {
@@ -956,7 +993,7 @@ func TestBuild_PackageStyleSheet(t *testing.T) {
 	assert.FileExists(t, filepath.Join(dirs[0], "greet", "1.0.0", "font.woff2"))
 	page, err := os.ReadFile(filepath.Join(out, "index.html"))
 	require.NoError(t, err)
-	assert.Regexp(t, `<link rel="stylesheet" href="\./udone/npm/[0-9a-f]{8}/greet/1\.0\.0/style\.css" integrity="sha384-[^"]+" crossorigin="anonymous"><link rel="stylesheet" href="\./src/index\.[0-9a-f]{8}\.css">`, string(page))
+	assert.Regexp(t, `<link rel="stylesheet" href="\./udone/npm/[0-9a-f]{8}/greet/1\.0\.0/style\.css" integrity="sha256-[^"]+" crossorigin="anonymous"><link rel="stylesheet" href="\./src/index\.[0-9a-f]{8}\.css">`, string(page))
 	assert.Regexp(t, `"greet/style\.css":"\./udone/css/greet/style\.css\.[0-9a-f]{8}\.js"`, string(page), "a module that is copied, not bundled, imports it so")
 	scripts, err := filepath.Glob(filepath.Join(out, "src", "main.*.js"))
 	require.NoError(t, err)

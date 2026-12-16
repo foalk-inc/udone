@@ -2,6 +2,7 @@ package build
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -116,7 +117,7 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 	}
 	dir := udone + "/npm/" + hex.EncodeToString(whole.Sum(nil)[:4]) + "/"
 	for file, code := range codes {
-		hosted.Integrity[file] = importmap.Integrity(code)
+		hosted.Integrity[file] = integrity(code)
 	}
 	if err := hostFiles(hosted, codes); err != nil {
 		return nil, err
@@ -638,4 +639,13 @@ func exported(made *importmap.Map, file string) bool {
 	return slices.Contains(made.Relative, file) || slices.ContainsFunc(made.CommonJS, func(specifier string) bool {
 		return made.Imports[specifier] == file
 	})
+}
+
+// integrity is the Subresource Integrity hash of a file build writes, which
+// index.html carries for the browser to check: a sha256 of content, shorter
+// than the record's sha384 of the file as published, which importmap.Integrity
+// gives and which build checks only against the cache.
+func integrity(content []byte) string {
+	sum := sha256.Sum256(content)
+	return "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
 }

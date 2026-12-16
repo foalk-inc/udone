@@ -191,9 +191,20 @@ func (r *Map) Head(url func(file string) string, udone func(path string) string,
 		imports[url(file)] = udone(WrapperPath(file))
 	}
 	for file, hash := range r.Integrity {
-		integrity[url(file)] = hash
+		// The browser checks an import map's integrity only when it fetches
+		// a module. An asset, such as a font a package's style sheet names,
+		// loads as no module: a package's import of one as a module is an
+		// error of Make. Its hash is for build, which checks the file
+		// against it before it writes it.
+		if !compat.IsAsset(file) {
+			integrity[url(file)] = hash
+		}
 	}
-	mapJSON, err := json.Marshal(map[string]any{"imports": imports, "integrity": integrity})
+	page := map[string]any{"imports": imports}
+	if len(integrity) > 0 {
+		page["integrity"] = integrity
+	}
+	mapJSON, err := json.Marshal(page)
 	if err != nil {
 		return "", err
 	}
@@ -1041,8 +1052,8 @@ func PackageName(specifier string) string {
 	return parts[0]
 }
 
-// Integrity is the Subresource Integrity hash of content, as the record
-// writes it.
+// Integrity is the Subresource Integrity hash that the record keeps for a
+// package file as published: a sha384 of content.
 func Integrity(content []byte) string {
 	sum := sha512.Sum384(content)
 	return "sha384-" + base64.StdEncoding.EncodeToString(sum[:])

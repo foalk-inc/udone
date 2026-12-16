@@ -115,7 +115,7 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 		return nil, err
 	}
 	packageURL := func(file string) string { return href(dir + file) }
-	head, err := packages.Head(packageURL, own.url, "production")
+	head, err := withoutPreloadedHashes(packages).Head(packageURL, own.url, "production")
 	if err != nil {
 		return nil, err
 	}
@@ -163,6 +163,21 @@ func preloads(packageURL func(file string) string, scripts *bundled, made *impor
 		link(packageURL(file), made.Integrity[file])
 	}
 	return b.String()
+}
+
+// withoutPreloadedHashes is made without the integrity of the files that
+// preloads declares, each of which its link checks against the same hash: the
+// hash is then in the page once. The browser loads a module once for its URL, so an
+// import of a preloaded file takes the module its link fetched and checked,
+// or fails as the link did, and the links come before any module of the page
+// starts. A file only an import() reaches keeps its hash in the import map.
+func withoutPreloadedHashes(made *importmap.Map) *importmap.Map {
+	m := *made
+	m.Integrity = maps.Clone(made.Integrity)
+	for _, file := range slices.Concat(made.Preload, made.Fetch) {
+		delete(m.Integrity, file)
+	}
+	return &m
 }
 
 // builtName is the name, relative to the output, of the file at name below
