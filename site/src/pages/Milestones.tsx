@@ -147,7 +147,7 @@ const milestones: readonly Milestone[] = [
     title: "0.6.0",
     stage: "building",
     link: issues(2),
-    summary: "More of the ecosystem, and pages as light as a bundler's.",
+    summary: "More of the ecosystem, lighter pages, and the browser as your tool.",
     items: [
       {
         name: "More of the ecosystem",
@@ -164,18 +164,6 @@ const milestones: readonly Milestone[] = [
         links: [{ href: `${repo}/issues/109`, label: "Issue" }],
       },
       {
-        name: "Faster, every day",
-        body: "Quicker starts and rebuilds in dev and build.",
-      },
-    ],
-  },
-  {
-    title: "0.7.0",
-    stage: "planned",
-    link: issues(3),
-    summary: "The browser as your tool.",
-    items: [
-      {
         name: "udone test",
         body: "Run your tests in a real browser with one command. Nothing else to install.",
         links: [{ href: `${repo}/issues/259`, label: "Issue" }],
@@ -187,16 +175,36 @@ const milestones: readonly Milestone[] = [
         links: [{ href: `${repo}/issues/387`, label: "Issue" }],
       },
       {
-        name: "Scripts in a sandbox",
+        name: "udone run",
         body:
           "Code generators run in a browser, write only the files you approve, and stay offline unless you allow the network.",
-        links: [{ href: `${repo}/discussions/376`, label: "Discussion" }],
+        links: [
+          { href: `${repo}/issues/381`, label: "Issue" },
+          { href: `${repo}/discussions/376`, label: "Discussion" },
+        ],
       },
+      {
+        name: "Faster, every day",
+        body: "Quicker starts and rebuilds in dev and build.",
+      },
+    ],
+  },
+  {
+    title: "0.7.0",
+    stage: "planned",
+    link: issues(3),
+    summary: "Tests you can trust.",
+    items: [
       {
         name: "Deterministic tests for workers and audio",
         body:
           "One virtual clock across the page, its workers and its audio: no flaky timers, no waiting.",
         links: [{ href: `${repo}/discussions/383`, label: "Discussion" }],
+      },
+      {
+        name: "Typed calls into workers",
+        body: "Call a worker like a function, with types, and no hand-written postMessage.",
+        links: [{ href: `${repo}/issues/385`, label: "Issue" }],
       },
     ],
   },
