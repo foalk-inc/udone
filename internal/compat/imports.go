@@ -162,7 +162,7 @@ func inApp(appDir, realApp string, realPath func(string) (string, error), file s
 	if err != nil || !filepath.IsLocal(realRel) || slices.Contains(strings.Split(filepath.ToSlash(realRel), "/"), "node_modules") {
 		return "", false
 	}
-	return file, true
+	return filepath.Join(appDir, realRel), true
 }
 
 // HiddenAppPath reports whether a slash-separated path relative to the app
@@ -170,12 +170,16 @@ func inApp(appDir, realApp string, realPath func(string) (string, error), file s
 // udone and the tools before it, such as Vite and the package managers, read
 // to build the app.
 func HiddenAppPath(slashRel string) bool {
-	switch slashRel {
+	lower := strings.ToLower(slashRel)
+	switch lower {
 	case "package.json", "js.lock", "js.importmap.json", "tsconfig.json", "dist", "node_modules",
 		"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "deno.lock":
 		return true
 	}
-	if strings.HasPrefix(slashRel, "vite.config.") && !strings.Contains(slashRel, "/") {
+	if strings.HasPrefix(lower, "dist/") || strings.HasPrefix(lower, "node_modules/") {
+		return true
+	}
+	if strings.HasPrefix(lower, "vite.config.") && !strings.Contains(lower, "/") {
 		return true // vite.config.ts and the like
 	}
 	for _, part := range strings.Split(slashRel, "/") {
@@ -250,7 +254,7 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 				target, ok := resolve(args)
 				if !ok {
 					if args.Namespace == "file" && (args.Path == "." || args.Path == ".." || strings.HasPrefix(args.Path, "./") || strings.HasPrefix(args.Path, "../")) {
-						if _, err := os.Stat(filepath.Join(args.ResolveDir, filepath.FromSlash(args.Path))); err == nil {
+						if outsideSrcFallback(appDir, filepath.Join(args.ResolveDir, filepath.FromSlash(args.Path))) {
 							return asWritten, fmt.Errorf("imports %q, which is outside src: only what is under src is served", args.Path)
 						}
 					}
@@ -316,6 +320,37 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 	return string(result.OutputFiles[0].Contents), nil
 }
 
+func outsideSrcFallback(appDir, joined string) bool {
+	realApp, err := filepath.EvalSymlinks(appDir)
+	if err != nil {
+		realApp = appDir
+	}
+	realInSrc := func(p string) bool {
+		realP, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			return false
+		}
+		rel, err := filepath.Rel(realApp, realP)
+		if err != nil || !filepath.IsLocal(rel) {
+			return false
+		}
+		slash := filepath.ToSlash(rel)
+		if slices.Contains(strings.Split(slash, "/"), "node_modules") {
+			return false
+		}
+		return slash == "src" || strings.HasPrefix(slash, "src/")
+	}
+	if info, err := os.Stat(joined); err == nil {
+		return !info.IsDir() || !realInSrc(joined)
+	}
+	for _, ext := range moduleExts {
+		if info, err := os.Stat(joined + ext); err == nil && !info.IsDir() && !realInSrc(joined+ext) {
+			return true
+		}
+	}
+	return false
+}
+
 // bare reports whether specifier names a package, as it does unless a
 // package's own name maps it: not a path, an import from src (@/), a URL, or
 // one of the "imports" of package.json (#name).
@@ -326,6 +361,8 @@ func bare(specifier string) bool {
 // selfReferencing reports whether the package.json nearest dir, up to the app
 // at appDir, has "exports", through which its own name maps to its files.
 func selfReferencing(appDir, dir string) bool {
+	appDir = filepath.Clean(appDir)
+	dir = filepath.Clean(dir)
 	for {
 		content, err := os.ReadFile(filepath.Join(dir, "package.json"))
 		if err == nil {
