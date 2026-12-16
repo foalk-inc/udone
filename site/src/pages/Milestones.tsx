@@ -4,25 +4,33 @@ import type { IconName } from "../components/Icon.tsx";
 
 const repo = "https://github.com/udone-dev/udone";
 
+interface Link {
+  readonly href: string;
+  readonly label: string;
+}
+
 interface Item {
   readonly name: string;
   readonly body: string;
-  readonly link?: { readonly href: string; readonly label: string };
+  readonly links?: readonly Link[];
 }
 
 // A stage says how far along a milestone is. The page shows it in words and in
 // the shape of the milestone's mark on the road, never by color alone.
-type Stage = "next" | "building" | "designing";
+type Stage = "next" | "building" | "planned" | "designing";
 
 const stageLabel: Record<Stage, string> = {
   next: "Coming next",
   building: "In progress",
+  planned: "Planned",
   designing: "Being designed",
 };
 
 interface Milestone {
   readonly title: string;
   readonly stage: Stage;
+  // milestone is the number of the release's milestone on GitHub.
+  readonly milestone: number;
   readonly summary: string;
   readonly items: readonly Item[];
 }
@@ -42,28 +50,28 @@ const direction: readonly Principle[] = [
     name: "Your machine stays yours",
     body:
       "Packages never run with your machine's rights: no install scripts, no config files that execute, no test runner with full access. Code runs where it belongs, in a browser's sandbox.",
-    link: { href: `${repo}/pull/382`, label: "The rule" },
+    links: [{ href: `${repo}/pull/382`, label: "The rule" }],
   },
   {
     icon: "box",
     name: "Nothing hidden inside",
     body:
       "udone carries no JavaScript engine. When code has to run, a real browser runs it: one udone fetches and verifies, or your own.",
-    link: { href: `${repo}/discussions/267`, label: "Why" },
+    links: [{ href: `${repo}/discussions/267`, label: "Why" }],
   },
   {
     icon: "globe",
     name: "Web standards, no Node.js",
     body:
       "ES modules, import maps and the npm packages you already use, without node_modules and without the npm CLI.",
-    link: { href: `${repo}/discussions/374`, label: "Why" },
+    links: [{ href: `${repo}/discussions/374`, label: "Why" }],
   },
   {
     icon: "flask",
     name: "Tests on the real thing",
     body:
       "Your tests run in a real browser, so the DOM, Web Audio and workers behave exactly as they do for your users.",
-    link: { href: `${repo}/discussions/383`, label: "Why" },
+    links: [{ href: `${repo}/discussions/383`, label: "Why" }],
   },
   {
     icon: "pulse",
@@ -80,13 +88,14 @@ const milestones: readonly Milestone[] = [
   {
     title: "0.5.0",
     stage: "next",
+    milestone: 1,
     summary: "Bring your Vite app over as it is.",
     items: [
       {
         name: "Move from Vite in minutes",
         body:
           "Your folders, your @/ imports and your dev workflow keep working, with nothing new to configure. A step-by-step guide shows the way.",
-        link: { href: "https://docs.udone.dev/from-vite", label: "Guide" },
+        links: [{ href: "https://docs.udone.dev/from-vite", label: "Guide" }],
       },
       {
         name: "Type errors without Node.js",
@@ -110,23 +119,22 @@ const milestones: readonly Milestone[] = [
   {
     title: "0.6.0",
     stage: "building",
-    summary: "Pages as light as a bundler's, and tests in a real browser.",
+    milestone: 2,
+    summary: "More of the ecosystem, and pages as light as a bundler's.",
     items: [
       {
         name: "More of the ecosystem",
         body: "Packages from JSR, and your own packages side by side in one repository.",
-        link: { href: `${repo}/issues/222`, label: "Issue" },
-      },
-      {
-        name: "udone test",
-        body: "Run your tests in a real browser with one command. Nothing else to install.",
-        link: { href: `${repo}/issues/259`, label: "Issue" },
+        links: [
+          { href: `${repo}/issues/222`, label: "JSR" },
+          { href: `${repo}/issues/221`, label: "Local packages" },
+        ],
       },
       {
         name: "Lighter pages",
         body:
           "Each route loads only its own code, unused package code is dropped, and style sheets arrive as one file.",
-        link: { href: `${repo}/issues/109`, label: "Issue" },
+        links: [{ href: `${repo}/issues/109`, label: "Issue" }],
       },
       {
         name: "Faster, every day",
@@ -136,38 +144,64 @@ const milestones: readonly Milestone[] = [
   },
   {
     title: "0.7.0",
-    stage: "designing",
-    summary: "The rest of frontend work, without Node.js.",
+    stage: "planned",
+    milestone: 3,
+    summary: "The browser as your tool.",
     items: [
       {
-        name: "Ship your own packages",
+        name: "udone test",
+        body: "Run your tests in a real browser with one command. Nothing else to install.",
+        links: [{ href: `${repo}/issues/259`, label: "Issue" }],
+      },
+      {
+        name: "udone shot",
         body:
-          "Tag a version and udone makes the release, ready for other udone apps, and for npm and JSR if you want them.",
-        link: { href: `${repo}/discussions/375`, label: "Discussion" },
+          "Screenshot any page of your app at any width or color scheme with one command, without Playwright.",
+        links: [{ href: `${repo}/issues/387`, label: "Issue" }],
       },
       {
         name: "Scripts in a sandbox",
         body:
           "Code generators run in a browser, write only the files you approve, and stay offline unless you allow the network.",
-        link: { href: `${repo}/discussions/376`, label: "Discussion" },
+        links: [{ href: `${repo}/discussions/376`, label: "Discussion" }],
       },
       {
         name: "Deterministic tests for workers and audio",
         body:
           "One virtual clock across the page, its workers and its audio: no flaky timers, no waiting.",
-        link: { href: `${repo}/discussions/383`, label: "Discussion" },
+        links: [{ href: `${repo}/discussions/383`, label: "Discussion" }],
+      },
+    ],
+  },
+  {
+    title: "0.8.0",
+    stage: "designing",
+    milestone: 4,
+    summary: "Ship your own packages.",
+    items: [
+      {
+        name: "Ship your own packages",
+        body:
+          "Tag a version and udone makes the release, ready for other udone apps, and for npm and JSR if you want them.",
+        links: [{ href: `${repo}/discussions/375`, label: "Discussion" }],
       },
     ],
   },
 ];
 
-function ItemLink(props: { readonly item: Item }) {
+function ItemLinks(props: { readonly item: Item }) {
   return (
-    <Show when={props.item.link}>
-      {(link) => (
-        <a class="road-link" href={link().href} aria-label={`${link().label}: ${props.item.name}`}>
-          {link().label}
-        </a>
+    <Show when={props.item.links}>
+      {(links) => (
+        <p class="road-links">
+          <For each={links()}>
+            {(link) => (
+              <a class="road-link" href={link.href} aria-label={`${link.label}: ${props.item.name}`}>
+                {link.label}
+              </a>
+            )}
+          </For>
+        </p>
       )}
     </Show>
   );
@@ -193,7 +227,7 @@ export default function Milestones() {
                 <Icon name={principle.icon} />
                 <h3>{principle.name}</h3>
                 <p>{principle.body}</p>
-                <ItemLink item={principle} />
+                <ItemLinks item={principle} />
               </li>
             )}
           </For>
@@ -221,13 +255,20 @@ export default function Milestones() {
                 <p class="road-stage">{stageLabel[milestone.stage]}</p>
                 <h3 class="road-version">{milestone.title}</h3>
                 <p class="road-summary">{milestone.summary}</p>
+                <a
+                  class="road-link road-all"
+                  href={`${repo}/milestone/${milestone.milestone}`}
+                  aria-label={`All issues for ${milestone.title}`}
+                >
+                  All issues
+                </a>
                 <ul class="road-items">
                   <For each={milestone.items}>
                     {(item) => (
                       <li class="road-item">
                         <h4>{item.name}</h4>
                         <p>{item.body}</p>
-                        <ItemLink item={item} />
+                        <ItemLinks item={item} />
                       </li>
                     )}
                   </For>
@@ -236,6 +277,10 @@ export default function Milestones() {
             )}
           </For>
         </ol>
+        <p class="road-more">
+          Not planned for a release yet: <a href={`${repo}/milestone/5`}>the Backlog</a>. Ideas:{" "}
+          <a href={`${repo}/discussions`}>Discussions</a>.
+        </p>
       </section>
       <div class="milestones-end" />
     </>

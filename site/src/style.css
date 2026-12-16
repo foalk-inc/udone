@@ -574,7 +574,7 @@ code {
 
 /* ---------- Milestones ----------
    What udone stands for, as cards, then the road: one stop per release, from
-   the version out now to the one being designed. A stop's mark fills as its
+   the version out now to the last one being designed. A stop's mark fills as its
    release gets closer, and the road is dashed where nothing is built yet. On a
    narrow screen the road runs down the left; on a wide one, across the top. */
 .road-heading {
@@ -625,9 +625,8 @@ code {
   font-size: 0.95rem;
 }
 
-.principle .road-link {
+.principle .road-links {
   grid-column: 1 / -1;
-  justify-self: start;
 }
 
 .road {
@@ -665,7 +664,8 @@ code {
   mask-image: linear-gradient(to bottom, #000 40%, transparent);
 }
 
-/* Full for the release out now, then three quarters, a half and none. */
+/* Full for the release out now, then three quarters, a half, a quarter and
+   none. */
 .road-mark {
   position: absolute;
   top: 0.2rem;
@@ -689,6 +689,10 @@ code {
 
 .road-stop-building .road-mark {
   --road-fill: 50%;
+}
+
+.road-stop-planned .road-mark {
+  --road-fill: 25%;
 }
 
 .road-stop-designing .road-mark {
@@ -720,7 +724,7 @@ code {
 }
 
 .road-summary {
-  margin: 0.4rem 0 1.25rem;
+  margin: 0.4rem 0 0;
   color: var(--text-dim);
   font-size: 1.05rem;
   line-height: 1.45;
@@ -762,9 +766,35 @@ code {
   line-height: 1.55;
 }
 
+.road-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+}
+
+.principle .road-links,
+.road-item .road-links {
+  margin: 0.5rem 0 0;
+}
+
+/* The release's milestone on GitHub, under its goal. */
+.road-all {
+  margin: 0.35rem 0 1.25rem;
+}
+
+.road-more {
+  margin: 3rem 0 0;
+  color: var(--text-dim);
+}
+
+.road-more a {
+  color: var(--text);
+  text-decoration: underline 2px var(--dashi);
+  text-underline-offset: 4px;
+}
+
 .road-link {
   display: inline-block;
-  margin-top: 0.5rem;
   color: var(--text);
   font-size: 0.85rem;
   font-weight: 700;
@@ -802,8 +832,8 @@ code {
 
   .road {
     display: grid;
-    grid-template-columns: minmax(8rem, 0.55fr) repeat(3, minmax(0, 1fr));
-    column-gap: 1.5rem;
+    grid-template-columns: minmax(7rem, 0.45fr) repeat(4, minmax(0, 1fr));
+    column-gap: 1.25rem;
   }
 
   .road-stop,
@@ -816,7 +846,7 @@ code {
     top: calc(0.95rem - 1px);
     bottom: auto;
     left: 2.25rem;
-    right: -0.75rem;
+    right: -0.625rem;
     width: auto;
     height: 2px;
     background: repeating-linear-gradient(to right, var(--line-strong) 0 6px, transparent 6px 12px);
