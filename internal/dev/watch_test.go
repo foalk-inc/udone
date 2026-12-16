@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -117,10 +118,14 @@ func TestSources_Run_Unreported(t *testing.T) {
 			require.NotNil(t, s.notify)
 			defer func() { assert.NoError(t, s.Close()) }()
 			if tt.silent {
-				// As on a network drive: still watched, as far as s knows.
-				for w := range s.watched {
-					require.NoError(t, s.notify.Remove(filepath.Join(dir, filepath.FromSlash(w))))
-				}
+				// As on a network drive: still watched, as far as s knows. A
+				// watcher with no watches, not Remove: on Windows, watching a
+				// directory makes the watch of the one above report it as
+				// written, and those reports still arrive after Remove.
+				require.NoError(t, s.notify.Close())
+				notify, err := fsnotify.NewWatcher()
+				require.NoError(t, err)
+				s.notify = notify
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
