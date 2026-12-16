@@ -526,8 +526,6 @@ func (s *server) stylesheet(w http.ResponseWriter, r *http.Request, name string)
 
 // plainSheet serves a style sheet the browser loads as it is written, but
 // for its @imports of packages' sheets, which it points at their files.
-// With the CDN prefix such a sheet loads from the CDN without integrity, as
-// a CSS @import has no way to carry it; build hosts the sheet and checks it.
 func (s *server) plainSheet(w http.ResponseWriter, r *http.Request, name string) {
 	css, err := fs.ReadFile(s.app, name)
 	if err != nil {
