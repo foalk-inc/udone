@@ -659,9 +659,9 @@ code {
   background: linear-gradient(to bottom, var(--text), var(--line-strong));
 }
 
+/* The road ends at the goal. */
 .road-stop:last-child::before {
-  background: repeating-linear-gradient(to bottom, var(--line-strong) 0 6px, transparent 6px 12px);
-  mask-image: linear-gradient(to bottom, #000 40%, transparent);
+  content: none;
 }
 
 /* Full for the release out now, then three quarters, a half, a quarter and
@@ -699,6 +699,27 @@ code {
   --road-fill: 0%;
   border-style: dashed;
   border-color: var(--text-dim);
+}
+
+/* The goal is not a release in progress: a diamond, ringed in dashi. */
+.road-stop-goal .road-mark {
+  border-radius: 3px;
+  transform: rotate(45deg) scale(0.85);
+  background: linear-gradient(var(--text), var(--text)) content-box, var(--bg);
+  box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px var(--dashi);
+}
+
+.road-stop-goal .road-stage {
+  color: var(--text);
+}
+
+/* Plain lines, not cards: what 1.0 promises, not work to be done. */
+.road-stop-goal .road-item {
+  padding: 0.75rem 0 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
 }
 
 .road-stage {
@@ -777,6 +798,10 @@ code {
   margin: 0.5rem 0 0;
 }
 
+.road-now-links {
+  margin: 0.35rem 0 0;
+}
+
 /* The release's milestone on GitHub, under its goal. */
 .road-all {
   margin: 0.35rem 0 1.25rem;
@@ -828,8 +853,8 @@ code {
 
   .road {
     display: grid;
-    grid-template-columns: minmax(7rem, 0.45fr) repeat(4, minmax(0, 1fr));
-    column-gap: 1.25rem;
+    grid-template-columns: max-content repeat(4, minmax(0, 1fr)) minmax(9rem, 0.75fr);
+    column-gap: 1rem;
   }
 
   .road-stop,
@@ -837,12 +862,11 @@ code {
     padding: 3rem 0 0;
   }
 
-  .road-stop::before,
-  .road-stop:last-child::before {
+  .road-stop::before {
     top: calc(0.95rem - 1px);
     bottom: auto;
     left: 2.25rem;
-    right: -0.625rem;
+    right: -0.5rem;
     width: auto;
     height: 2px;
     background: repeating-linear-gradient(to right, var(--line-strong) 0 6px, transparent 6px 12px);
@@ -852,9 +876,19 @@ code {
     background: linear-gradient(to right, var(--text), var(--line-strong));
   }
 
-  .road-stop:last-child::before {
-    right: 0;
-    mask-image: linear-gradient(to right, #000 40%, transparent);
+
+  .road-now-links {
+    flex-direction: column;
+    white-space: nowrap;
+  }
+
+  /* Six stops share the width: tighter cards. */
+  .road-item {
+    padding: 0.85rem 0.9rem;
+  }
+
+  .road-item p {
+    font-size: 0.88rem;
   }
 
   /* Two lines for every summary, so the first cards of each stop line up. */

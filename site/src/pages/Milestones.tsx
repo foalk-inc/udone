@@ -17,26 +17,32 @@ interface Item {
 
 // A stage says how far along a milestone is. The page shows it in words and in
 // the shape of the milestone's mark on the road, never by color alone.
-type Stage = "next" | "building" | "planned" | "designing";
+type Stage = "next" | "building" | "planned" | "designing" | "goal";
 
 const stageLabel: Record<Stage, string> = {
   next: "Coming next",
   building: "In progress",
   planned: "Planned",
   designing: "Being designed",
+  goal: "The goal",
 };
 
 interface Milestone {
   readonly title: string;
   readonly stage: Stage;
-  // milestone is the number of the release's milestone on GitHub.
-  readonly milestone: number;
   readonly summary: string;
+  // link is the release's milestone on GitHub, or what the stop means.
+  readonly link: Link;
   readonly items: readonly Item[];
 }
 
 interface Principle extends Item {
   readonly icon: IconName;
+}
+
+// issues links a release to its milestone on GitHub.
+function issues(milestone: number): Link {
+  return { href: `${repo}/milestone/${milestone}`, label: "All issues" };
 }
 
 // released is the version people can install today: the "you are here" mark at
@@ -88,7 +94,7 @@ const milestones: readonly Milestone[] = [
   {
     title: "0.5.0",
     stage: "next",
-    milestone: 1,
+    link: issues(1),
     summary: "Bring your Vite app over as it is.",
     items: [
       {
@@ -119,7 +125,7 @@ const milestones: readonly Milestone[] = [
   {
     title: "0.6.0",
     stage: "building",
-    milestone: 2,
+    link: issues(2),
     summary: "More of the ecosystem, and pages as light as a bundler's.",
     items: [
       {
@@ -145,7 +151,7 @@ const milestones: readonly Milestone[] = [
   {
     title: "0.7.0",
     stage: "planned",
-    milestone: 3,
+    link: issues(3),
     summary: "The browser as your tool.",
     items: [
       {
@@ -176,7 +182,7 @@ const milestones: readonly Milestone[] = [
   {
     title: "0.8.0",
     stage: "designing",
-    milestone: 4,
+    link: issues(4),
     summary: "Ship your own packages.",
     items: [
       {
@@ -184,6 +190,27 @@ const milestones: readonly Milestone[] = [
         body:
           "Tag a version and udone makes the release, ready for other udone apps, and for npm and JSR if you want them.",
         links: [{ href: `${repo}/discussions/375`, label: "Discussion" }],
+      },
+    ],
+  },
+  {
+    title: "1.0",
+    stage: "goal",
+    summary: "Stable enough to build a product on.",
+    link: { href: `${repo}/discussions/388`, label: "What 1.0 means" },
+    items: [
+      {
+        name: "A promise on formats and commands",
+        body:
+          "package.json's udone field, js.lock, js.importmap.json and the documented commands keep working through 1.x. Any change comes with a migration that udone tidy performs.",
+      },
+      {
+        name: "The whole loop without Node.js",
+        body: "Start, dev, build, check, test and ship a package.",
+      },
+      {
+        name: "Proven in production",
+        body: "Real apps run on udone, the live product it is grown on among them.",
       },
     ],
   },
@@ -237,15 +264,21 @@ export default function Milestones() {
       <section class="section" aria-labelledby="road-title">
         <h2 id="road-title" class="road-heading">The road ahead</h2>
         <p class="road-lead">
-          Each stop is a release. Items move along the road as the plan does.
+          Each stop is a release, on the way to 1.0. Items move along the road as the plan does.
         </p>
         <ol class="road">
           <li class="road-stop road-stop-now" aria-current="step">
             <span class="road-mark" aria-hidden="true" />
             <p class="road-stage">You are here</p>
             <h3 class="road-version">{released.title}</h3>
-            <p class="road-summary">
-              Out now. <a href={released.href}>Release notes</a>
+            <p class="road-summary">Out now.</p>
+            <p class="road-links road-now-links">
+              <a class="road-link" href={released.href}>
+                Release notes
+              </a>
+              <a class="road-link" href={`${repo}/releases`}>
+                Earlier releases
+              </a>
             </p>
           </li>
           <For each={milestones}>
@@ -257,10 +290,10 @@ export default function Milestones() {
                 <p class="road-summary">{milestone.summary}</p>
                 <a
                   class="road-link road-all"
-                  href={`${repo}/milestone/${milestone.milestone}`}
-                  aria-label={`All issues for ${milestone.title}`}
+                  href={milestone.link.href}
+                  aria-label={`${milestone.link.label}: ${milestone.title}`}
                 >
-                  All issues
+                  {milestone.link.label}
                 </a>
                 <ul class="road-items">
                   <For each={milestone.items}>
