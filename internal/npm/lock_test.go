@@ -79,12 +79,13 @@ func TestLockAnswer_AsResolver(t *testing.T) {
 		require.NoError(t, err)
 		apps[dir] = app{declared.Reqs(), strings.ReplaceAll(string(lock), "\r\n", "\n")}
 	}
-	// Two versions of one name, an alias, a peer, an optional dependency,
+	// Two versions of one name, an alias, a peer, an optional peer, an
+	// optional dependency,
 	// os and cpu, and the flags, in a lock the resolver writes.
 	reqs := []string{"a@^1.0.0", "b@^2.0.0"}
 	made := ask(t, ctx, map[string]any{"reqs": reqs, "packuments": map[string]any{
 		"a": packument("a", map[string]map[string]any{"1.2.0": {
-			"dependencies":         map[string]string{"b": "^1.0.0", "alias": "npm:d@^1.0.0", "e": "^1.0.0"},
+			"dependencies":         map[string]string{"b": "^1.0.0", "alias": "npm:d@^1.0.0", "e": "^1.0.0", "f": "^1.0.0"},
 			"optionalDependencies": map[string]string{"d": "^1.0.0"},
 			"os":                   []string{"darwin", "linux"}, "cpu": []string{"x64", "arm64"},
 			"deprecated": "use b", "scripts": map[string]string{"postinstall": "x"}, "bin": map[string]string{"a": "a.js"},
@@ -92,12 +93,17 @@ func TestLockAnswer_AsResolver(t *testing.T) {
 		"b": packument("b", map[string]map[string]any{"1.0.0": {}, "2.1.0": {}}),
 		"d": packument("d", map[string]map[string]any{"1.0.0": {}}),
 		"e": packument("e", map[string]map[string]any{"1.0.0": {"peerDependencies": map[string]string{"b": "^1.0.0"}}}),
+		"f": packument("f", map[string]map[string]any{"1.0.0": {
+			"peerDependencies":     map[string]string{"b": "^1.0.0"},
+			"peerDependenciesMeta": map[string]any{"b": map[string]bool{"optional": true}},
+		}}),
 	}})
 	apps["made"] = app{reqs, made.Lock}
 	require.Contains(t, made.Lock, `"os": ["darwin", "linux"]`, "the made lock has what the test is for")
 	require.Contains(t, made.Lock, `"alias@npm:d@1.0.0"`)
 	require.Contains(t, made.Lock, `"b@1.0.0"`)
 	require.Contains(t, made.Lock, `_b@1.0.0`)
+	require.Contains(t, made.Lock, `"optionalPeers"`)
 
 	for name, a := range apps {
 		for ending, lock := range map[string]string{"LF": a.lock, "CRLF": strings.ReplaceAll(a.lock, "\n", "\r\n")} {
@@ -155,6 +161,9 @@ func TestLockAnswer_GivesUp(t *testing.T) {
 		"another version":             {reqs: reqs, lock: strings.Replace(text, `"version": "5"`, `"version": "4"`, 1)},
 		"not JSON":                    {reqs: reqs, lock: "{"},
 		"explicit tarball":            {reqs: []string{"a@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"tarball\": \"https://example.com/a.tgz\"\n    }\n  }\n}\n"},
+		"the registry's tarball":      {reqs: []string{"a@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"tarball\": \"https://registry.npmjs.org/a/-/a-1.0.0.tgz\"\n    }\n  }\n}\n"},
+		"an optional peer not locked": {reqs: []string{"a@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"optionalPeers\": [\n        \"b\"\n      ]\n    }\n  }\n}\n"},
+		"an optional peer not a dep":  {reqs: []string{"a@^1.0.0", "b@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\",\n    \"npm:b@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"optionalPeers\": [\n        \"b\"\n      ]\n    },\n    \"b@1.0.0\": {}\n  }\n}\n"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
