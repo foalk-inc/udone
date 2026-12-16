@@ -3,7 +3,6 @@ package compat
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
@@ -15,9 +14,6 @@ import (
 func Real(path string) string {
 	if path == "" {
 		return ""
-	}
-	if runtime.GOOS == "windows" {
-		path = strings.TrimPrefix(strings.TrimPrefix(path, `\\?\`), `\??\`)
 	}
 	links := 0
 	if real, ok := followLinks(filepath.Clean(path), &links); ok {
@@ -57,9 +53,6 @@ func followLinks(path string, links *int) (string, bool) {
 		target, err := os.Readlink(next)
 		if err != nil {
 			return filepath.Join(append([]string{dir}, parts[i:]...)...), true
-		}
-		if runtime.GOOS == "windows" {
-			target = strings.TrimPrefix(strings.TrimPrefix(target, `\\?\`), `\??\`)
 		}
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(dir, target)
