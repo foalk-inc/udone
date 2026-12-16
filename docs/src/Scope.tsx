@@ -6,7 +6,7 @@ const rules = [
   "Package code does what it was published to do. udone may change where an import points, or add a small module of its own beside the files. dev serves them as published; from 0.4.0 build writes them minified, and CommonJS files as ES modules.",
   "No fixes for one particular library. What udone handles follows from a web or npm convention that any package can use.",
   "A different way of running packages is a plugin, which you turn on by name.",
-  "What udone decides about your packages is written in js.importmap.json, where you can read it.",
+  "What udone decides about your packages is written where you can read it: in js.importmap.json, and, for what build alone decides, such as what tree shaking keeps, in the report it writes into the output.",
   "What does not fit these rules is an error that says why, not a workaround.",
 ] as const;
 
@@ -86,7 +86,7 @@ const handled: readonly Handled[] = [
   {
     name: 'Tree shaking in a build, for packages that declare their side effects ("sideEffects": false, or a list)',
     body:
-      "Each module of the package holds only the code that the names imported from it need, as a bundler leaves it, from what the app's modules and the other packages import: one module per entry still, apart from the app's code. Of a namespace such as zod's z it keeps the members they read, so an app that only calls z.string() loads 22 kB of zod, not 92. A module imported by import(), export * or as a whole object keeps everything, and so does one loaded by its URL, as a worker by new URL(\"./worker.js\", import.meta.url), or that no module imports; so does every module of a package that declares nothing. A name that a module imports and never reads keeps its code. What each module kept, and why one kept everything, is written in @udone/shaken.json in the output. build reads the app's modules and the packages', not an inline <script type=\"module\"> of index.html, so one that imports such a package fails the build; nor the specifier of an import() of a variable, which may find a name missing.",
+      "Each module of the package holds only the code that the names imported from it need, as a bundler leaves it, from what the app's modules and the other packages import: one module per entry still, apart from the app's code. Of a namespace such as zod's z it keeps the members they read, so an app that only calls z.string() loads 22 kB of zod, not 92. A module imported by import(), export * or as a whole object keeps everything, and so does one loaded by its URL, as a worker by new URL(\"./worker.js\", import.meta.url), or that no module imports; so does every module of a package that declares nothing. A name that a module imports and never reads keeps its code. What each module kept, and why one kept everything, is written in shaken.json, beside udone's own files in the output. build reads the app's modules and the packages', not an inline <script type=\"module\"> of index.html, so one that imports such a package fails the build; nor the specifier of an import() of a variable, which may find a name missing.",
     since: "0.6.0",
   },
   {

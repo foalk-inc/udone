@@ -479,7 +479,7 @@ export const number = /* @__PURE__ */ make("number-mark");`,
 	require.NoError(t, err)
 	assert.Contains(t, string(module), "string-mark")
 	assert.NotContains(t, string(module), "number-mark", "the app reads no z.number")
-	report, err := os.ReadFile(filepath.Join(out, "@udone", "shaken.json"))
+	report, err := os.ReadFile(filepath.Join(out, udone, shakeReportPath))
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"z@1.0.0/index.js": {"names": ["z"], "members": {"z": ["string"]}}}`, string(report))
 }

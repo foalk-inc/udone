@@ -75,8 +75,8 @@ export default function Build() {
         declares its side effects in <code>package.json</code>. React and React DOM declare none, and
         are CommonJS, so it changes nothing on this page. An app whose only use of zod is{" "}
         <code>z.string()</code> loads 22 kB of it, gzipped, instead of 92. What each module kept is
-        written in <code>@udone/shaken.json</code> in the output: the names, and the members of a
-        namespace such as <code>z</code>.
+        written in <code>shaken.json</code>, beside udone's own files in the output: the names, and the
+        members of a namespace such as <code>z</code>.
       </p>
 
       <h3>Loading what each wrote</h3>

@@ -49,8 +49,8 @@ import (
 // hold only what the modules that import them take, the app's scripts among
 // them: hostPackages needs nothing of the app, and reads the rest, and shake
 // reads the app's scripts and shakes them. See shaker. What each kept is
-// written as @udone/shaken.json. page is index.html, whose inline module
-// scripts must import none of them.
+// written as shakeReportPath, below udone. page is index.html, whose inline
+// module scripts must import none of them.
 //
 // Minifying keeps what esbuild calls legal comments, such as React's
 // @license header. Files that are not JavaScript are copied as they are.
