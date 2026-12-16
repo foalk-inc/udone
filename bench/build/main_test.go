@@ -11,23 +11,6 @@ import (
 	"github.com/foalk-inc/udone/bench/internal/lab"
 )
 
-func TestSize(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.html"), make([]byte, 100), 0o644))
-	require.NoError(t, os.MkdirAll(filepath.Join(dir, "assets"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "assets", "index.js"), make([]byte, 2000), 0o644))
-
-	files, bytes, err := size(dir)
-	require.NoError(t, err)
-	assert.Equal(t, 2, files, "directories are not files")
-	assert.Equal(t, int64(2100), bytes)
-}
-
-func TestSize_Missing(t *testing.T) {
-	_, _, err := size(filepath.Join(t.TempDir(), "dist"))
-	assert.Error(t, err, "a build that wrote nothing is a failed build")
-}
-
 func TestClearBuildCaches(t *testing.T) {
 	cache := t.TempDir()
 	for _, dir := range []string{"compiled", "minified", "resolved", "trees", "wazero"} {

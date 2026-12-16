@@ -3,9 +3,11 @@ package lab
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -81,4 +83,21 @@ func FreePort() (int, error) {
 	}
 	defer func() { _ = ln.Close() }() // not actionable: frees the port for the server
 	return ln.Addr().(*net.TCPAddr).Port, nil
+}
+
+// DirSize returns the regular file count and total bytes below dir.
+func DirSize(dir string) (files int, bytes int64, err error) {
+	err = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		files++
+		bytes += info.Size()
+		return nil
+	})
+	return files, bytes, err
 }

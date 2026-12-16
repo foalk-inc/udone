@@ -17,7 +17,7 @@ func TestGenerate(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "src", name), []byte("old"), 0o644))
 	}
 
-	require.NoError(t, Generate(dir, 10))
+	require.NoError(t, generate(dir, 10))
 
 	files, err := filepath.Glob(filepath.Join(dir, "src", "c", "*.tsx"))
 	require.NoError(t, err)
@@ -44,7 +44,7 @@ func TestGenerate(t *testing.T) {
 }
 
 func TestGenerate_NoModules(t *testing.T) {
-	assert.Error(t, Generate(t.TempDir(), 0))
+	assert.Error(t, generate(t.TempDir(), 0))
 }
 
 func TestComponent(t *testing.T) {

@@ -18,12 +18,10 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,7 +48,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	root, err := output(context.Background(), ".", "git", "rev-parse", "--show-toplevel")
+	root, err := lab.Output(context.Background(), ".", "git", "rev-parse", "--show-toplevel")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -72,16 +70,15 @@ type tool struct {
 	fixture string   // directory below bench/worktree, or examples
 	files   []string // what goes into git, relative to the fixture
 	install []string // empty: nothing to do
-	// dev returns the command that serves the worktree at addr.
-	dev func(c config, dir, addr, cache string) *exec.Cmd
+	// dev returns the command that serves the worktree on port.
+	dev func(ctx context.Context, c config, dir string, port int, cache string) *exec.Cmd
 	// env is what the install and the server need to keep their caches in cache.
 	env func(cache string) []string
 }
 
 func tools() []tool {
-	vite := func(c config, dir, addr, _ string) *exec.Cmd {
-		host, port, _ := net.SplitHostPort(addr)
-		cmd := exec.Command("node", filepath.Join("node_modules", "vite", "bin", "vite.js"), "--host", host, "--port", port, "--strictPort")
+	vite := func(ctx context.Context, c config, dir string, port int, _ string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, "node", filepath.Join("node_modules", "vite", "bin", "vite.js"), "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--strictPort")
 		cmd.Dir = dir
 		return cmd
 	}
@@ -90,8 +87,8 @@ func tools() []tool {
 		{
 			name: "udone", fixture: "examples/react",
 			files: []string{"package.json", "js.lock", "js.importmap.json", "index.html", "src/main.tsx", "src/Counter.tsx", "src/style.css"},
-			dev: func(c config, dir, addr, cache string) *exec.Cmd {
-				return exec.Command(c.bin, "dev", "-wasm", c.wasm, "-cache", cache, "-addr", addr, dir)
+			dev: func(ctx context.Context, c config, dir string, port int, cache string) *exec.Cmd {
+				return exec.CommandContext(ctx, c.bin, "dev", "-wasm", c.wasm, "-cache", cache, "-addr", fmt.Sprintf("127.0.0.1:%d", port), dir)
 			},
 			env: func(string) []string { return nil },
 		},
@@ -176,8 +173,10 @@ func run(ctx context.Context, cfg config, only, jsonPath string) error {
 	}
 	defer b.Close()
 
-	rep := report{Date: time.Now().UTC().Format(time.DateOnly), Browser: b.Version, Machine: machine()}
-	rep.Commit, _ = output(ctx, cfg.root, "git", "rev-parse", "--short", "HEAD") // not actionable: an unversioned tree reports no commit
+	rep := report{Date: time.Now().UTC().Format(time.DateOnly), Browser: b.Version, Machine: lab.Machine()}
+	if commit, err := lab.Output(ctx, cfg.root, "git", "rev-parse", "--short", "HEAD"); err == nil {
+		rep.Commit = commit
+	}
 	for _, t := range tools() {
 		if only != "" && !slices.Contains(strings.Split(only, ","), t.name) {
 			continue
@@ -258,7 +257,7 @@ func commitFixture(ctx context.Context, cfg config, t tool, repo string) (string
 		{"add", "-A"},
 		{"-c", "user.name=bench", "-c", "user.email=bench@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "app"},
 	} {
-		if _, err := output(ctx, repo, "git", args...); err != nil {
+		if _, err := lab.Output(ctx, repo, "git", args...); err != nil {
 			return "", err
 		}
 	}
@@ -273,7 +272,7 @@ func oneWorktree(ctx context.Context, cfg config, b *browser.Browser, t tool, re
 	// git does not support worktrees being added at the same time (one reads
 	// the other's half-written files), so they are added one by one for every tool.
 	cfg.add.Lock()
-	_, err := output(ctx, repo, "git", "worktree", "add", "-q", "--detach", dir)
+	_, err := lab.Output(ctx, repo, "git", "worktree", "add", "-q", "--detach", dir)
 	cfg.add.Unlock()
 	if err != nil {
 		return r, err
@@ -291,12 +290,13 @@ func oneWorktree(ctx context.Context, cfg config, b *browser.Browser, t tool, re
 		r.Install = ms(time.Since(step))
 	}
 
-	addr, err := freeAddr()
+	port, err := lab.FreePort()
 	if err != nil {
 		return r, err
 	}
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	step := time.Now()
-	cmd := t.dev(cfg, dir, addr, cache)
+	cmd := t.dev(ctx, cfg, dir, port, cache)
 	cmd.Env = env
 	if err := cmd.Start(); err != nil {
 		return r, err
@@ -344,11 +344,11 @@ func atOnce(ctx context.Context, cfg config, b *browser.Browser, t tool, repo, c
 	m := many{Tool: t.name, Worktrees: cfg.many}
 	begin := time.Now()
 	ends := make([]float64, cfg.many) // when each page was ready, in ms from begin
-	var g errgroup.Group
+	g, gctx := errgroup.WithContext(ctx)
 	for i := range cfg.many {
 		g.Go(func() error {
 			start := ms(time.Since(begin))
-			r, err := oneWorktree(ctx, cfg, b, t, repo, cache, base+"-"+strconv.Itoa(i))
+			r, err := oneWorktree(gctx, cfg, b, t, repo, cache, base+"-"+strconv.Itoa(i))
 			ends[i] = start + r.Total
 			return err
 		})
@@ -462,18 +462,6 @@ func (r report) String() string {
 
 func ms(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
 
-// freeAddr returns an address nothing listens on. The listener is closed
-// before the server starts, so another process could take the port in between;
-// that would fail the run, not skew it.
-func freeAddr() (string, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
-	}
-	addr := ln.Addr().String()
-	return addr, ln.Close()
-}
-
 // waitServing polls url until it answers.
 func waitServing(ctx context.Context, url string) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -498,28 +486,14 @@ func waitServing(ctx context.Context, url string) error {
 	}
 }
 
-func output(ctx context.Context, dir, name string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, out)
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
 func versions(ctx context.Context) []string {
 	var out []string
 	for _, c := range [][]string{{"node", "--version"}, {"npm", "--version"}, {"pnpm", "--version"}, {"bun", "--version"}, {"deno", "--version"}, {"git", "--version"}} {
-		v, err := output(ctx, ".", c[0], c[1:]...)
+		v, err := lab.Output(ctx, ".", c[0], c[1:]...)
 		if err != nil {
 			v = errors.Unwrap(err).Error()
 		}
 		out = append(out, c[0]+" "+v)
 	}
 	return out
-}
-
-func machine() string {
-	return fmt.Sprintf("%s/%s, %d cpus", runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
 }

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -261,7 +260,8 @@ func TestServe(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			port := freePort(t)
+			port, err := FreePort()
+			require.NoError(t, err)
 			srv, err := Serve(root, tree, port, tt.http1, cert)
 			require.NoError(t, err)
 			defer func() { _ = srv.Close() }() // not actionable: the test is over
@@ -284,16 +284,6 @@ func TestServe(t *testing.T) {
 	}
 }
 
-// freePort is a port nothing listens on, for a server that takes a number.
-func freePort(tb testing.TB) int {
-	tb.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(tb, err)
-	port := ln.Addr().(*net.TCPAddr).Port
-	require.NoError(tb, ln.Close())
-	return port
-}
-
 func gunzip(tb testing.TB, b []byte) string {
 	tb.Helper()
 	zr, err := gzip.NewReader(bytes.NewReader(b))
@@ -301,4 +291,19 @@ func gunzip(tb testing.TB, b []byte) string {
 	got, err := io.ReadAll(zr)
 	require.NoError(tb, err)
 	return string(got)
+}
+
+func TestDirSize(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.html"), make([]byte, 100), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "assets"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "assets", "index.js"), make([]byte, 2000), 0o644))
+
+	files, bytes, err := DirSize(dir)
+	require.NoError(t, err)
+	assert.Equal(t, 2, files, "directories are not files")
+	assert.Equal(t, int64(2100), bytes)
+
+	_, _, err = DirSize(filepath.Join(t.TempDir(), "missing"))
+	assert.Error(t, err)
 }

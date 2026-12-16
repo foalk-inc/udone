@@ -50,8 +50,22 @@ type Browser struct {
 	dir     string
 
 	next    atomic.Int64
+	done    chan struct{}
 	mu      sync.Mutex
-	waiting map[int64]chan json.RawMessage
+	waiting map[int64]chan cdpReply
+	onEvent func(method, sessionID string, params json.RawMessage)
+}
+
+type cdpReply struct {
+	result json.RawMessage
+	err    string
+}
+
+// SetEventHandler registers fn to receive CDP events with no request id.
+func (b *Browser) SetEventHandler(fn func(method, sessionID string, params json.RawMessage)) {
+	b.mu.Lock()
+	b.onEvent = fn
+	b.mu.Unlock()
 }
 
 // Launch starts the browser at the path chrome, with flags added to its own.
@@ -66,21 +80,26 @@ func Launch(ctx context.Context, chrome string, flags ...string) (*Browser, erro
 	cmd := exec.Command(chrome, append(args, "about:blank")...)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
-	endpoint := make(chan string, 1)
+	type launchResult struct {
+		url    string
+		stderr string
+	}
+	endpoint := make(chan launchResult, 1)
 	go func() {
 		buf := make([]byte, 0, 4096)
 		chunk := make([]byte, 1024)
+		var url string
 		for {
 			n, err := stderr.Read(chunk)
 			buf = append(buf, chunk[:n]...)
 			if i := strings.Index(string(buf), "ws://"); i >= 0 {
 				if j := strings.IndexAny(string(buf[i:]), "\r\n"); j > 0 {
-					endpoint <- string(buf[i : i+j])
+					url = string(buf[i : i+j])
 					break
 				}
 			}
@@ -88,12 +107,24 @@ func Launch(ctx context.Context, chrome string, flags ...string) (*Browser, erro
 				break
 			}
 		}
-		go func() { _, _ = io.Copy(io.Discard, stderr) }() // not actionable: keeps Chrome from blocking on a full pipe
+		endpoint <- launchResult{url: url, stderr: strings.TrimSpace(string(buf))}
+		_, _ = io.Copy(io.Discard, stderr) // not actionable: keeps Chrome from blocking on a full pipe
 	}()
-	b := &Browser{cmd: cmd, dir: dir, waiting: map[int64]chan json.RawMessage{}}
+	b := &Browser{cmd: cmd, dir: dir, done: make(chan struct{}), waiting: map[int64]chan cdpReply{}}
 	var url string
 	select {
-	case url = <-endpoint:
+	case res := <-endpoint:
+		if res.url == "" {
+			b.Close()
+			if res.stderr != "" {
+				return nil, fmt.Errorf("the browser exited before starting: %s", res.stderr)
+			}
+			return nil, errors.New("the browser exited before starting")
+		}
+		url = res.url
+	case <-ctx.Done():
+		b.Close()
+		return nil, ctx.Err()
 	case <-time.After(30 * time.Second):
 		b.Close()
 		return nil, errors.New("the browser did not start")
@@ -108,7 +139,7 @@ func Launch(ctx context.Context, chrome string, flags ...string) (*Browser, erro
 	var v struct {
 		Product string `json:"product"`
 	}
-	if err := b.call(ctx, "", "Browser.getVersion", nil, &v); err != nil {
+	if err := b.Call(ctx, "", "Browser.getVersion", nil, &v); err != nil {
 		b.Close()
 		return nil, err
 	}
@@ -121,20 +152,25 @@ func (b *Browser) Close() {
 	if b.conn != nil {
 		_ = b.conn.CloseNow() // not actionable: closing
 	}
-	if b.cmd.Process != nil {
+	if b.cmd != nil && b.cmd.Process != nil {
 		_ = b.cmd.Process.Kill() // not actionable: it may have exited already
 		_ = b.cmd.Wait()         // not actionable: reports the kill
 	}
 	_ = os.RemoveAll(b.dir) // not actionable: a temporary directory
 }
 
-// read hands each answer to the call that waits for it; events are ignored.
+// read hands each answer to the call that waits for it and dispatches events
+// to any registered handler.
 func (b *Browser) read() {
+	defer close(b.done)
 	for {
 		var m struct {
-			ID     int64           `json:"id"`
-			Result json.RawMessage `json:"result"`
-			Error  *struct {
+			ID        int64           `json:"id"`
+			Method    string          `json:"method"`
+			SessionID string          `json:"sessionId"`
+			Params    json.RawMessage `json:"params"`
+			Result    json.RawMessage `json:"result"`
+			Error     *struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
@@ -142,6 +178,12 @@ func (b *Browser) read() {
 			return
 		}
 		if m.ID == 0 {
+			b.mu.Lock()
+			onEvent := b.onEvent
+			b.mu.Unlock()
+			if onEvent != nil && m.Method != "" {
+				onEvent(m.Method, m.SessionID, m.Params)
+			}
 			continue
 		}
 		b.mu.Lock()
@@ -152,19 +194,26 @@ func (b *Browser) read() {
 			continue
 		}
 		if m.Error != nil {
-			ch <- json.RawMessage(`{"error":` + fmt.Sprintf("%q", m.Error.Message) + `}`)
+			ch <- cdpReply{err: m.Error.Message}
 			continue
 		}
-		ch <- m.Result
+		ch <- cdpReply{result: m.Result}
 	}
 }
 
-func (b *Browser) call(ctx context.Context, session, method string, params, result any) error {
+// Call invokes a CDP method on session (or the browser target when empty) and
+// decodes its result into result when non-nil.
+func (b *Browser) Call(ctx context.Context, session, method string, params, result any) error {
 	id := b.next.Add(1)
-	ch := make(chan json.RawMessage, 1)
+	ch := make(chan cdpReply, 1)
 	b.mu.Lock()
 	b.waiting[id] = ch
 	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		delete(b.waiting, id)
+		b.mu.Unlock()
+	}()
 	msg := map[string]any{"id": id, "method": method}
 	if params != nil {
 		msg["params"] = params
@@ -175,21 +224,29 @@ func (b *Browser) call(ctx context.Context, session, method string, params, resu
 	if err := wsjson.Write(ctx, b.conn, msg); err != nil {
 		return err
 	}
+	var reply cdpReply
 	select {
-	case raw := <-ch:
-		var e struct {
-			Error string `json:"error"`
+	case reply = <-ch:
+	case <-b.done:
+		// A reply sent just before the connection closed is still the answer.
+		select {
+		case reply = <-ch:
+		default:
+			if err := ctx.Err(); err != nil {
+				return err // the caller gave up, which closed the connection
+			}
+			return errors.New("browser connection closed")
 		}
-		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
-			return fmt.Errorf("%s: %s", method, e.Error)
-		}
-		if result != nil {
-			return json.Unmarshal(raw, result)
-		}
-		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	if reply.err != "" {
+		return fmt.Errorf("%s: %s", method, reply.err)
+	}
+	if result != nil && len(reply.result) > 0 {
+		return json.Unmarshal(reply.result, result)
+	}
+	return nil
 }
 
 // Network is the connection to emulate.
@@ -239,21 +296,21 @@ func (b *Browser) newPage(ctx context.Context) (*Page, error) {
 	var created struct {
 		ID string `json:"browserContextId"`
 	}
-	if err := b.call(ctx, "", "Target.createBrowserContext", nil, &created); err != nil {
+	if err := b.Call(ctx, "", "Target.createBrowserContext", nil, &created); err != nil {
 		return nil, err
 	}
 	p := &Page{b: b, context: created.ID}
 	var target struct {
 		ID string `json:"targetId"`
 	}
-	if err := b.call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank", "browserContextId": created.ID}, &target); err != nil {
+	if err := b.Call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank", "browserContextId": created.ID}, &target); err != nil {
 		p.Close()
 		return nil, err
 	}
 	var attached struct {
 		Session string `json:"sessionId"`
 	}
-	if err := b.call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": target.ID, "flatten": true}, &attached); err != nil {
+	if err := b.Call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": target.ID, "flatten": true}, &attached); err != nil {
 		p.Close()
 		return nil, err
 	}
@@ -274,7 +331,7 @@ func (b *Browser) Open(ctx context.Context, url string) (*Page, error) {
 		{"Page.enable", nil},
 		{"Page.navigate", map[string]any{"url": url}},
 	} {
-		if err := b.call(ctx, p.session, step.method, step.params, nil); err != nil {
+		if err := b.Call(ctx, p.session, step.method, step.params, nil); err != nil {
 			p.Close()
 			return nil, err
 		}
@@ -288,8 +345,10 @@ func (b *Browser) Open(ctx context.Context, url string) (*Page, error) {
 
 // Close closes the page and its context.
 func (p *Page) Close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
 	// not actionable: the context only holds this page, and the browser ends with the run
-	_ = p.b.call(context.Background(), "", "Target.disposeBrowserContext", map[string]any{"browserContextId": p.context}, nil)
+	_ = p.b.Call(ctx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": p.context}, nil)
 }
 
 // Eval evaluates the JavaScript expr in the page and returns its value as a
@@ -303,7 +362,7 @@ func (p *Page) Eval(ctx context.Context, expr string) (string, error) {
 			Text string `json:"text"`
 		} `json:"exceptionDetails"`
 	}
-	if err := p.b.call(ctx, p.session, "Runtime.evaluate", map[string]any{"expression": expr, "returnByValue": true}, &out); err != nil {
+	if err := p.b.Call(ctx, p.session, "Runtime.evaluate", map[string]any{"expression": expr, "returnByValue": true}, &out); err != nil {
 		return "", err
 	}
 	if out.Exception != nil {
@@ -361,7 +420,7 @@ func (b *Browser) load(ctx context.Context, url string, n Network, revisit bool)
 		{"Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": readyScript}},
 		{"Page.navigate", map[string]any{"url": url}},
 	} {
-		if err := b.call(ctx, p.session, step.method, step.params, nil); err != nil {
+		if err := b.Call(ctx, p.session, step.method, step.params, nil); err != nil {
 			return Sample{}, err
 		}
 	}
@@ -375,7 +434,7 @@ func (b *Browser) load(ctx context.Context, url string, n Network, revisit bool)
 			{"about:blank", `location.href === 'about:blank'`},
 			{url, loaded},
 		} {
-			if err := b.call(ctx, p.session, "Page.navigate", map[string]any{"url": step.url}, nil); err != nil {
+			if err := b.Call(ctx, p.session, "Page.navigate", map[string]any{"url": step.url}, nil); err != nil {
 				return Sample{}, err
 			}
 			if err := p.Wait(ctx, step.cond); err != nil {

@@ -9,10 +9,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func write(t *testing.T, path string, size int) {
-	t.Helper()
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	require.NoError(t, os.WriteFile(path, make([]byte, size), 0o644))
+func write(tb testing.TB, path string, size int) {
+	tb.Helper()
+	require.NoError(tb, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(tb, os.WriteFile(path, make([]byte, size), 0o644))
 }
 
 func TestFootprint(t *testing.T) {

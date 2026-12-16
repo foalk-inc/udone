@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io/fs"
 	"log"
 	"os"
 	"os/exec"
@@ -148,7 +147,7 @@ func run(ctx context.Context, cfg config) (report, error) {
 				times = append(times, float64(time.Since(begin))/float64(time.Millisecond))
 			}
 		}
-		files, bytes, err := size(out)
+		files, bytes, err := lab.DirSize(out)
 		if err != nil {
 			return rep, err
 		}
@@ -204,23 +203,6 @@ func clearBuildCaches(cache string) error {
 		}
 	}
 	return nil
-}
-
-// size is the files below dir and their bytes.
-func size(dir string) (files int, bytes int64, err error) {
-	err = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil || !d.Type().IsRegular() {
-			return err
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		files++
-		bytes += info.Size()
-		return nil
-	})
-	return files, bytes, err
 }
 
 // String is the table the command prints.

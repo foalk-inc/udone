@@ -15,13 +15,14 @@ func TestNPMPackages(t *testing.T) {
 		"": {"name": "app"},
 		"node_modules/vite": {},
 		"node_modules/esbuild": {"hasInstallScript": true},
-		"node_modules/vite/node_modules/fsevents": {"hasInstallScript": true}
+		"node_modules/vite/node_modules/fsevents": {"hasInstallScript": true},
+		"packages/tool": {"hasInstallScript": true}
 	}}`), 0o644))
 
 	packages, scripts, err := npmPackages(lock)
 	require.NoError(t, err)
-	assert.Equal(t, 3, packages, "the app itself is not a package")
-	assert.Equal(t, []string{"esbuild", "fsevents"}, scripts, "named by package, not by path")
+	assert.Equal(t, 4, packages, "the app itself is not a package")
+	assert.Equal(t, []string{"esbuild", "fsevents", "packages/tool"}, scripts, "named by package, not by path")
 }
 
 func TestNPMPackages_None(t *testing.T) {
@@ -40,16 +41,4 @@ func TestUdonePackages(t *testing.T) {
 	n, err := udonePackages(lock)
 	require.NoError(t, err)
 	assert.Equal(t, 2, n)
-}
-
-func TestSize(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.MkdirAll(filepath.Join(dir, "a"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "a", "x.js"), make([]byte, 300), 0o644))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "y.js"), make([]byte, 700), 0o644))
-
-	files, bytes, err := size(dir)
-	require.NoError(t, err)
-	assert.Equal(t, 2, files)
-	assert.Equal(t, int64(1000), bytes)
 }

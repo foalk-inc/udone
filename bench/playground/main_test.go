@@ -22,58 +22,96 @@ func TestSummarize(t *testing.T) {
 	assert.Equal(t, stat{Median: 25, Min: 10, Max: 40}, even)
 }
 
-func TestHandlerHeadersAndGzip(t *testing.T) {
+func TestNewHandler(t *testing.T) {
+	h := newHandler(config{})
+	tests := map[string]struct {
+		path string
+		coop string
+		coep string
+	}{
+		"udone":        {path: "/udone/"},
+		"sandpack":     {path: "/sandpack/"},
+		"webcontainer": {path: "/webcontainer/", coop: "same-origin", coep: "require-corp"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tt.path, nil))
+
+			assert.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, tt.coop, rec.Header().Get("Cross-Origin-Opener-Policy"))
+			assert.Equal(t, tt.coep, rec.Header().Get("Cross-Origin-Embedder-Policy"))
+		})
+	}
+}
+
+func TestGzipped(t *testing.T) {
 	dir := t.TempDir()
 	wasmFile := filepath.Join(dir, "udone.wasm")
 	require.NoError(t, os.WriteFile(wasmFile, []byte("fake-wasm-bytes"), 0o644))
-
 	h := gzipped(newHandler(config{wasmPath: wasmFile}))
 
-	t.Run("udone has no COOP/COEP headers", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/udone/", nil)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		assert.Equal(t, http.StatusOK, rec.Code)
-		assert.Empty(t, rec.Header().Get("Cross-Origin-Opener-Policy"))
-		assert.Empty(t, rec.Header().Get("Cross-Origin-Embedder-Policy"))
-	})
-
-	t.Run("sandpack has no COOP/COEP headers", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/sandpack/", nil)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		assert.Equal(t, http.StatusOK, rec.Code)
-		assert.Empty(t, rec.Header().Get("Cross-Origin-Opener-Policy"))
-		assert.Empty(t, rec.Header().Get("Cross-Origin-Embedder-Policy"))
-	})
-
-	t.Run("webcontainer sets required COOP/COEP headers", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/webcontainer/", nil)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		assert.Equal(t, http.StatusOK, rec.Code)
-		assert.Equal(t, "same-origin", rec.Header().Get("Cross-Origin-Opener-Policy"))
-		assert.Equal(t, "require-corp", rec.Header().Get("Cross-Origin-Embedder-Policy"))
-	})
-
-	t.Run("gzipped wasm preserves content type", func(t *testing.T) {
+	t.Run("200 wasm preserves content type", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/udone/wasm/udone.wasm", nil)
 		req.Header.Set("Accept-Encoding", "gzip")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
+
 		assert.Equal(t, http.StatusOK, rec.Code)
 		assert.Equal(t, "application/wasm", rec.Header().Get("Content-Type"))
 		assert.Equal(t, "gzip", rec.Header().Get("Content-Encoding"))
 		zr, err := gzip.NewReader(rec.Body)
 		require.NoError(t, err)
-		defer func() { _ = zr.Close() }()
+		defer func() { assert.NoError(t, zr.Close()) }()
 		body, err := io.ReadAll(zr)
 		require.NoError(t, err)
 		assert.Equal(t, "fake-wasm-bytes", string(body))
 	})
+
+	statusCases := map[string]int{
+		"304 not modified omits gzip": http.StatusNotModified,
+		"204 no content omits gzip":   http.StatusNoContent,
+	}
+	for name, code := range statusCases {
+		t.Run(name, func(t *testing.T) {
+			srv := gzipped(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(code)
+			}))
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("Accept-Encoding", "gzip")
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, req)
+
+			assert.Equal(t, code, rec.Code)
+			assert.Empty(t, rec.Header().Get("Content-Encoding"))
+			assert.Empty(t, rec.Body.Bytes())
+		})
+	}
+
+	t.Run("HEAD omits gzip", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodHead, "/udone/wasm/udone.wasm", nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Empty(t, rec.Header().Get("Content-Encoding"))
+	})
+
+	t.Run("Range request returns 206 uncompressed", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/udone/wasm/udone.wasm", nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		req.Header.Set("Range", "bytes=0-3")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusPartialContent, rec.Code)
+		assert.Empty(t, rec.Header().Get("Content-Encoding"))
+		assert.Equal(t, "fake", rec.Body.String())
+	})
 }
 
-func TestReportJSON(t *testing.T) {
+func TestReport_JSON(t *testing.T) {
 	rep := report{
 		Date:    "2026-12-11",
 		Commit:  "abc1234",

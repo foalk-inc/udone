@@ -17,7 +17,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io/fs"
 	"log"
 	"os"
 	"os/exec"
@@ -106,7 +105,7 @@ func run(ctx context.Context, root, bin, wasm string) (report, error) {
 	if u.Packages, err = udonePackages(filepath.Join(udoneApp, "js.lock")); err != nil {
 		return rep, err
 	}
-	if u.InstallFiles, u.InstallBytes, err = size(filepath.Join(cache, "trees")); err != nil {
+	if u.InstallFiles, u.InstallBytes, err = lab.DirSize(filepath.Join(cache, "trees")); err != nil {
 		return rep, err
 	}
 
@@ -123,7 +122,7 @@ func run(ctx context.Context, root, bin, wasm string) (report, error) {
 	if v.Packages, v.InstallScripts, err = npmPackages(filepath.Join(viteApp, "package-lock.json")); err != nil {
 		return rep, err
 	}
-	if v.InstallFiles, v.InstallBytes, err = size(filepath.Join(viteApp, "node_modules")); err != nil {
+	if v.InstallFiles, v.InstallBytes, err = lab.DirSize(filepath.Join(viteApp, "node_modules")); err != nil {
 		return rep, err
 	}
 	rep.Tools = []tool{u, v}
@@ -168,28 +167,14 @@ func npmPackages(lock string) (packages int, scripts []string, err error) {
 		}
 		packages++
 		if p.HasInstallScript {
-			scripts = append(scripts, strings.TrimPrefix(name[strings.LastIndex(name, "node_modules/"):], "node_modules/"))
+			if i := strings.LastIndex(name, "node_modules/"); i >= 0 {
+				name = name[i+len("node_modules/"):]
+			}
+			scripts = append(scripts, name)
 		}
 	}
 	slices.Sort(scripts)
 	return packages, scripts, nil
-}
-
-// size is the files below dir and their bytes.
-func size(dir string) (files int, bytes int64, err error) {
-	err = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil || !d.Type().IsRegular() {
-			return err
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		files++
-		bytes += info.Size()
-		return nil
-	})
-	return files, bytes, err
 }
 
 // String is the table the command prints.

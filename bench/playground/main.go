@@ -16,16 +16,12 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 	"github.com/foalk-inc/udone/bench/internal/browser"
 	"github.com/foalk-inc/udone/bench/internal/lab"
 )
@@ -122,12 +118,13 @@ func run(ctx context.Context, cfg config) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
-		_ = srv.Serve(ln)
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("playground server: %v", err)
+		}
 	}()
 	defer func() { _ = srv.Close() }()
 
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	baseURL := "http://localhost:" + port
+	baseURL := fmt.Sprintf("http://localhost:%d", ln.Addr().(*net.TCPAddr).Port)
 
 	chrome, err := startChrome(ctx, cfg.chromePath)
 	if err != nil {
@@ -159,7 +156,7 @@ func run(ctx context.Context, cfg config) error {
 	rep := report{
 		Date:      now.Format(time.DateOnly),
 		Commit:    cfg.commit,
-		Browser:   chrome.product,
+		Browser:   chrome.b.Version,
 		Machine:   lab.Machine(),
 		Runs:      cfg.runs,
 		Edits:     cfg.edits,
@@ -312,59 +309,60 @@ func newHandler(cfg config) http.Handler {
 
 func gzipped(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Add("Vary", "Accept-Encoding")
+		if r.Method == http.MethodHead || r.Header.Get("Range") != "" || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 			next.ServeHTTP(w, r)
 			return
 		}
-		w.Header().Set("Content-Encoding", "gzip")
-		w.Header().Add("Vary", "Accept-Encoding")
-		zw := gzip.NewWriter(w)
-		defer func() { _ = zw.Close() }()
-		next.ServeHTTP(gzipWriter{ResponseWriter: w, w: zw}, r)
+		gw := &gzipWriter{ResponseWriter: w}
+		defer gw.close()
+		next.ServeHTTP(gw, r)
 	})
 }
 
 type gzipWriter struct {
 	http.ResponseWriter
-	w io.Writer
+	zw          *gzip.Writer
+	wroteHeader bool
 }
 
-func (g gzipWriter) WriteHeader(code int) {
-	g.Header().Del("Content-Length")
+func (g *gzipWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	if code >= 200 && code != http.StatusNoContent && code != http.StatusNotModified && code != http.StatusPartialContent {
+		g.Header().Set("Content-Encoding", "gzip")
+		g.Header().Del("Content-Length")
+		g.zw = gzip.NewWriter(g.ResponseWriter)
+	}
 	g.ResponseWriter.WriteHeader(code)
 }
 
-func (g gzipWriter) Write(b []byte) (int, error) {
-	g.Header().Del("Content-Length")
-	return g.w.Write(b)
+func (g *gzipWriter) Write(b []byte) (int, error) {
+	if !g.wroteHeader {
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.zw != nil {
+		return g.zw.Write(b)
+	}
+	return g.ResponseWriter.Write(b)
+}
+
+func (g *gzipWriter) close() {
+	if g.zw != nil {
+		_ = g.zw.Close()
+	}
 }
 
 // ---------- CDP Client ----------
 
-type cdpMsg struct {
-	ID        int64           `json:"id,omitempty"`
-	Method    string          `json:"method,omitempty"`
-	SessionID string          `json:"sessionId,omitempty"`
-	Params    json.RawMessage `json:"params,omitempty"`
-	Result    json.RawMessage `json:"result,omitempty"`
-	Error     *struct {
-		Message string `json:"message"`
-	} `json:"error,omitempty"`
-}
-
 type chromeClient struct {
-	cmd     *exec.Cmd
-	dir     string
-	conn    *websocket.Conn
-	product string
-	next    atomic.Int64
-	done    chan struct{}
+	b *browser.Browser
 
-	mu   sync.Mutex
-	wait map[int64]chan cdpMsg
-
-	attachMu sync.Mutex
-	attached map[string]string // targetID -> sessionID
+	attachMu       sync.Mutex
+	attached       map[string]string // targetID -> sessionID
+	networkEnabled map[string]bool   // targetID -> Network.enable sent
 
 	logMu       sync.Mutex
 	consoleLogs []string
@@ -390,248 +388,130 @@ func (c *chromeClient) appendConsoleLog(msg string) {
 }
 
 func startChrome(ctx context.Context, chromePath string) (*chromeClient, error) {
-	dir, err := os.MkdirTemp("", "udone-play-bench-*")
+	b, err := browser.Launch(ctx, chromePath, "--host-resolver-rules=MAP localhost 127.0.0.1")
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(chromePath,
-		"--headless=new",
-		"--remote-debugging-port=0",
-		"--user-data-dir="+dir,
-		"--no-first-run",
-		"--no-default-browser-check",
-		"--disable-extensions",
-		"--disable-background-networking",
-		"--disable-component-update",
-		"--disable-sync",
-		"--mute-audio",
-		"--window-size=1280,800",
-		"about:blank",
-	)
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		_ = os.RemoveAll(dir)
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		_ = os.RemoveAll(dir)
-		return nil, err
-	}
-	epCh := make(chan string, 1)
-	go func() {
-		buf := make([]byte, 0, 4096)
-		chunk := make([]byte, 1024)
-		for {
-			n, err := stderr.Read(chunk)
-			buf = append(buf, chunk[:n]...)
-			if i := strings.Index(string(buf), "ws://"); i >= 0 {
-				if j := strings.IndexAny(string(buf[i:]), "\r\n"); j > 0 {
-					epCh <- string(buf[i : i+j])
-					break
-				}
-			}
-			if err != nil {
-				break
-			}
-		}
-		_, _ = io.Copy(io.Discard, stderr)
-	}()
-
-	var wsURL string
-	select {
-	case wsURL = <-epCh:
-	case <-time.After(20 * time.Second):
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		_ = os.RemoveAll(dir)
-		return nil, errors.New("chrome did not start")
-	}
-
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
-	if err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		_ = os.RemoveAll(dir)
-		return nil, err
-	}
-	conn.SetReadLimit(64 << 20)
 	c := &chromeClient{
-		cmd:      cmd,
-		dir:      dir,
-		conn:     conn,
-		done:     make(chan struct{}),
-		wait:     map[int64]chan cdpMsg{},
-		attached: map[string]string{},
+		b:              b,
+		attached:       map[string]string{},
+		networkEnabled: map[string]bool{},
 	}
-	go c.readLoop()
-
-	var ver struct {
-		Product string `json:"product"`
-	}
-	if err := c.call(ctx, "", "Browser.getVersion", nil, &ver); err != nil {
-		c.close()
-		return nil, err
-	}
-	c.product = ver.Product
+	b.SetEventHandler(c.handleEvent)
 	return c, nil
 }
 
 func (c *chromeClient) close() {
-	if c.conn != nil {
-		_ = c.conn.CloseNow()
-	}
-	if c.cmd != nil && c.cmd.Process != nil {
-		_ = c.cmd.Process.Kill()
-		_ = c.cmd.Wait()
-	}
-	_ = os.RemoveAll(c.dir)
+	c.b.Close()
 }
 
-func (c *chromeClient) readLoop() {
-	defer close(c.done)
-	for {
-		var m cdpMsg
-		if err := wsjson.Read(context.Background(), c.conn, &m); err != nil {
-			return
+func (c *chromeClient) handleEvent(method, _ string, params json.RawMessage) {
+	switch method {
+	case "Target.attachedToTarget":
+		var p struct {
+			SessionID  string `json:"sessionId"`
+			TargetInfo struct {
+				TargetID string `json:"targetId"`
+			} `json:"targetInfo"`
 		}
-		if m.ID != 0 {
-			c.mu.Lock()
-			ch := c.wait[m.ID]
-			delete(c.wait, m.ID)
-			c.mu.Unlock()
-			if ch != nil {
-				ch <- m
-			}
-			continue
-		}
-		switch m.Method {
-		case "Target.attachedToTarget":
-			var p struct {
-				SessionID  string `json:"sessionId"`
-				TargetInfo struct {
-					TargetID string `json:"targetId"`
-				} `json:"targetInfo"`
-			}
-			if json.Unmarshal(m.Params, &p) == nil && p.SessionID != "" {
-				if p.TargetInfo.TargetID != "" {
-					c.attachMu.Lock()
-					c.attached[p.TargetInfo.TargetID] = p.SessionID
-					c.attachMu.Unlock()
+		if json.Unmarshal(params, &p) == nil && p.SessionID != "" {
+			tid, sid := p.TargetInfo.TargetID, p.SessionID
+			enableNetwork := false
+			c.attachMu.Lock()
+			if tid != "" {
+				if c.attached[tid] == "" {
+					c.attached[tid] = sid
 				}
-				go func(sid string) {
-					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer cancel()
+				if !c.networkEnabled[tid] {
+					c.networkEnabled[tid] = true
+					enableNetwork = true
+				}
+			} else {
+				enableNetwork = true
+			}
+			c.attachMu.Unlock()
+			go func(sid string, enableNet bool) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if enableNet {
 					_ = c.call(ctx, sid, "Network.enable", nil, nil)
-					_ = c.call(ctx, sid, "Runtime.enable", nil, nil)
-					_ = c.call(ctx, sid, "Target.setAutoAttach", map[string]any{
-						"autoAttach":             true,
-						"waitForDebuggerOnStart": false,
-						"flatten":                true,
-					}, nil)
-				}(p.SessionID)
-			}
-		case "Target.detachedFromTarget":
-			var p struct {
-				SessionID string `json:"sessionId"`
-			}
-			if json.Unmarshal(m.Params, &p) == nil && p.SessionID != "" {
-				c.attachMu.Lock()
-				for tid, sid := range c.attached {
-					if sid == p.SessionID {
-						delete(c.attached, tid)
-					}
 				}
-				c.attachMu.Unlock()
-			}
-		case "Runtime.exceptionThrown":
-			var p struct {
-				ExceptionDetails struct {
-					Text      string `json:"text"`
-					Exception *struct {
-						Description string `json:"description"`
-					} `json:"exception"`
-				} `json:"exceptionDetails"`
-			}
-			if json.Unmarshal(m.Params, &p) == nil {
-				msg := p.ExceptionDetails.Text
-				if p.ExceptionDetails.Exception != nil && p.ExceptionDetails.Exception.Description != "" {
-					msg = p.ExceptionDetails.Exception.Description
+				_ = c.call(ctx, sid, "Runtime.enable", nil, nil)
+				_ = c.call(ctx, sid, "Target.setAutoAttach", map[string]any{
+					"autoAttach":             true,
+					"waitForDebuggerOnStart": false,
+					"flatten":                true,
+				}, nil)
+			}(sid, enableNetwork)
+		}
+	case "Target.detachedFromTarget":
+		var p struct {
+			SessionID string `json:"sessionId"`
+		}
+		if json.Unmarshal(params, &p) == nil && p.SessionID != "" {
+			c.attachMu.Lock()
+			for tid, sid := range c.attached {
+				if sid == p.SessionID {
+					delete(c.attached, tid)
+					delete(c.networkEnabled, tid)
 				}
-				c.appendConsoleLog("exception: " + msg)
 			}
-		case "Runtime.consoleAPICalled":
-			var p struct {
-				Type string `json:"type"`
-				Args []struct {
-					Value       any    `json:"value"`
+			c.attachMu.Unlock()
+		}
+	case "Runtime.exceptionThrown":
+		var p struct {
+			ExceptionDetails struct {
+				Text      string `json:"text"`
+				Exception *struct {
 					Description string `json:"description"`
-				} `json:"args"`
+				} `json:"exception"`
+			} `json:"exceptionDetails"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			msg := p.ExceptionDetails.Text
+			if p.ExceptionDetails.Exception != nil && p.ExceptionDetails.Exception.Description != "" {
+				msg = p.ExceptionDetails.Exception.Description
 			}
-			if json.Unmarshal(m.Params, &p) == nil && (p.Type == "error" || p.Type == "warning") {
-				parts := make([]string, 0, len(p.Args))
-				for _, a := range p.Args {
-					if a.Description != "" {
-						parts = append(parts, a.Description)
-					} else if a.Value != nil {
-						parts = append(parts, fmt.Sprintf("%v", a.Value))
-					}
+			c.appendConsoleLog("exception: " + msg)
+		}
+	case "Runtime.consoleAPICalled":
+		var p struct {
+			Type string `json:"type"`
+			Args []struct {
+				Value       any    `json:"value"`
+				Description string `json:"description"`
+			} `json:"args"`
+		}
+		if json.Unmarshal(params, &p) == nil && (p.Type == "error" || p.Type == "warning") {
+			parts := make([]string, 0, len(p.Args))
+			for _, a := range p.Args {
+				if a.Description != "" {
+					parts = append(parts, a.Description)
+				} else if a.Value != nil {
+					parts = append(parts, fmt.Sprintf("%v", a.Value))
 				}
-				if len(parts) > 0 {
-					c.appendConsoleLog(p.Type + ": " + strings.Join(parts, " "))
-				}
 			}
-		case "Network.loadingFinished":
-			var p struct {
-				EncodedDataLength float64 `json:"encodedDataLength"`
+			if len(parts) > 0 {
+				c.appendConsoleLog(p.Type + ": " + strings.Join(parts, " "))
 			}
-			if json.Unmarshal(m.Params, &p) == nil {
-				c.netMu.Lock()
-				if c.counting {
-					c.reqs++
-					c.bytes += int64(p.EncodedDataLength)
-				}
-				c.netMu.Unlock()
+		}
+	case "Network.loadingFinished":
+		var p struct {
+			EncodedDataLength float64 `json:"encodedDataLength"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			c.netMu.Lock()
+			if c.counting {
+				c.reqs++
+				c.bytes += int64(p.EncodedDataLength)
 			}
+			c.netMu.Unlock()
 		}
 	}
 }
 
 func (c *chromeClient) call(ctx context.Context, sessionID, method string, params, out any) error {
-	id := c.next.Add(1)
-	ch := make(chan cdpMsg, 1)
-	c.mu.Lock()
-	c.wait[id] = ch
-	c.mu.Unlock()
-	defer func() {
-		c.mu.Lock()
-		delete(c.wait, id)
-		c.mu.Unlock()
-	}()
-
-	req := map[string]any{"id": id, "method": method}
-	if sessionID != "" {
-		req["sessionId"] = sessionID
-	}
-	if params != nil {
-		req["params"] = params
-	}
-	if err := wsjson.Write(ctx, c.conn, req); err != nil {
-		return err
-	}
-	select {
-	case resp := <-ch:
-		if resp.Error != nil {
-			return fmt.Errorf("%s: %s", method, resp.Error.Message)
-		}
-		if out != nil && len(resp.Result) > 0 {
-			return json.Unmarshal(resp.Result, out)
-		}
-		return nil
-	case <-c.done:
-		return errors.New("cdp connection closed")
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return c.b.Call(ctx, sessionID, method, params, out)
 }
 
 func (c *chromeClient) eval(ctx context.Context, sessionID, expr string) (string, error) {
@@ -694,7 +574,11 @@ func (c *chromeClient) findIframeText(ctx context.Context, expect string) (bool,
 				}
 				sid = attached.SessionID
 				c.attachMu.Lock()
-				c.attached[ti.TargetID] = sid
+				if c.attached[ti.TargetID] == "" {
+					c.attached[ti.TargetID] = sid
+				} else {
+					sid = c.attached[ti.TargetID]
+				}
 				c.attachMu.Unlock()
 			}
 
@@ -702,9 +586,6 @@ func (c *chromeClient) findIframeText(ctx context.Context, expect string) (bool,
 			txt, err := c.eval(evalCtx, sid, `(document.getElementById("root")||document.body)?.innerText || ""`)
 			cancelEval()
 			if err != nil {
-				c.attachMu.Lock()
-				delete(c.attached, ti.TargetID)
-				c.attachMu.Unlock()
 				continue
 			}
 			if strings.Contains(txt, expect) {
@@ -756,6 +637,7 @@ func measureRun(parentCtx context.Context, c *chromeClient, url, expect string, 
 	c.logMu.Unlock()
 	c.attachMu.Lock()
 	c.attached = map[string]string{}
+	c.networkEnabled = map[string]bool{}
 	c.attachMu.Unlock()
 
 	coldCtx, cancelCold := context.WithTimeout(parentCtx, timeout)
@@ -768,7 +650,7 @@ func measureRun(parentCtx context.Context, c *chromeClient, url, expect string, 
 		return sample{}, err
 	}
 	defer func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), 3*time.Second)
 		defer cancel()
 		_ = c.call(cleanupCtx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": bctx.ID}, nil)
 	}()
@@ -788,7 +670,7 @@ func measureRun(parentCtx context.Context, c *chromeClient, url, expect string, 
 			}
 			select {
 			case <-ctx.Done():
-				diagCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				diagCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 				phase, _ := c.eval(diagCtx, curSID, `window.__benchPhase || ""`)
 				benchLog, _ := c.eval(diagCtx, curSID, `window.__benchLog || ""`)
 				cancel()
@@ -871,15 +753,41 @@ func measureRun(parentCtx context.Context, c *chromeClient, url, expect string, 
 		}
 	}
 
-	teardownCtx, cancelTeardown := context.WithTimeout(context.Background(), 3*time.Second)
+	teardownCtx, cancelTeardown := context.WithTimeout(parentCtx, 3*time.Second)
 	_, _ = c.eval(teardownCtx, sid, `window.__benchTeardown ? window.__benchTeardown() : null`)
 	_ = c.call(teardownCtx, "", "Target.closeTarget", map[string]any{"targetId": targetID}, nil)
 	cancelTeardown()
 
 	c.attachMu.Lock()
 	c.attached = map[string]string{}
+	c.networkEnabled = map[string]bool{}
 	c.attachMu.Unlock()
-	time.Sleep(250 * time.Millisecond)
+	waitClosedCtx, cancelClosed := context.WithTimeout(parentCtx, 2*time.Second)
+	for waitClosedCtx.Err() == nil {
+		var targets struct {
+			TargetInfos []struct {
+				TargetID string `json:"targetId"`
+			} `json:"targetInfos"`
+		}
+		if err := c.call(waitClosedCtx, "", "Target.getTargets", nil, &targets); err != nil {
+			break
+		}
+		stillOpen := false
+		for _, ti := range targets.TargetInfos {
+			if ti.TargetID == targetID {
+				stillOpen = true
+				break
+			}
+		}
+		if !stillOpen {
+			break
+		}
+		select {
+		case <-waitClosedCtx.Done():
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	cancelClosed()
 
 	warmCtx, cancelWarm := context.WithTimeout(parentCtx, timeout)
 	defer cancelWarm()
@@ -941,13 +849,16 @@ export function Counter() {
   return <button type="button" onClick={() => setCount((c) => c + 1)}>count is {count()}</button>;
 }`
 	}
-	filesJSON, _ := json.Marshal(map[string]string{
+	filesJSON, err := json.Marshal(map[string]string{
 		"index.html":                 `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/src/style.css"><!-- importmap --></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>`,
 		"src/main.tsx":               mainCode,
 		"src/App.tsx":                appCode,
 		"src/components/Counter.tsx": counterCode,
 		"src/style.css":              `body{font-family:system-ui;margin:2rem;}`,
 	})
+	if err != nil {
+		panic(err)
+	}
 	return fmt.Sprintf(`<!doctype html>
 <html>
 <head><meta charset="utf-8"><title>bench udone %s</title></head>

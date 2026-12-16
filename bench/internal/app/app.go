@@ -16,10 +16,10 @@ import (
 // as real apps are, not one long chain.
 const fanOut = 4
 
-// Generate replaces the src of the app in dir with modules components in a
+// generate replaces the src of the app in dir with modules components in a
 // tree under src/c, each with its own state, rendered from src/main.tsx. It
 // keeps src/style.css.
-func Generate(dir string, modules int) error {
+func generate(dir string, modules int) error {
 	if modules < 1 {
 		return fmt.Errorf("an app needs a module, not %d", modules)
 	}
@@ -92,7 +92,7 @@ func Ready(ctx context.Context, root, dir, bin, wasm, cache string, modules int)
 	}
 	if modules > 0 {
 		for _, app := range []string{udoneApp, viteApp} {
-			if err := Generate(app, modules); err != nil {
+			if err := generate(app, modules); err != nil {
 				return "", "", err
 			}
 		}
