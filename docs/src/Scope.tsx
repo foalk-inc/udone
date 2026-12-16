@@ -41,6 +41,12 @@ const handled: readonly Handled[] = [
     body: "The package's name points at a small module that re-exports just what your app imports.",
   },
   {
+    name: 'Entries that also have code of their own, in packages marked "sideEffects": false',
+    body:
+      "The same, as long as your app imports only names the entry re-exports from its files and its code leaves alone, as with lucide's icons. build writes the files those names need into that module.",
+    since: "0.5.0",
+  },
+  {
     name: "Packages that read process.env",
     body: "The page defines process.env.NODE_ENV, and nothing else of Node.",
   },
