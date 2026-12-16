@@ -6,6 +6,9 @@
 // changed, each tool builds the app again, and the server swaps the new output
 // in at the same URLs between the first visit and the second.
 //
+// Every load is timed twice: with text gzipped, and with it compressed with
+// brotli, which most hosts and CDNs send to a browser.
+//
 // The udone app is examples/react, the Vite app bench/worktree/vite-react,
 // installed with npm before anything is timed. Both outputs hold everything
 // the page loads, served by the same server.
@@ -210,24 +213,28 @@ func run(ctx context.Context, cfg config) (report, error) {
 		rep.PageLoads = append(rep.PageLoads, r)
 		return nil
 	}
-	for _, n := range networks {
-		// The protocol is the server's, so each network has its own.
-		srv, err := lab.Serve(site, "", cfg.port, n.HTTP1, cert)
+	// Gzip first, then every network again with brotli.
+	for _, br := range []bool{false, true} {
+		for _, n := range networks {
+			n.Brotli = br
+			// The protocol is the server's, so each network has its own.
+			srv, err := lab.Serve(site, "", cfg.port, n.HTTP1, n.Brotli, cert)
+			if err != nil {
+				return rep, err
+			}
+			if err := compare(srv, n); err != nil {
+				return rep, err
+			}
+		}
+		// The returning visit again, but the second load comes after the deploy
+		// of the changed app, at the same URLs and with the same headers.
+		srv, deploy, err := lab.ServeDeploy(site, next, cfg.port, false, br, cert)
 		if err != nil {
 			return rep, err
 		}
-		if err := compare(srv, n); err != nil {
+		if err := compare(srv, lab.Network{RTT: 50, Mbps: 20, Brotli: br, Repeat: true, Deploy: deploy}); err != nil {
 			return rep, err
 		}
-	}
-	// The returning visit again, but the second load comes after the deploy
-	// of the changed app, at the same URLs and with the same headers.
-	srv, deploy, err := lab.ServeDeploy(site, next, cfg.port, false, cert)
-	if err != nil {
-		return rep, err
-	}
-	if err := compare(srv, lab.Network{RTT: 50, Mbps: 20, Repeat: true, Deploy: deploy}); err != nil {
-		return rep, err
 	}
 	rep.Versions = lab.Versions(ctx, viteApp)
 	return rep, nil

@@ -21,11 +21,25 @@ function metric(report: PageLoad, name: string): Metric {
   return found;
 }
 
-function network(report: PageLoad): string {
+function connection(report: PageLoad): string {
   if (report.rttMs === 0 && report.mbps === 0) return "No emulation";
   const net = `${report.protocol === "h2" ? "HTTP/2" : "HTTP/1.1"}, ${report.rttMs} ms`;
   if (report.changed) return `${net}, returning after a change`;
   return report.repeat ? `${net}, returning` : net;
+}
+
+function brotli(report: PageLoad): boolean {
+  return report.encoding === "br";
+}
+
+function network(report: PageLoad): string {
+  return brotli(report) ? `${connection(report)}, brotli` : connection(report);
+}
+
+/** The rows with each brotli row right after the gzip one of its network. */
+function paired(reports: readonly PageLoad[]): readonly PageLoad[] {
+  const order = [...new Set(reports.map(connection))];
+  return [...reports].sort((x, y) => order.indexOf(connection(x)) - order.indexOf(connection(y)));
 }
 
 function value(m: Metric, side: "a" | "b"): string {
@@ -39,7 +53,9 @@ export default function Build() {
       <p>
         The same React counter built for production by udone and by Vite, then loaded in headless
         Chrome. Both outputs hold everything the page loads, served by the same local server.
-        Every file is served gzipped, as hosts and CDNs do. The server reads and compresses every file before the first
+        Every file is served gzipped
+        <Show when={build.pageLoads.some(brotli)}>, and again with brotli</Show>, as hosts and
+        CDNs do. The server reads and compresses every file before the first
         load, so neither adds to a load's time.
       </p>
 
@@ -108,7 +124,7 @@ export function BuildCache() {
 
 /** The page loads of one run of bench/build: Vite against udone, per network. */
 export function LoadChart(props: { readonly report: BuildReport }) {
-  const valid = () => props.report.pageLoads.filter((r) => r.metrics.length > 0);
+  const valid = () => paired(props.report.pageLoads.filter((r) => r.metrics.length > 0));
   const dropped = () => props.report.pageLoads.filter((r) => r.metrics.length === 0);
 
   return (
@@ -179,6 +195,14 @@ export function LoadChart(props: { readonly report: BuildReport }) {
           text changes and each tool builds the app again into the same URLs, as a deploy does:
           files whose content changed get new names and are downloaded again, Vite's one bundle
           with React in it, and udone's app code without its packages.
+        </Show>
+        <Show when={props.report.pageLoads.some(brotli)}>
+          {" "}The rows marked brotli are the same loads with text compressed with brotli in
+          place of gzip. Brotli is a newer format that makes text smaller than gzip does; every
+          current browser accepts it, and most hosts and CDNs send it to them. The server
+          compresses each file once, at quality 11, the highest, as a host does for files it
+          compresses ahead of time; one that compresses each response as it sends it uses a lower
+          quality and sends more.
         </Show>
         <Show when={props.report.pageLoads.some((p) => Object.values(p.stalled).some((n) => n > 0))}>
           {" "}Some loads hung for over 10 s and are left out of the medians.
