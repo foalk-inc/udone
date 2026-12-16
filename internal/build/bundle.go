@@ -20,6 +20,7 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/jsx"
 	"github.com/foalk-inc/udone/internal/viteenv"
 )
 
@@ -143,7 +144,7 @@ func (b *bundled) covers(made *importmap.Map) bool {
 // writes.
 //
 // One entry is written where its own module would be: src/main.tsx as
-// src/main.js. Several entries are joined in @udone/app.js, and each one's
+// src/main.js. Several entries are joined in udone/app.js, and each one's
 // own file only imports it: modules run once, in the order of the entries.
 // The join starts each entry with import(), so that, as with separate
 // scripts, one that awaits at the top or throws does not hold up the next.
@@ -176,7 +177,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		script, input = builtName(relEntries[0]), entries[0]
 	}
 	points := []api.EntryPoint{{InputPath: input, OutputPath: strings.TrimSuffix(script, path.Ext(script))}}
-	result := api.Build(api.BuildOptions{
+	options := api.BuildOptions{
 		EntryPointsAdvanced: points,
 		AbsWorkingDir:       appDir,
 		Outdir:              outDir,
@@ -189,8 +190,11 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		LegalComments: api.LegalCommentsNone,
 		LogLevel:      api.LogLevelSilent,
 		TsconfigRaw:   compat.Tsconfig(appDir),
-		Plugins:       []api.Plugin{appModules(ctx, c, env, appDir, relEntries, made, nil)},
-	})
+	}
+	b, ok := c.(bundler)
+	loads := ok && b.Bundle(&options)
+	options.Plugins = []api.Plugin{appModules(ctx, c, loads, env, appDir, relEntries, made, nil)}
+	result := api.Build(options)
 	if len(result.Errors) > 0 {
 		return nil, bundleError(appDir, result.Errors[0])
 	}
@@ -199,7 +203,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		if err := json.Unmarshal([]byte(result.Metafile), &meta); err != nil {
 			return nil, err
 		}
-		if ok, err := split(ctx, c, env, appDir, outDir, relEntries[0], &meta, made); err != nil || ok {
+		if ok, err := split(ctx, c, loads, env, appDir, outDir, relEntries[0], &meta, options, made); err != nil || ok {
 			return made, err
 		}
 	}
@@ -213,7 +217,11 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		return nil, err
 	}
 	made.styles = styles
-	code := dynamicStyleImport.ReplaceAllString(string(result.OutputFiles[0].Contents), "Promise.resolve({})")
+	code, err := shareImports(string(result.OutputFiles[0].Contents), options)
+	if err != nil {
+		return nil, err
+	}
+	code = dynamicStyleImport.ReplaceAllString(code, "Promise.resolve({})")
 	code = relativePaths(code, path.Dir(script))
 	made.script = contentName(script, code)
 	made.files[made.script] = code
@@ -234,9 +242,10 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 // appModules resolves and loads the app's modules for esbuild, as the
 // browser would find them: by the exact file an import names. It notes in
 // made the packages they import, as importmap.WalkApp finds them, and whether
-// it rewrote one. With s, it builds the chunks s plans, each holding only its
-// own modules.
-func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string, entries []string, made *bundled, s *splitter) api.Plugin {
+// it rewrote one. With loads, esbuild compiles the files that c would, as c
+// would (see bundler), but for those it may rewrite. With s, it builds the
+// chunks s plans, each holding only its own modules.
+func appModules(ctx context.Context, c compiler, loads bool, env viteenv.Env, appDir string, entries []string, made *bundled, s *splitter) api.Plugin {
 	var mu sync.Mutex
 	return api.Plugin{Name: "app", Setup: func(b api.PluginBuild) {
 		resolve := compat.Resolver(b, appDir)
@@ -252,7 +261,7 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 		b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: joinNamespace}, func(api.OnLoadArgs) (api.OnLoadResult, error) {
 			var code strings.Builder
 			for _, entry := range entries {
-				quoted, _ := json.Marshal("./" + entry)
+				quoted, _ := json.Marshal(href(entry))
 				code.WriteString(`import(` + string(quoted) + `).catch(reportError);` + "\n")
 			}
 			joined := code.String()
@@ -285,6 +294,8 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 					if s != nil {
 						s.notePackage(appDir, args)
 					}
+					// Marked, for shareImports to find.
+					return api.OnResolveResult{Path: packageMark + args.Path, External: true}, nil
 				}
 				return api.OnResolveResult{Path: args.Path, External: true}, nil
 			}
@@ -296,6 +307,9 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			rel, with := filepath.ToSlash(rel), len(args.With) > 0
 			if !strings.HasPrefix(rel, "src/") {
 				return api.OnResolveResult{}, fmt.Errorf("%s imports %q, which is outside src: only what is under src is served", importer, args.Path)
+			}
+			if compat.IsTest(rel) {
+				return api.OnResolveResult{}, fmt.Errorf("%s imports %q, which is a test: tests are not part of the app", importer, args.Path)
 			}
 			switch {
 			case with:
@@ -343,8 +357,13 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			if err != nil {
 				return api.OnLoadResult{}, err
 			}
-			code := string(source)
-			if importmap.Compiled(filepath.Ext(args.Path)) {
+			code, loader := string(source), api.LoaderJS
+			switch {
+			case !importmap.Compiled(filepath.Ext(args.Path)):
+			case loads && !strings.Contains(code, "import.meta"):
+				// Neither the env nor ownURL rewrites it.
+				loader = jsx.Loader(args.Path)
+			default:
 				code, err = c.Compile(ctx, filepath.Base(args.Path), source)
 			}
 			compiled := code
@@ -357,7 +376,7 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			if err != nil {
 				return api.OnLoadResult{}, fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
 			}
-			awaits := made.awaits != nil && topLevelAwait(code)
+			awaits := made.awaits != nil && topLevelAwait(code, loader)
 			mu.Lock()
 			made.rewritten = made.rewritten || code != compiled
 			if awaits {
@@ -368,18 +387,18 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			// or export: else esbuild takes one that names module or exports,
 			// or that only import() reaches, for CommonJS and wraps it.
 			code += "\nexport {};"
-			return api.OnLoadResult{Contents: &code, Loader: api.LoaderJS, ResolveDir: filepath.Dir(args.Path)}, nil
+			return api.OnLoadResult{Contents: &code, Loader: loader, ResolveDir: filepath.Dir(args.Path)}, nil
 		})
 	}}
 }
 
-// topLevelAwait reports whether the module code awaits at the top, as
-// esbuild finds it.
-func topLevelAwait(code string) bool {
+// topLevelAwait reports whether the module code, which loader reads, awaits
+// at the top, as esbuild finds it.
+func topLevelAwait(code string, loader api.Loader) bool {
 	if !strings.Contains(code, "await") {
 		return false
 	}
-	result := api.Transform(code, api.TransformOptions{Loader: api.LoaderJS, Format: api.FormatCommonJS})
+	result := api.Transform(code, api.TransformOptions{Loader: loader, Format: api.FormatCommonJS})
 	return slices.ContainsFunc(result.Errors, func(m api.Message) bool { return strings.Contains(m.Text, "Top-level await") })
 }
 
@@ -551,6 +570,23 @@ var _ compiler = (*cachedCompiler)(nil)
 // CacheKey returns, given the same esbuild; an empty key keeps nothing.
 type keyed interface {
 	CacheKey() string
+}
+
+// bundler is a compiler that esbuild's own loaders can stand in for in the
+// bundle, as jsx.Compiler can: Bundle sets the bundle's options to compile
+// each file, loaded by jsx.Loader, as Compile would, if it reports true.
+type bundler interface {
+	Bundle(options *api.BuildOptions) bool
+}
+
+var _ bundler = (*cachedCompiler)(nil)
+
+// Bundle is that of cc's compiler, if it has one. What the bundle compiles
+// itself is not kept: reading it back would cost the bundle a parse all the
+// same.
+func (cc *cachedCompiler) Bundle(options *api.BuildOptions) bool {
+	b, ok := cc.c.(bundler)
+	return ok && b.Bundle(options)
 }
 
 func (cc *cachedCompiler) Compile(ctx context.Context, name string, source []byte) (string, error) {

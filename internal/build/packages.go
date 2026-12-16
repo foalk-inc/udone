@@ -22,8 +22,8 @@ import (
 )
 
 // hostPackages minifies every package file of made, for hostedPackages.write
-// to write below @udone/npm/<hash>/ in the output, with the same "name@version/path" layout as
-// the CDN, so that the page loads its packages from its own origin. Each
+// to write below udone/npm/<hash>/ in the output, as hostedPath lays them
+// out, so that the page loads its packages from its own origin. Each
 // file is read from the unpacked tree in pkgDir and must have the hash the
 // record gives it, the hash of the file as published; the map it returns
 // holds the hashes of the files as written instead.
@@ -125,7 +125,86 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 	for file, code := range codes {
 		hosted.Integrity[file] = integrity(code)
 	}
+	if err := hostFiles(hosted, codes); err != nil {
+		return nil, err
+	}
 	return &hostedPackages{dir: dir, made: hosted, codes: codes}, nil
+}
+
+// hostedPath is where the package file written as "name@version/path" is in
+// the output, below the packages' directory: name/version/path, with no @,
+// as radix-ui/react-dialog/1.2.3/dist/index.mjs for @radix-ui/react-dialog.
+// A host may answer a URL with @ by redirecting to its percent-encoded
+// form, as Cloudflare does, and a module that comes through a redirect can
+// load twice: React then has two copies whose hooks do not see each other
+// (#242).
+func hostedPath(file string) string {
+	at := strings.Index(file[1:], "@") + 1
+	if at == 0 {
+		return file
+	}
+	return strings.TrimPrefix(file[:at], "@") + "/" + file[at+1:]
+}
+
+// hostFiles renames each package file of made, and of codes, to its
+// hostedPath, so that what reads the record names the files as written. Two
+// files that would be written at one path are an error.
+func hostFiles(made *importmap.Map, codes map[string][]byte) error {
+	from := map[string]string{} // hosted path -> file
+	for file := range codes {
+		hosted := hostedPath(file)
+		if other, ok := from[hosted]; ok {
+			return fmt.Errorf("package files %s and %s would both be written as %s", other, file, hosted)
+		}
+		from[hosted] = file
+	}
+	renamed := make(map[string][]byte, len(codes))
+	for file, code := range codes {
+		renamed[hostedPath(file)] = code
+	}
+	clear(codes)
+	maps.Copy(codes, renamed)
+	keys := func(m map[string]string) map[string]string {
+		out := make(map[string]string, len(m))
+		for k, v := range m {
+			out[hostedPath(k)] = v
+		}
+		return out
+	}
+	values := func(m map[string]string) map[string]string {
+		out := make(map[string]string, len(m))
+		for k, v := range m {
+			out[k] = hostedPath(v)
+		}
+		return out
+	}
+	list := func(files []string) []string {
+		out := make([]string, len(files))
+		for i, f := range files {
+			out[i] = hostedPath(f)
+		}
+		return out
+	}
+	made.Imports = values(made.Imports)
+	made.Integrity = keys(made.Integrity)
+	made.Redirects = values(keys(made.Redirects))
+	requires := make(map[string]map[string]string, len(made.Requires))
+	for file, r := range made.Requires {
+		requires[hostedPath(file)] = values(r)
+	}
+	made.Requires = requires
+	exports := make(map[string][]string, len(made.Exports))
+	for file, names := range made.Exports {
+		exports[hostedPath(file)] = names
+	}
+	made.Exports = exports
+	made.Relative, made.Preload, made.Fetch = list(made.Relative), list(made.Preload), list(made.Fetch)
+	lazy := make(map[string][]string, len(made.Lazy))
+	for key, files := range made.Lazy {
+		lazy[key] = list(files)
+	}
+	made.Lazy = lazy
+	return nil
 }
 
 // hostedPackages is what hostPackages made.
@@ -503,7 +582,7 @@ func commonJSModule(m minifier, files []string, bodies map[string][]byte, made *
 			if !ok {
 				local = fmt.Sprintf("__udone_import_%d", len(imported))
 				imported[target] = local
-				quotedURL, _ := json.Marshal(relativeURL(path.Dir(file), target))
+				quotedURL, _ := json.Marshal(relativeURL(path.Dir(hostedPath(file)), hostedPath(target)))
 				switch {
 				case commonJS:
 					fmt.Fprintf(&head, "import { r as %s } from %s;\n", local, quotedURL)
@@ -540,7 +619,7 @@ return __udone_module_%[1]d.exports;
 }
 `, i, cases.String(), name)
 		body := bodies[f]
-		if strict(body) {
+		if importmap.Strict(body) {
 			fmt.Fprintf(&b, "function __udone_code_%d(module, exports, require, process) {\n%s\n}\n", i, body)
 			continue
 		}
@@ -571,36 +650,6 @@ func exported(made *importmap.Map, file string) bool {
 	return slices.Contains(made.Relative, file) || slices.ContainsFunc(made.CommonJS, func(specifier string) bool {
 		return made.Imports[specifier] == file
 	})
-}
-
-// strict reports whether JavaScript source starts with a "use strict"
-// directive, after any comments.
-func strict(source []byte) bool {
-	s := string(source)
-	for {
-		s = strings.TrimLeft(s, " \t\r\n")
-		switch {
-		case strings.HasPrefix(s, "//"), strings.HasPrefix(s, "#!"):
-			end := strings.IndexByte(s, '\n')
-			if end < 0 {
-				return false
-			}
-			s = s[end:]
-		case strings.HasPrefix(s, "/*"):
-			end := strings.Index(s, "*/")
-			if end < 0 {
-				return false
-			}
-			s = s[end+2:]
-		default:
-			for _, dir := range []string{`"use strict"`, `'use strict'`} {
-				if rest, ok := strings.CutPrefix(s, dir); ok {
-					return rest == "" || rest[0] == ';' || rest[0] == '\n' || rest[0] == '\r'
-				}
-			}
-			return false
-		}
-	}
 }
 
 // integrity is the Subresource Integrity hash of content, as the record

@@ -57,6 +57,9 @@ func signature(code string) string {
 	return strings.Join(hooks, ",")
 }
 
+// refreshRuntime is react-refresh's runtime, which withRefresh imports.
+const refreshRuntime = "react-refresh/runtime"
+
 // withRefresh appends to code, a module compiled for React, the registration
 // of its components with react-refresh's runtime. A module with none is left
 // as it is, and so reloads the page when it changes. The runtime is a package
@@ -68,7 +71,7 @@ func withRefresh(code string) string {
 	}
 	var b strings.Builder
 	b.WriteString(code)
-	b.WriteString("import __udoneRuntime from \"react-refresh/runtime\";\n")
+	fmt.Fprintf(&b, "import __udoneRuntime from %q;\n", refreshRuntime)
 	fmt.Fprintf(&b, "const __udoneRefresh = globalThis.__udoneRefresh(__udoneRuntime, import.meta.url, %s);\n", quote(signature(code)))
 	for _, name := range names {
 		// typeof: a line of a multi-line string may look like a declaration.

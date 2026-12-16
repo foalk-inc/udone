@@ -254,7 +254,7 @@ func esModule(module string, joined []string, codes map[string][]byte, made *imp
 				case ok && member[target] && args.Kind != api.ResolveJSDynamicImport:
 					return api.OnResolveResult{Path: target, Namespace: packageNamespace}, nil
 				case ok:
-					return api.OnResolveResult{Path: relativeURL(path.Dir(module), target), External: true}, nil
+					return api.OnResolveResult{Path: relativeURL(path.Dir(hostedPath(module)), hostedPath(target)), External: true}, nil
 				}
 				return api.OnResolveResult{Path: args.Path, External: true}, nil
 			})

@@ -15,7 +15,6 @@ import (
 	"sync"
 
 	"github.com/evanw/esbuild/pkg/api"
-	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/viteenv"
 )
@@ -422,7 +421,7 @@ type compiledModule struct {
 
 // compileModules compiles each of the app's modules keys alone, in one
 // esbuild pass, which both quietModules and exportNames read.
-func compileModules(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, keys []string) (map[string]compiledModule, error) {
+func compileModules(ctx context.Context, c compiler, loads bool, env viteenv.Env, appDir string, keys []string, options api.BuildOptions) (map[string]compiledModule, error) {
 	compiled := map[string]compiledModule{}
 	if len(keys) == 0 {
 		return compiled, nil
@@ -433,17 +432,11 @@ func compileModules(ctx context.Context, c compiler, env viteenv.Env, appDir, ou
 		// PageLoadRecovery.tsx and pageLoadRecovery.ts, would clash on Windows.
 		points[i] = api.EntryPoint{InputPath: key, OutputPath: strconv.Itoa(i)}
 	}
-	scratch := &bundled{imports: map[string]bool{}}
-	result := api.Build(api.BuildOptions{
-		EntryPointsAdvanced: points,
-		AbsWorkingDir:       appDir,
-		Outdir:              outDir, Outbase: appDir,
-		Write: false, Metafile: true,
-		Platform: api.PlatformBrowser, Format: api.FormatESModule, Charset: api.CharsetUTF8,
-		LogLevel:    api.LogLevelSilent,
-		TsconfigRaw: compat.Tsconfig(appDir),
-		Plugins:     []api.Plugin{appModules(ctx, c, env, appDir, nil, scratch, nil)},
-	})
+	options.EntryPointsAdvanced, options.Outbase = points, appDir
+	options.Bundle, options.Metafile = false, true
+	options.MinifyWhitespace, options.MinifyIdentifiers, options.MinifySyntax = false, false, false
+	options.Plugins = []api.Plugin{appModules(ctx, c, loads, env, appDir, nil, &bundled{imports: map[string]bool{}}, nil)}
+	result := api.Build(options)
 	if len(result.Errors) > 0 {
 		return nil, bundleError(appDir, result.Errors[0])
 	}
@@ -462,7 +455,8 @@ func compileModules(ctx context.Context, c compiler, env viteenv.Env, appDir, ou
 	}
 	for out, o := range meta.Outputs {
 		compiled[o.EntryPoint] = compiledModule{
-			code:    files[filepath.Join(appDir, filepath.FromSlash(out))],
+			// Its packages unmarked, as the metafile's are.
+			code:    strings.ReplaceAll(files[filepath.Join(appDir, filepath.FromSlash(out))], packageMark, ""),
 			exports: slices.Sorted(slices.Values(o.Exports)),
 		}
 	}
@@ -815,7 +809,16 @@ func splitStyles(meta *metaInputs, made *splitPlan, entry string) (page []string
 // its content, as the other files bundle writes, and the chunks import each
 // other through the import map, by made.mapped. name names them once they
 // are whole.
-func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, entry string, meta *metaInputs, made *bundled) (bool, error) {
+//
+// options are those of the bundle, which the builds of the chunks start
+// from, and loads, whether the bundle loads files as bundler has it.
+func split(ctx context.Context, c compiler, loads bool, env viteenv.Env, appDir, outDir, entry string, meta *metaInputs, options api.BuildOptions, made *bundled) (bool, error) {
+	// Packages unmarked, by their specifiers.
+	for _, in := range meta.Inputs {
+		for i := range in.Imports {
+			in.Imports[i].Path = strings.TrimPrefix(in.Imports[i].Path, packageMark)
+		}
+	}
 	page := meta.order(entry, nil)
 	var keys []string
 	lazy := false
@@ -828,7 +831,7 @@ func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, ent
 	if !lazy {
 		return false, nil
 	}
-	compiled, err := compileModules(ctx, c, env, appDir, outDir, keys)
+	compiled, err := compileModules(ctx, c, loads, env, appDir, keys, options)
 	if err != nil {
 		return false, err
 	}
@@ -884,20 +887,10 @@ func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, ent
 	for k, ch := range p.chunks {
 		points[k] = api.EntryPoint{InputPath: chunkEntryNamespace + ":" + strconv.Itoa(k), OutputPath: strings.TrimSuffix(ch.stem, ".js")}
 	}
-	scratch := &bundled{imports: map[string]bool{}}
-	result := api.Build(api.BuildOptions{
-		EntryPointsAdvanced: points,
-		AbsWorkingDir:       appDir,
-		Outdir:              outDir,
-		Bundle:              true, Write: false,
-		Platform: api.PlatformBrowser, Format: api.FormatESModule,
-		Charset:          api.CharsetUTF8,
-		MinifyWhitespace: true, MinifyIdentifiers: true, MinifySyntax: true,
-		LegalComments: api.LegalCommentsNone,
-		LogLevel:      api.LogLevelSilent,
-		TsconfigRaw:   compat.Tsconfig(appDir),
-		Plugins:       []api.Plugin{appModules(ctx, c, env, appDir, nil, scratch, s)},
-	})
+	chunkOptions := options
+	chunkOptions.EntryPointsAdvanced, chunkOptions.Metafile = points, false
+	chunkOptions.Plugins = []api.Plugin{appModules(ctx, c, loads, env, appDir, nil, &bundled{imports: map[string]bool{}}, s)}
+	result := api.Build(chunkOptions)
 	if len(result.Errors) > 0 {
 		return false, bundleError(appDir, result.Errors[0])
 	}
@@ -912,19 +905,23 @@ func split(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir, ent
 				codes[k] = string(file.Contents)
 			}
 		}
-		code := dynamicStyleImport.ReplaceAllString(codes[k], "Promise.resolve({})")
-		loads := false
+		code, err := shareImports(codes[k], options)
+		if err != nil {
+			return false, err
+		}
+		code = dynamicStyleImport.ReplaceAllString(code, "Promise.resolve({})")
+		loading := false
 		code = lazyImport.ReplaceAllStringFunc(code, func(found string) string {
 			key := lazyImport.FindStringSubmatch(found)[1]
 			if _, ok := p.started[key]; ok {
-				loads = true
+				loading = true
 				made.loads[key] = s.toLoad(key)
 				return s.loadCall(key)
 			}
 			// A module of the page's chunks, which the page has loaded.
 			return `import("` + s.specifier(p.chunkOf[key]) + `").then(m=>m.$` + p.ids[key] + `)`
 		})
-		if loads {
+		if loading {
 			code = loadCode + code
 		}
 		codes[k] = relativePaths(code, path.Dir(ch.stem))

@@ -11,18 +11,25 @@ import (
 )
 
 // withDocument gives req to the document option, before TypeScript, and
-// sends its result when it answers a request. It reports whether the option
-// handled req, which TypeScript then never sees.
-func (s *Server) withDocument(ctx context.Context, req *lsproto.RequestMessage) (bool, error) {
+// sends its result when it answers a request: at once, or as work for the
+// server to do apart from its loop when the result is a func() any. It
+// reports whether the option handled req, which TypeScript then never sees.
+func (s *Server) withDocument(ctx context.Context, req *lsproto.RequestMessage) (func() error, bool, error) {
 	if s.document == nil {
-		return false, nil
+		return nil, false, nil
 	}
 	result, handled := s.document(ctx, req)
 	if !handled {
-		return false, nil
+		return nil, false, nil
 	}
 	if req.ID == nil {
-		return true, nil // a notification
+		return nil, true, nil // a notification
 	}
-	return true, s.sendResult(req.ID, result)
+	if answer, ok := result.(func() any); ok {
+		return func() error {
+			defer s.recover(req)
+			return s.sendResult(req.ID, answer())
+		}, true, nil
+	}
+	return nil, true, s.sendResult(req.ID, result)
 }

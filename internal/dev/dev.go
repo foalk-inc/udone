@@ -4,6 +4,7 @@ package dev
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -55,12 +56,17 @@ type Options struct {
 	Declared npm.Manifest
 	CDN      string
 	Log      *slog.Logger
-	// Check type-checks the app, returning one line per error, as udone check
-	// prints them. Serve calls it in the background when it starts and after a
-	// source changes, and prints the errors to Out when they change. Nil
-	// checks nothing.
-	Check func(ctx context.Context) ([]string, error)
-	Out   io.Writer // for the type errors
+	// Check checks the app. Serve calls it in the background when it starts
+	// and after a source changes, and prints what it found to Out when it
+	// changes. Nil checks nothing.
+	Check func(ctx context.Context) (Checked, error)
+	Out   io.Writer // for what Check finds
+}
+
+// Checked is what Options.Check found in the app.
+type Checked struct {
+	Errors   []string // the type errors, one a line, as udone check prints them
+	Browsers string   // the browsers that run the app, as "Runs in Chrome 111, Safari 16.4"; empty: unknown
 }
 
 type server struct {
@@ -70,6 +76,7 @@ type server struct {
 	app     fs.FS    // the same app
 	plugins []string // as package.json turns them on
 	imports *mapping
+	prefix  string // where the package files are, as the import map has them
 	clients *hub
 	refresh bool          // the react-refresh plugin is on
 	checks  chan struct{} // asks for Check; one waiting request stands for any number
@@ -98,9 +105,17 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 			_ = ln.Close()
 		}
 	}()
+	proxy, err := newProxy(o.Declared.Udone.Proxy, os.Getenv, o.Log) // before the import map, so a typo fails at once
+	if err != nil {
+		return err
+	}
+	for _, r := range proxy {
+		o.Log.Info("proxy", "prefix", r.prefix, "to", r.origin)
+	}
 	imports := &mapping{
 		c: o.Compiler, production: o.Production, fetcher: o.Fetcher, appDir: o.AppDir, cacheDir: o.CacheDir, pkgDir: o.PkgDir,
 		lockID: o.LockID, packages: o.Packages, declared: o.Declared, tailwind: o.Tailwind, log: o.Log,
+		nonce: rand.Text()[:8],
 	}
 	if err := imports.load(); err != nil {
 		return err
@@ -116,6 +131,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 			prefix, local = "/@udone/npm/", true
 		}
 	}
+	imports.local = local
 	specifiers, hashed := imports.size()
 	o.Log.Info("import map", "imports", specifiers, "hashed", hashed, "from", prefix)
 
@@ -125,7 +141,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	}
 	defer func() { err = errors.Join(err, appRoot.Close()) }()
 	s := &server{
-		c: o.Compiler, dir: o.AppDir, app: appRoot.FS(), imports: imports,
+		c: o.Compiler, dir: o.AppDir, app: appRoot.FS(), imports: imports, prefix: prefix,
 		plugins: o.Declared.Udone.Plugins,
 		clients: &hub{log: o.Log, conns: map[*websocket.Conn]bool{}}, log: o.Log,
 		refresh: slices.Contains(o.Declared.Udone.Plugins, importmap.ReactRefreshPlugin),
@@ -173,12 +189,35 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	})
 	mux.HandleFunc("GET /@udone/cjs/", func(w http.ResponseWriter, r *http.Request) {
 		specifier := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/@udone/cjs/"), ".js")
-		code, ok := imports.wrapper(specifier)
+		code, ok, err := imports.wrapper(specifier)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
 		module(w, code)
+	})
+	mux.HandleFunc("GET /@udone/esm/", func(w http.ResponseWriter, r *http.Request) {
+		code, file, err := imports.module(strings.TrimPrefix(r.URL.Path, "/@udone/"))
+		switch {
+		case err != nil:
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		case file == "":
+			http.NotFound(w, r)
+			return
+		case code == "":
+			http.Redirect(w, r, "/@udone/npm/"+file, http.StatusFound)
+			return
+		}
+		// Its URL changes with each run of dev and each record, so the
+		// browser can keep it, and the code it compiled from it, for good.
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		_, _ = io.WriteString(w, code) // not actionable: the page has gone
 	})
 	page := s.page(prefix)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
@@ -217,6 +256,10 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 				// this server to read the app's source. The Origin check on the HMR
 				// socket does not stop it, as Origin and Host then agree.
 				http.Error(w, "udone dev answers only to localhost or an IP address, not "+r.Host, http.StatusForbidden)
+				return
+			}
+			if route, ok := proxy.match(r.URL.Path); ok {
+				route.proxy.ServeHTTP(w, r)
 				return
 			}
 			mux.ServeHTTP(w, r)
@@ -262,12 +305,13 @@ func ask(asked chan struct{}) {
 // maxTypeErrors is how many type errors dev prints; udone check prints all.
 const maxTypeErrors = 10
 
-// check type-checks the app whenever asked, until ctx is done, and prints
-// the type errors to out when they are not those it printed last: the block
-// printed last is the app's errors now. A failure to check is a warning,
-// given once until it changes.
-func (s *server) check(ctx context.Context, check func(context.Context) ([]string, error), out io.Writer) {
-	var printed []string
+// check checks the app whenever asked, until ctx is done, and prints what
+// it found to out when it is not what it printed last: the type errors as a
+// block, and the browsers that run the app as a line, so that the block and
+// the line printed last are where the app stands. A failure to check is a
+// warning, given once until it changes.
+func (s *server) check(ctx context.Context, check func(context.Context) (Checked, error), out io.Writer) {
+	var printed Checked
 	var failed string
 	for {
 		select {
@@ -275,7 +319,7 @@ func (s *server) check(ctx context.Context, check func(context.Context) ([]strin
 			return
 		case <-s.checks:
 		}
-		lines, err := check(ctx)
+		found, err := check(ctx)
 		if ctx.Err() != nil {
 			return
 		}
@@ -287,13 +331,23 @@ func (s *server) check(ctx context.Context, check func(context.Context) ([]strin
 			continue
 		}
 		failed = ""
-		if slices.Equal(lines, printed) {
+		var b strings.Builder
+		if !slices.Equal(found.Errors, printed.Errors) {
+			b.WriteString(typeErrors(found.Errors))
+		}
+		if found.Browsers == "" {
+			found.Browsers = printed.Browsers // unknown now: what was printed stands
+		}
+		if found.Browsers != printed.Browsers {
+			b.WriteString(found.Browsers + "\n")
+		}
+		printed = found
+		if b.Len() == 0 {
 			continue
 		}
-		if _, err := io.WriteString(out, typeErrors(lines)); err != nil {
+		if _, err := io.WriteString(out, b.String()); err != nil {
 			s.log.Debug("type check", "err", err) // not actionable: the terminal has gone
 		}
-		printed = lines
 	}
 }
 
@@ -365,6 +419,10 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "import "+quote("/"+name)+" with its file name, extension included", http.StatusNotFound)
 		return
 	}
+	if compat.IsTest(name) {
+		http.Error(w, quote("/"+name)+" is a test: tests are not part of the app", http.StatusNotFound)
+		return
+	}
 	if sheet, ok := strings.CutSuffix(name, ".js"); ok && path.Ext(sheet) == ".css" {
 		// A file of that name is served as it is.
 		_, own := fs.Stat(s.app, name)
@@ -391,8 +449,12 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		pointed, err := s.imports.sheet(s.app, name, []byte(css), func(file string) string { return s.prefix + file })
+		if err != nil {
+			s.log.Error("style sheet", "err", err) // a page does not show why a style sheet failed
+		}
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		_, _ = io.WriteString(w, css) // not actionable: the page has gone
+		_, _ = w.Write(pointed) // not actionable: the page has gone
 		return
 	}
 	if path.Ext(name) == ".css" {
@@ -400,6 +462,8 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 			s.stylesheet(w, r, name)
 			return
 		}
+		s.plainSheet(w, r, name)
+		return
 	}
 	plain := path.Ext(name) == ".js" || path.Ext(name) == ".mjs"
 	if !importmap.Compiled(path.Ext(name)) && !plain {
@@ -496,6 +560,22 @@ func (s *server) stylesheet(w http.ResponseWriter, r *http.Request, name string)
 		s.log.Error("tailwind", "err", err) // a page does not show why a style sheet failed
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	_, _ = w.Write(css) // not actionable: the page has gone
+}
+
+// plainSheet serves a style sheet the browser loads as it is written, but
+// for its @imports of packages' sheets, which it points at their files.
+func (s *server) plainSheet(w http.ResponseWriter, r *http.Request, name string) {
+	css, err := fs.ReadFile(s.app, name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	css, err = s.imports.sheet(s.app, name, css, func(file string) string { return s.prefix + file })
+	if err != nil {
+		s.log.Error("style sheet", "err", err) // a page does not show why a style sheet failed
 	}
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	_, _ = w.Write(css) // not actionable: the page has gone

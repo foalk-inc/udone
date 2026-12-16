@@ -3,6 +3,7 @@ package jsx_test
 import (
 	"testing"
 
+	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/jsx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -64,6 +65,30 @@ func TestCompiler_Compile_Production(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, got, `from"react/jsx-runtime"`, "the production runtime, minified")
 	assert.NotContains(t, got, "props", "the output must be minified")
+}
+
+func TestCompiler_Bundle(t *testing.T) {
+	tests := map[string]struct {
+		c        jsx.Compiler
+		expected api.BuildOptions
+		ok       bool
+	}{
+		"react":           {c: jsx.Compiler{ImportSource: "react", Production: true}, expected: api.BuildOptions{JSX: api.JSXAutomatic, JSXImportSource: "react"}, ok: true},
+		"development":     {c: jsx.Compiler{ImportSource: "preact"}, expected: api.BuildOptions{JSX: api.JSXAutomatic, JSXImportSource: "preact", JSXDev: true}, ok: true},
+		"classic":         {c: jsx.Compiler{Production: true}, ok: true},
+		"refresh":         {c: jsx.Compiler{ImportSource: "react", Refresh: true}},
+		"refresh ignored": {c: jsx.Compiler{ImportSource: "react", Production: true, Refresh: true}, expected: api.BuildOptions{JSX: api.JSXAutomatic, JSXImportSource: "react"}, ok: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var options api.BuildOptions
+
+			ok := tt.c.Bundle(&options)
+
+			assert.Equal(t, tt.ok, ok)
+			assert.Equal(t, tt.expected, options)
+		})
+	}
 }
 
 func TestCompiler_Compile_Error(t *testing.T) {

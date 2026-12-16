@@ -352,7 +352,7 @@ func TestBuild_Split_LazyPackages(t *testing.T) {
 	require.NoError(t, err)
 
 	_, main := readHashed(t, out, "src/main.js")
-	file := `\["\.\./@udone/npm/[0-9a-f]{8}/%s@1\.0\.0/%s\.js","sha384-[^"]+"\]`
+	file := `\["\.\./udone/npm/[0-9a-f]{8}/%s/1\.0\.0/%s\.js","sha384-[^"]+"\]`
 	assert.Regexp(t, `__udoneLoad\(\[\],\[\],\[`+fmt.Sprintf(file, "deep", "index")+`,`+fmt.Sprintf(file, "dep", "index")+`\]\),import\("@udone/chunk/src/pages/Lazy\.js"\)`, main,
 		"the packages' files all the way down, with their hashes, but inner.js, which is joined to index.js, and no specifier that names one of them or one the page has")
 	assert.Contains(t, main, `__udoneLoad([],["deep"],[]),import("@udone/chunk/src/pages/Bare.js")`,
@@ -491,7 +491,7 @@ func TestBuild_Split_SheetOrder(t *testing.T) {
 	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
 
 	require.NoError(t, err)
-	greet := `\["\.\./@udone/npm/[0-9a-f]{8}/greet@1\.0\.0/style\.css","sha384-[^"]+"\]`
+	greet := `\["\.\./udone/npm/[0-9a-f]{8}/greet/1\.0\.0/style\.css","sha384-[^"]+"\]`
 	script, main := readHashed(t, out, "src/main.js")
 	assert.Regexp(t, `__udoneLoad\(\[`+greet+`,"\./over\.[0-9a-f]{8}\.css"\]`, main, "the import() links greet's sheet, then the route's")
 	code, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(started(t, out, script, "R.ts"))))

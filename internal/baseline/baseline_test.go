@@ -178,6 +178,33 @@ func TestRequirements(t *testing.T) {
 	assert.Nil(t, none[0].By, "nothing used, nothing needed")
 }
 
+func TestRequirements_Finishes(t *testing.T) {
+	tests := map[string]struct {
+		key     string
+		counted bool
+	}{
+		"a finishing value":                     {key: "css.properties.text-wrap.pretty"},
+		"a keyword of a finishing property":     {key: "css.properties.cursor.pointer"},
+		"a finishing property":                  {key: "css.properties.text-wrap-style"},
+		"a value that lays the page out":        {key: "css.properties.text-wrap.nowrap", counted: true},
+		"a property named like a finishing one": {key: "css.properties.cursors", counted: true},
+		"not CSS":                               {key: "api.Navigation.navigate", counted: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			d := load(t)
+			u := baseline.Use{File: "src/app.css", Line: 1, Col: 1, Status: baseline.Status{Key: tt.key, Support: map[string]string{"chrome": "117"}}}
+
+			reqs, err := d.Requirements([]baseline.Use{u})
+			violations := d.Violations(baseline.Target{Level: baseline.Widely}, []baseline.Use{u})
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.counted, reqs[3].By != nil, "whether Firefox, which supports it not, needs it")
+			assert.Equal(t, tt.counted, len(violations) == 1, "whether it is beyond the baseline")
+		})
+	}
+}
+
 func TestData_Needs(t *testing.T) {
 	d := load(t)
 
@@ -254,6 +281,11 @@ func TestName(t *testing.T) {
 		"html.elements.dialog":                               "<dialog>",
 		"html.elements.img.loading":                          "<img loading>",
 		"html.elements.script.type.importmap":                `<script type="importmap">`,
+		"html.elements.input.type_date":                      `<input type="date">`,
+		"html.elements.input.type_color.list":                `<input type="color" list>`,
+		"html.elements.link.rel.preload.as-fetch":            "html.elements.link.rel.preload.as-fetch",
+		"html.global_attributes.popover":                     "popover",
+		"html.global_attributes.hidden.until-found":          `hidden="until-found"`,
 		"html.elements.a.b.c.d":                              "html.elements.a.b.c.d",
 		"css.something-new.x":                                "css.something-new.x",
 	}
@@ -306,6 +338,69 @@ func TestStatus_Brief(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tt.want, tt.status.Brief())
+		})
+	}
+}
+
+func TestSummary(t *testing.T) {
+	by := &baseline.Use{File: "src/a.css", Line: 1, Col: 1}
+	req := func(name, version string, use *baseline.Use) baseline.Requirement {
+		return baseline.Requirement{Browser: baseline.Browser{Name: name}, Version: version, By: use}
+	}
+	tests := map[string]struct {
+		reqs      []baseline.Requirement
+		runs, not string
+	}{
+		"mobile browsers that need what their desktop ones do go unsaid": {
+			reqs: []baseline.Requirement{
+				req("Chrome", "111", by), req("Chrome Android", "111", by), req("Edge", "111", by),
+				req("Firefox", "128", by), req("Firefox for Android", "128", by),
+				req("Safari", "16.4", by), req("Safari on iOS", "16.4", by),
+			},
+			runs: "Chrome 111, Edge 111, Firefox 128, Safari 16.4",
+		},
+		"a mobile browser that needs another version is said": {
+			reqs: []baseline.Requirement{req("Safari", "16.4", by), req("Safari on iOS", "17", by)},
+			runs: "Safari 16.4, Safari on iOS 17",
+		},
+		"a browser no version will do": {
+			reqs: []baseline.Requirement{req("Chrome", "111", by), req("Firefox", "", by), req("Firefox for Android", "", by)},
+			runs: "Chrome 111",
+			not:  "Firefox",
+		},
+		"a browser any version will do goes unsaid": {
+			reqs: []baseline.Requirement{req("Chrome", "", nil), req("Safari", "16.4", by)},
+			runs: "Safari 16.4",
+		},
+		"none": {},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			runs, not := baseline.Summary(tt.reqs)
+
+			assert.Equal(t, tt.runs, runs)
+			assert.Equal(t, tt.not, not)
+		})
+	}
+}
+
+func TestRunsIn(t *testing.T) {
+	by := &baseline.Use{File: "src/a.css", Line: 1, Col: 1}
+	req := func(name, version string, use *baseline.Use) baseline.Requirement {
+		return baseline.Requirement{Browser: baseline.Browser{Name: name}, Version: version, By: use}
+	}
+	tests := map[string]struct {
+		reqs []baseline.Requirement
+		want string
+	}{
+		"versions":                     {reqs: []baseline.Requirement{req("Chrome", "111", by), req("Safari", "16.4", by)}, want: "Runs in Chrome 111, Safari 16.4"},
+		"a browser no version will do": {reqs: []baseline.Requirement{req("Chrome", "111", by), req("Firefox", "", by)}, want: "Runs in Chrome 111; not in Firefox"},
+		"no browser will do":           {reqs: []baseline.Requirement{req("Firefox", "", by)}, want: "Runs in none of Firefox"},
+		"any browser will do":          {reqs: []baseline.Requirement{req("Chrome", "", nil)}, want: "Runs in any browser"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, baseline.RunsIn(tt.reqs))
 		})
 	}
 }

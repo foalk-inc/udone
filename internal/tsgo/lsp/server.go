@@ -62,7 +62,9 @@ type ServerOptions struct {
 	// list, in place. (udone)
 	Completion func(ctx context.Context, languageService *ls.LanguageService, params *lsproto.CompletionParams, items []*lsproto.CompletionItem)
 	// Document, when set, may answer a request or take a notification in
-	// place of TypeScript, such as one about a style sheet. (udone)
+	// place of TypeScript, such as one about a style sheet. A result that is
+	// a func() any is called apart from the server's loop, for an answer
+	// that takes long. (udone)
 	Document func(ctx context.Context, req *lsproto.RequestMessage) (result any, handled bool)
 }
 
@@ -1155,8 +1157,8 @@ func (s *Server) send(msg *lsproto.Message) error {
 // and returns any asynchronous work as a function to be executed by the caller.
 func (s *Server) handleRequestOrNotification(ctx context.Context, req *lsproto.RequestMessage) (func() error, error) {
 	ctx = lsproto.WithClientCapabilities(ctx, &s.clientCapabilities)
-	if handled, err := s.withDocument(ctx, req); handled { // udone
-		return nil, err
+	if work, handled, err := s.withDocument(ctx, req); handled { // udone
+		return work, err
 	}
 
 	if handler := handlers()[req.Method]; handler != nil {
