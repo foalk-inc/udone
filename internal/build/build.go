@@ -85,20 +85,7 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	var scripts *bundled
 	bundleErr := envErr
 	if envErr == nil {
-		// A chunk that links a package's style sheet names its file, which
-		// has its name once the packages are minified.
-		sheetOf := func(specifier string) (string, string, error) {
-			minifying.Wait()
-			if hostErr != nil {
-				return "", "", hostErr
-			}
-			file, integrity, ok := hosted.made.Style(specifier)
-			if !ok {
-				return "", "", fmt.Errorf("%s is no style sheet of js.importmap.json", specifier)
-			}
-			return hosted.dir + file, integrity, nil
-		}
-		scripts, bundleErr = bundle(ctx, c, env, appDir, outDir, entries, sheetOf)
+		scripts, bundleErr = bundle(ctx, c, env, appDir, outDir, entries)
 	}
 	if bundleErr != nil || !scripts.covers(&made.Production) {
 		if err := walkedRecord(ctx, c, appDir, entries, made); err != nil {
@@ -112,9 +99,6 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if bundleErr != nil {
 		return nil, bundleErr
 	}
-	if err := scripts.write(outDir); err != nil {
-		return nil, err
-	}
 	minifying.Wait()
 	if hostErr != nil {
 		return nil, hostErr
@@ -125,6 +109,18 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	dir, packages := hosted.dir, hosted.made
 	own, err := writeModules(outDir, dir, packages)
 	if err != nil {
+		return nil, err
+	}
+	page, sheets, err := copyApp(ctx, styles, env, appDir, outDir, scripts)
+	if err != nil {
+		return nil, err
+	}
+	// The chunks name the sheets and package files they load, which only
+	// now have their names.
+	if err := scripts.name(sheets, packages, "./"+dir); err != nil {
+		return nil, err
+	}
+	if err := scripts.write(outDir); err != nil {
 		return nil, err
 	}
 	app := map[string]string{}
@@ -140,7 +136,7 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 		file, integrity, ok := packages.Style(specifier)
 		return "./" + dir + file, integrity, ok
 	}
-	if err := copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf); err != nil {
+	if err := writePage(outDir, page, head, scripts, sheets, sheetOf); err != nil {
 		return nil, err
 	}
 	return env.Unset(), nil
@@ -226,28 +222,26 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 }
 
 // copyApp writes the app's files into outDir, but for the modules that bundle
-// wrote into scripts, and inserts the import map into index.html. A
-// plain .js is copied too, for a URL may name it.
+// put in scripts, and index.html, which it returns for writePage, with the
+// files written for the style sheets under src, by their names relative to
+// the app. A plain .js is copied too, for a URL may name it.
 //
 // A style sheet under src is also written under a name that carries its
-// content's hash, as src/style.1a2b3c4d.css, which index.html links to, so
-// that a host can keep it for good; its own name still serves what imports
-// it by that. index.html also links each style sheet the bundled modules
-// import, so that the page is styled when it first shows; sheetOf gives the
-// URL and integrity of a package's, by the specifier the app imports it by.
-func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool)) error {
+// content's hash, as src/style.1a2b3c4d.css, which index.html and the chunks
+// link to, so that a host can keep it for good; its own name still serves
+// what imports it by that.
+func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir string, scripts *bundled) (page []byte, hashed map[string]string, err error) {
 	written := map[string]string{} // output file -> the app file it came from
-	for entry := range scripts.entries {
+	for _, entry := range scripts.entryNames() {
 		// bundle names the entry's file by its content, but the entry's
 		// import.meta.url names where its module would be, as src/main.js, and
 		// nothing else may be written there.
 		written[filepath.Join(outDir, filepath.FromSlash(builtName(entry)))] = entry
 	}
-	hashed := maps.Clone(scripts.entries) // app file -> the file index.html links to
-	var page []byte                       // index.html, written once every style sheet's name is known
-	styleModules := map[string]bool{}     // style sheets a copied module imports
+	hashed = map[string]string{}
+	styleModules := map[string]bool{} // style sheets a copied module imports
 	app := os.DirFS(appDir)
-	err := filepath.WalkDir(appDir, func(name string, entry fs.DirEntry, err error) error {
+	err = filepath.WalkDir(appDir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -341,28 +335,40 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 		return os.WriteFile(target, content, 0o644)
 	})
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	// What a copied module's import of a style sheet loads, as in dev.
 	for _, sheet := range slices.Sorted(maps.Keys(styleModules)) {
 		if _, ok := written[filepath.Join(outDir, filepath.FromSlash(sheet+".js"))]; ok {
-			return fmt.Errorf("%s.js is what an import of %[1]s builds to; rename it", sheet)
+			return nil, nil, fmt.Errorf("%s.js is what an import of %[1]s builds to; rename it", sheet)
 		}
 		code := compat.StyleModule("./"+path.Base(sheet), "")
 		if compat.IsCSSModule(sheet) {
 			_, classes, err := compat.CSSModule(appDir, sheet, false)
 			if err != nil {
-				return err
+				return nil, nil, err
 			}
 			code = compat.CSSModuleScript(classes, path.Base(sheet))
 		}
 		if err := writeFile(outDir, sheet+".js", code); err != nil {
-			return err
+			return nil, nil, err
 		}
 	}
+	return page, hashed, nil
+}
+
+// writePage writes page, the app's index.html, if it has one, into outDir,
+// with head in place of the import map's comment, and the files bundle and
+// copyApp wrote for the app's in place of their names: sheets gives those of
+// the style sheets. It also links each style sheet the bundled modules
+// import, so that the page is styled when it first shows; sheetOf gives the
+// URL and integrity of a package's, by the specifier the app imports it by.
+func writePage(outDir string, page []byte, head string, scripts *bundled, sheets map[string]string, sheetOf func(specifier string) (href, integrity string, ok bool)) error {
 	if page == nil {
 		return nil
 	}
+	hashed := maps.Clone(sheets) // app file -> the file index.html links to
+	maps.Copy(hashed, scripts.entries)
 	linked := linkedSheets(string(page))
 	for _, sheet := range scripts.styles {
 		if specifier, ok := strings.CutPrefix(sheet, packageSheet); ok {

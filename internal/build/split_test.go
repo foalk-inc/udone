@@ -3,6 +3,7 @@ package build
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -140,6 +141,7 @@ func TestBuild_Split(t *testing.T) {
 	require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil))
 
 	script, main := readHashed(t, out, "src/main.js")
+	sheet, sheetCode := readHashed(t, out, "src/routes/a.css")
 	a, b := started(t, out, script, "routes/A.ts"), started(t, out, script, "routes/B.ts")
 	assert.Equal(t, a, started(t, out, b, "routes/A.ts"), "a route loads another by the same file")
 
@@ -148,11 +150,13 @@ func TestBuild_Split(t *testing.T) {
 			assert.NotContains(t, main, lazy, "only an import() loads it")
 		}
 		assert.NotContains(t, main, `from"greet"`, "a package only a route imports loads with the route")
-		load := regexp.MustCompile(`__udoneLoad\(([^()]*)\),import\("@udone/chunk/src/routes/A\.js"\)`).FindStringSubmatch(main)
+		load := regexp.MustCompile(`__udoneLoad\((.*?)\),import\("@udone/chunk/src/routes/A\.js"\)`).FindStringSubmatch(main)
 		require.Len(t, load, 2, "the import() starts loading what the route needs at once")
-		for _, needed := range []string{`"./routes/a.css"`, `"@udone/chunk/src/routes/a-first.js"`, `"@udone/chunk/src/routes/ab.js"`, `"greet"`} {
-			assert.Contains(t, load[1], needed)
+		for _, needed := range []string{`"./` + strings.TrimPrefix(sheet, "src/") + `"`, `"@udone/chunk/src/routes/a-first.js"`, `"@udone/chunk/src/routes/ab.js"`} {
+			assert.Contains(t, load[1], needed, "the route's sheet by its file named by its content, and its chunks")
 		}
+		assert.NotContains(t, load[1], `"greet"`, "the page declares greet")
+		assert.Equal(t, ".a{color:#00f}\n", sheetCode)
 		page, err := os.ReadFile(filepath.Join(out, "index.html"))
 		require.NoError(t, err)
 		assert.NotContains(t, string(page), `modulepreload" href="./src/`, "no chunk is preloaded: the page's own needs none")
@@ -196,7 +200,7 @@ func TestBuild_Split(t *testing.T) {
 		assert.Contains(t, string(code), `from"@udone/chunk/src/main.js"`, "it imports the page's modules from the page's chunk")
 		assert.Equal(t, script, importMap(t, out)["@udone/chunk/src/main.js"], "through the import map, which names the page's own script")
 		assert.Contains(t, string(code), `from"greet"`)
-		assert.Contains(t, string(code), `"./a.css"`, "it loads its own sheet")
+		assert.Contains(t, string(code), `"./`+path.Base(sheet)+`"`, "it loads its own sheet, by its file named by its content, which a returning visit need not revalidate")
 		assert.NotContains(t, string(code), "both.css", "the page has that sheet already")
 		assert.NotContains(t, string(code), "run:shared", "a module the page has is not copied")
 	})
@@ -311,6 +315,48 @@ func TestBuild_Split_NamesDifferInCase(t *testing.T) {
 	require.NoError(t, err)
 	script, _ := readHashed(t, out, "src/main.js")
 	assert.Equal(t, []string{"pkg--solidjs-web", "Recovery", "recovery", "A"}, runOrder(t, out, started(t, out, script, "A.ts")))
+}
+
+// An import() declares, with their hashes, all the package files the module
+// it loads reaches that the page has not loaded, as js.importmap.json lists
+// them, rather than only the packages its chunks import.
+func TestBuild_Split_LazyPackages(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := apptest.App(t, map[string]string{
+		"index.html":        `<!-- importmap --><script type="module" src="/src/main.ts"></script>`,
+		"src/main.ts":       `import "greet"; console.log(() => import("./pages/Lazy.ts"), () => import("./pages/Bare.ts"));`,
+		"src/pages/Lazy.ts": `import { deep } from "deep"; import "greet"; console.log(deep);`,
+		"src/pages/Bare.ts": `import { deep } from "deep"; console.log("bare", deep);`,
+	})
+	made := &importmap.Record{
+		Lock: importmap.LockID([]byte(testLock)),
+		Production: importmap.Map{
+			Imports: map[string]string{"greet": "greet@1.0.0/index.js", "deep": "deep@1.0.0/index.js", "dep": "dep@1.0.0/index.js"},
+			Integrity: map[string]string{
+				"greet@1.0.0/index.js": "", "deep@1.0.0/index.js": "", "deep@1.0.0/inner.js": "", "dep@1.0.0/index.js": "",
+			},
+			Preload: []string{"greet@1.0.0/index.js"},
+			Lazy:    map[string][]string{"src/pages/Lazy.ts": {"deep@1.0.0/index.js", "deep@1.0.0/inner.js", "dep@1.0.0/index.js"}},
+		},
+	}
+	_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
+	require.NoError(t, err)
+	tree := packageTree(t, app, map[string]string{
+		"deep@1.0.0/index.js": `import { dep } from "dep"; import { inner } from "./inner.js"; export const deep = dep + inner;`,
+		"deep@1.0.0/inner.js": `export const inner = 1;`,
+	})
+	out := filepath.Join(app, "dist")
+
+	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", importmap.LockID([]byte(testLock)), nil)
+	require.NoError(t, err)
+
+	_, main := readHashed(t, out, "src/main.js")
+	file := `\["\.\./@udone/npm/[0-9a-f]{8}/%s@1\.0\.0/%s\.js","sha384-[^"]+"\]`
+	assert.Regexp(t, `__udoneLoad\(\[\],\[\],\[`+fmt.Sprintf(file, "deep", "index")+`,`+fmt.Sprintf(file, "dep", "index")+`\]\),import\("@udone/chunk/src/pages/Lazy\.js"\)`, main,
+		"the packages' files all the way down, with their hashes, but inner.js, which is joined to index.js, and no specifier that names one of them or one the page has")
+	assert.Contains(t, main, `__udoneLoad([],["deep"],[]),import("@udone/chunk/src/pages/Bare.js")`,
+		"without a list in the record, the packages the chunk imports")
 }
 
 // A route's package runs where it would unbundled: before the modules of the
@@ -447,9 +493,30 @@ func TestBuild_Split_SheetOrder(t *testing.T) {
 	require.NoError(t, err)
 	greet := `\["\.\./@udone/npm/[0-9a-f]{8}/greet@1\.0\.0/style\.css","sha384-[^"]+"\]`
 	script, main := readHashed(t, out, "src/main.js")
-	assert.Regexp(t, `__udoneLoad\(\[`+greet+`,"\./over\.css"\]`, main, "the import() links greet's sheet, then the route's")
+	assert.Regexp(t, `__udoneLoad\(\[`+greet+`,"\./over\.[0-9a-f]{8}\.css"\]`, main, "the import() links greet's sheet, then the route's")
 	code, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(started(t, out, script, "R.ts"))))
 	require.NoError(t, err)
-	assert.Regexp(t, `\[`+greet+`,"\./over\.css"\]`, string(code), "the route waits for both, in that order")
+	assert.Regexp(t, `\[`+greet+`,"\./over\.[0-9a-f]{8}\.css"\]`, string(code), "the route waits for both, in that order")
 	assert.NotContains(t, string(code), `"greet/style.css"`, "it does not import the sheet's module, which links it when it runs")
+}
+
+// A record written before tidy listed lazy files is still current: build
+// takes it, and an import() declares the packages its chunks import.
+func TestBuild_Split_RecordWithoutLazy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":  `<!-- importmap --><script type="module" src="/src/main.ts"></script>`,
+		"src/main.ts": `console.log(() => import("./Lazy.ts"));`,
+		"src/Lazy.ts": `import { template } from "@solidjs/web"; console.log(template);`,
+	})
+	record, err := os.ReadFile(filepath.Join(app, "js.importmap.json"))
+	require.NoError(t, err)
+	require.NotContains(t, string(record), `"lazy"`)
+	out := filepath.Join(app, "dist")
+
+	require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil))
+
+	_, main := readHashed(t, out, "src/main.js")
+	assert.Contains(t, main, `__udoneLoad([],["@solidjs/web"],[]),import("@udone/chunk/src/Lazy.js")`)
 }

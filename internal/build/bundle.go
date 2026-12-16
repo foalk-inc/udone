@@ -64,7 +64,8 @@ type bundled struct {
 	// modules.
 	script string
 	// entries maps each entry, relative to the app, to the file written for
-	// it, relative to the output: script, or a file that imports it.
+	// it, relative to the output: script, or a file that imports it. An
+	// entry split makes chunks for is here once name names them.
 	entries map[string]string
 	// styles are the style sheets the app's modules import, relative to the
 	// app or, after packageSheet, by the specifier of a package's, in the
@@ -81,6 +82,12 @@ type bundled struct {
 	// mapped maps the specifiers the files import each other by to the
 	// files, relative to the output, for the import map.
 	mapped map[string]string
+	// unnamed are the chunks split made, which name names and puts in files,
+	// mapped, script, entries and preload.
+	unnamed []unnamedChunk
+	// loads are, by the lazy module an import() loads, relative to the app,
+	// what the import() starts loading at once.
+	loads map[string]lazyLoad
 	// imports are the package specifiers the modules import, which the
 	// bundle leaves to the import map.
 	imports map[string]bool
@@ -88,6 +95,18 @@ type bundled struct {
 	// read it, giving it the env or its own URL, and with it, perhaps, what
 	// the module imports.
 	rewritten bool
+}
+
+// entryNames are the entries, relative to the app, that b writes files
+// for, named yet or not.
+func (b *bundled) entryNames() []string {
+	names := slices.Collect(maps.Keys(b.entries))
+	for _, ch := range b.unnamed {
+		if ch.entry != "" {
+			names = append(names, ch.entry)
+		}
+	}
+	return names
 }
 
 // write writes the files of b into outDir.
@@ -141,10 +160,9 @@ func (b *bundled) covers(made *importmap.Map) bool {
 // load and run before the app's first module, even those only an import()
 // needs.
 //
-// bundle writes nothing; bundled.write does. sheetOf gives the files of the
-// packages' style sheets that split's chunks link.
-func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, entries []string, sheetOf packageSheets) (*bundled, error) {
-	made := &bundled{entries: map[string]string{}, files: map[string]string{}, mapped: map[string]string{}, awaits: map[string]bool{}, imports: map[string]bool{}}
+// bundle writes nothing; bundled.write does.
+func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, entries []string) (*bundled, error) {
+	made := &bundled{entries: map[string]string{}, files: map[string]string{}, mapped: map[string]string{}, loads: map[string]lazyLoad{}, awaits: map[string]bool{}, imports: map[string]bool{}}
 	relEntries := make([]string, len(entries))
 	for i, entry := range entries {
 		rel, err := filepath.Rel(appDir, entry)
@@ -152,11 +170,10 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 			return nil, err
 		}
 		relEntries[i] = filepath.ToSlash(rel)
-		made.entries[relEntries[i]] = builtName(relEntries[i])
 	}
 	script, input := appEntry+".js", "app"
 	if len(entries) == 1 {
-		script, input = made.entries[relEntries[0]], entries[0]
+		script, input = builtName(relEntries[0]), entries[0]
 	}
 	points := []api.EntryPoint{{InputPath: input, OutputPath: strings.TrimSuffix(script, path.Ext(script))}}
 	result := api.Build(api.BuildOptions{
@@ -182,7 +199,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		if err := json.Unmarshal([]byte(result.Metafile), &meta); err != nil {
 			return nil, err
 		}
-		if ok, err := split(ctx, c, env, appDir, outDir, relEntries[0], &meta, made, sheetOf); err != nil || ok {
+		if ok, err := split(ctx, c, env, appDir, outDir, relEntries[0], &meta, made); err != nil || ok {
 			return made, err
 		}
 	}
@@ -205,7 +222,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		return made, nil
 	}
 	for _, entry := range relEntries {
-		out := made.entries[entry]
+		out := builtName(entry)
 		quotedURL, _ := json.Marshal(relativeURL(path.Dir(out), made.script))
 		code := `import ` + string(quotedURL) + `;`
 		made.entries[entry] = contentName(out, code)

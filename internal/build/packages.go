@@ -106,6 +106,11 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 	}
 	hosted.Fetch = slices.DeleteFunc(hosted.Fetch, gone)
 	hosted.Preload = slices.DeleteFunc(slices.Clone(hosted.Preload), gone)
+	lazy := map[string][]string{}
+	for key, files := range hosted.Lazy {
+		lazy[key] = slices.DeleteFunc(slices.Clone(files), gone)
+	}
+	hosted.Lazy = lazy
 	// The file of each CommonJS specifier, and each file of Relative, now
 	// exports what its wrapper would, so the specifier loads it with no
 	// wrapper, and the ES module that imports it needs no entry in the

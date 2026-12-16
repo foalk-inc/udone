@@ -90,6 +90,12 @@ type Map struct {
 	// front, so the browser need not find them one import at a time. A file
 	// only an import() reaches is left out.
 	Preload []string `json:"preload,omitempty"`
+	// Lazy, in the production map only, maps each module of the app that an
+	// import() loads, relative to the app, to the ES module files, sorted,
+	// that it reaches through static imports and that Preload does not list:
+	// what the page needs when that import() runs, which it can then
+	// declare all at once, rather than find one import at a time.
+	Lazy map[string][]string `json:"lazy,omitempty"`
 	// Fetch, in the production map only, lists, sorted, the CommonJS files the
 	// loader fetches for what its entries reach through static imports: each
 	// such CommonJS file and all it requires. A page can declare them up front
@@ -672,22 +678,66 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		for i, entry := range starts {
 			roots[i] = metaName(pkgDir, entry)
 		}
-		var stack []string // the CommonJS files to fetch, and what they require
-		for file := range meta.static(roots) {
-			if !filepath.IsLocal(file) || isBarrel(file) {
-				continue
+		// esModule is the name of file if the page can preload it: an ES
+		// module file of a package.
+		esModule := func(file string) (string, bool, error) {
+			if !filepath.IsLocal(file) || isBarrel(file) || isCommonJS(file) {
+				return "", false, nil
+			}
+			if ext := path.Ext(file); ext == ".json" || ext == ".css" {
+				return "", false, nil
 			}
 			name, err := versioned(file)
+			return name, err == nil, err
+		}
+		var stack []string // the CommonJS files to fetch, and what they require
+		page := meta.static(roots)
+		for file := range page {
+			if filepath.IsLocal(file) && !isBarrel(file) && isCommonJS(file) {
+				name, err := versioned(file)
+				if err != nil {
+					return nil, err
+				}
+				stack = append(stack, name)
+				continue
+			}
+			name, ok, err := esModule(file)
 			if err != nil {
 				return nil, err
 			}
-			if isCommonJS(file) {
-				stack = append(stack, name)
-			} else if ext := path.Ext(file); ext != ".json" && ext != ".css" {
+			if ok {
 				made.Preload = append(made.Preload, name)
 			}
 		}
 		slices.Sort(made.Preload)
+		for file, input := range meta.Inputs {
+			if _, ok := appName(file); !ok {
+				continue
+			}
+			for _, imp := range input.Imports {
+				target, ok := appName(imp.Path)
+				if imp.Kind != "dynamic-import" || imp.External || !ok || page[imp.Path] || made.Lazy[target] != nil {
+					continue
+				}
+				files := []string{}
+				for reached := range meta.static([]string{imp.Path}) {
+					name, ok, err := esModule(reached)
+					if err != nil {
+						return nil, err
+					}
+					if ok && !page[reached] {
+						files = append(files, name)
+					}
+				}
+				if len(files) == 0 {
+					continue
+				}
+				if made.Lazy == nil {
+					made.Lazy = map[string][]string{}
+				}
+				made.Lazy[target] = slices.Sorted(slices.Values(files))
+			}
+		}
 		fetched := map[string]bool{}
 		for len(stack) > 0 {
 			file := stack[len(stack)-1]
