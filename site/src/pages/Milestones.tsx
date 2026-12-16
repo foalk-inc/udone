@@ -53,7 +53,7 @@ interface Release {
 
 // releases are the versions out so far, newest first: a release adds a line at
 // the top. The newest is the "you are here" mark at the start of the road; the
-// others are listed under it, not drawn as stops.
+// two newest are listed under it, with a link to all, and none is a stop.
 const releases: readonly [Release, ...Release[]] = [
   { version: "0.4.0", date: "2026-12-11" },
   { version: "0.3.0", date: "2026-12-10" },
@@ -264,33 +264,43 @@ export default function Milestones() {
   document.title = "Milestones · udone";
   return (
     <>
-      <section class="section" aria-labelledby="milestones-title">
-        <p class="kicker">Roadmap</p>
-        <h1 id="milestones-title" class="section-title">Where udone is going</h1>
-        <p class="section-lead">
-          A frontend toolchain that needs no Node.js, runs no package code on your machine, and gets
-          lighter with every release. Here is what is shipping and what comes next, chosen by the team.
-        </p>
+      <section class="section ms-top" aria-labelledby="milestones-title">
+        <div class="ms-intro">
+          <div>
+            <p class="kicker">Roadmap</p>
+            <h1 id="milestones-title" class="section-title">Where udone is going</h1>
+          </div>
+          <p class="section-lead ms-lead">
+            A frontend toolchain that needs no Node.js, runs no package code on your machine, and gets
+            lighter with every release. Here is what is shipping and what comes next, chosen by the
+            team.
+          </p>
+        </div>
 
         <h2 class="road-heading">What we stand for</h2>
         <ul class="principles">
           <For each={direction}>
             {(principle) => (
               <li class="principle">
-                <Icon name={principle.icon} />
-                <h3>{principle.name}</h3>
-                <p>{principle.body}</p>
-                <ItemLinks item={principle} />
+                <details>
+                  <summary>
+                    <Icon name={principle.icon} />
+                    <span>{principle.name}</span>
+                  </summary>
+                  <p>{principle.body}</p>
+                  <ItemLinks item={principle} />
+                </details>
               </li>
             )}
           </For>
         </ul>
       </section>
 
-      <section class="section" aria-labelledby="road-title">
+      <section class="section ms-road" aria-labelledby="road-title">
         <h2 id="road-title" class="road-heading">The road ahead</h2>
         <p class="road-lead">
-          Each stop is a release, on the way to 1.0. Items move along the road as the plan does.
+          Each stop is a release, on the way to 1.0. Open an item to read more; items move along
+          the road as the plan does.
         </p>
         <ol class="road">
           <li class="road-stop road-stop-now" aria-current="step">
@@ -299,7 +309,7 @@ export default function Milestones() {
             <h3 class="road-version">{released.version}</h3>
             <p class="road-summary">Out now.</p>
             <ul class="road-releases" aria-label="Releases">
-              <For each={releases}>
+              <For each={releases.slice(0, 2)}>
                 {(release) => (
                   <li>
                     <a href={`${repo}/releases/tag/v${release.version}`}>{release.version}</a>{" "}
@@ -330,9 +340,11 @@ export default function Milestones() {
                   <For each={milestone.items}>
                     {(item) => (
                       <li class="road-item">
-                        <h4>{item.name}</h4>
-                        <p>{item.body}</p>
-                        <ItemLinks item={item} />
+                        <details>
+                          <summary>{item.name}</summary>
+                          <p>{item.body}</p>
+                          <ItemLinks item={item} />
+                        </details>
                       </li>
                     )}
                   </For>
