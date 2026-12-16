@@ -285,10 +285,10 @@ var (
 )
 
 // urlSpecifiers are the specifiers of the modules code loads by their URL,
-// as new URL("./w.js", import.meta.url) makes it for a worker. ok is false if
-// one is not a string urlSpecifiers can read.
-func urlSpecifiers(code string) (specifiers []string, ok bool) {
-	ok = true
+// as new URL("./w.js", import.meta.url) makes it for a worker. It skips one
+// that is not a string it can read.
+func urlSpecifiers(code string) []string {
+	var specifiers []string
 	for _, m := range urlReference.FindAllStringSubmatch(code, -1) {
 		quoted := m[1]
 		if strings.HasPrefix(quoted, "'") {
@@ -296,12 +296,11 @@ func urlSpecifiers(code string) (specifiers []string, ok bool) {
 		}
 		var specifier string
 		if json.Unmarshal([]byte(quoted), &specifier) != nil {
-			ok = false
 			continue
 		}
 		specifiers = append(specifiers, specifier)
 	}
-	return specifiers, ok
+	return specifiers
 }
 
 // importsOf reads what code, a module, takes from each module it imports, by
@@ -381,7 +380,7 @@ func importsOf(code []byte, target func(specifier string) (string, bool)) map[st
 		}
 	}
 	// A module loaded by its URL, as a worker is, runs whole.
-	urls, _ := urlSpecifiers(text)
+	urls := urlSpecifiers(text)
 	for _, specifier := range urls {
 		if module, ok := note(importmap.Quote(specifier)); ok {
 			whole[module] = true
@@ -775,20 +774,12 @@ func (s *shaker) read(importer string, code []byte) {
 			return bytes.Contains(code, []byte(importmap.Quote(specifier)))
 		})
 	}
-	target := func(specifier string) (string, bool) {
-		module, ok := s.target(importer, specifier)
-		return module, ok && s.modules[module] != nil
-	}
 	var taken map[string]*uses
 	if slices.ContainsFunc(slices.Collect(maps.Keys(s.modules)), names) {
-		// esbuild minified the app's scripts, which spares parsing them again.
-		var read bool
-		if strings.HasPrefix(importer, appScript) {
-			taken, read = minifiedImports(code, target)
-		}
-		if !read {
-			taken = importsOf(code, target)
-		}
+		taken = importsOf(code, func(specifier string) (string, bool) {
+			module, ok := s.target(importer, specifier)
+			return module, ok && s.modules[module] != nil
+		})
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
