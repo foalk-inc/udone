@@ -210,6 +210,31 @@ func TestClient_Resolve(t *testing.T) {
 	assert.Equal(t, string(lock), string(sameLock))
 }
 
+// A lock edited to fetch a package from elsewhere, with an integrity that
+// matches what is there, is refused, not fetched.
+func TestClient_Resolve_FrozenTarballElsewhere(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	lock := `{
+  "version": "5",
+  "specifiers": {
+    "npm:greet@1": "1.0.0"
+  },
+  "npm": {
+    "greet@1.0.0": {
+      "integrity": "sha512-z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg/SpIdNs6c5H0NE8XYXysP+DGNKHfuwvY7kxvUdBeoGlODJ6+SfaPg==",
+      "tarball": "https://evil.example/greet.tgz"
+    }
+  }
+}
+`
+
+	packages, _, err := npmtest.Client(t, npm.Registry).Resolve(ctx, []string{"greet@^1.0.0"}, []byte(lock), true)
+
+	assert.ErrorContains(t, err, "does not match the expected registry origin")
+	assert.Empty(t, packages)
+}
+
 func TestClient_Resolve_FrozenWithoutLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
