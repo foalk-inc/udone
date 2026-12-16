@@ -30,6 +30,7 @@ udone new my-app        # -template react (default), preact or solid
 cd my-app
 udone dev               # http://127.0.0.1:5199/, edits apply as you save
 udone build             # static files in dist/
+udone check             # the type errors; -baseline widely adds newer web features
 ```
 
 `udone tidy` makes `package.json` and `js.lock` match what `src` imports.
