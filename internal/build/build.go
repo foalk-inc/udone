@@ -264,19 +264,20 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 		written[filepath.Join(outDir, filepath.FromSlash(builtName(entry)))] = entry
 	}
 	hashed := maps.Clone(scripts.entries) // app file -> the file index.html links to
-	var page []byte                       // index.html, written once every style sheet's name is known
 	styleModules := map[string]bool{}     // style sheets a copied module imports
 	faces := map[string]string{}          // app sheet -> the file of the @font-face rules taken out of it
 	app := os.DirFS(appDir)
-	// The @font-face rules are taken out of the sheets of a page that shows
-	// something before its scripts run, but for a sheet the page links under
-	// a media condition.
-	source, err := os.ReadFile(filepath.Join(appDir, "index.html"))
+	// index.html, written once every style sheet's name is known; nil if
+	// the app has none.
+	page, err := os.ReadFile(filepath.Join(appDir, "index.html"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	splits := staticContent(string(source))
-	_, conditioned := linkedSheets(string(source))
+	// The @font-face rules are taken out of the sheets of a page that shows
+	// something before its scripts run, but for a sheet the page links under
+	// a media condition.
+	splits := staticContent(string(page))
+	linked, conditioned := linkedSheets(string(page))
 	err = filepath.WalkDir(appDir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -316,8 +317,7 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 		}
 		switch {
 		case rel == "index.html":
-			page = content
-			return nil
+			return nil // read above
 		case sheet && compat.IsCSSModule(slashRel):
 			if usesTailwind {
 				return fmt.Errorf("%s: a CSS module that uses Tailwind is not supported", slashRel)
@@ -373,7 +373,7 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
-		if filepath.Ext(rel) == ".css" && strings.HasPrefix(filepath.ToSlash(rel), "src/") {
+		if sheet {
 			if linkedContent == nil {
 				linkedContent = content
 			}
@@ -407,8 +407,6 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 	if page == nil {
 		return nil
 	}
-	linked, _ := linkedSheets(string(page))
-	ordered := slices.Clone(linked) // the app's sheets the page links, in its order
 	for _, sheet := range scripts.styles {
 		if specifier, ok := strings.CutPrefix(sheet, packageSheet); ok {
 			href, integrity, ok := sheetOf(specifier)
@@ -417,9 +415,6 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 			}
 			head += `<link rel="stylesheet" href="` + html.EscapeString(href) + `" integrity="` + html.EscapeString(integrity) + `" crossorigin="anonymous">`
 			continue
-		}
-		if !slices.Contains(ordered, sheet) {
-			ordered = append(ordered, sheet)
 		}
 		if !slices.Contains(linked, sheet) { // unless the page links it already
 			built, ok := hashed[sheet]
@@ -430,8 +425,9 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 		}
 	}
 	var faceSheets []string // the files of the @font-face rules of the sheets the page links, in its order
-	for _, sheet := range ordered {
+	for _, sheet := range slices.Concat(linked, scripts.styles) {
 		if file, ok := faces[sheet]; ok {
+			delete(faces, sheet) // linked once, at its first place
 			faceSheets = append(faceSheets, file)
 			head += `<link rel="preload" as="style" href="` + html.EscapeString(href(file)) + `">`
 		}
