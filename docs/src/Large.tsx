@@ -96,8 +96,9 @@ export default function Large() {
       <p>
         At this size udone builds in about half Vite's time with its cache cleared, and in under
         half rebuilding with it. Its output loads in as many requests as the counter's and
-        transfers about a sixteenth more than Vite's. On every emulated network, with no emulation
-        and on a returning visit, the two show their first content within the noise. The load is
+        transfers about a sixteenth more than Vite's. Over HTTP/1.1 it shows its first content about
+        a fortieth later; over HTTP/2, with no emulation and on a returning visit, the two are
+        within the noise. The load is
         tracked in{" "}
         <a href="https://github.com/udone-dev/udone/issues/83">#83</a>.
       </p>

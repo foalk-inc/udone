@@ -29,42 +29,42 @@ export interface PlaygroundReport {
 }
 
 export const playground: PlaygroundReport = {
-  "date": "2026-12-15",
-  "commit": "276e5df",
+  "date": "2026-12-16",
+  "commit": "5818957",
   "browser": "Chrome/158.0.8127.88",
   "machine": "linux/amd64, 4 cpus",
   "runs": 5,
   "edits": 5,
-  "timestamp": "2026-12-15T10:15:18Z",
-  "runUrl": "https://github.com/udone-dev/udone/actions/runs/49510751083",
+  "timestamp": "2026-12-16T06:22:45Z",
+  "runUrl": "https://github.com/udone-dev/udone/actions/runs/49729841162",
   "engines": [
     {
       "name": "udone",
       "coop_coep_required": false,
       "cold_ms": {
-        "median": 1432.3,
-        "min": 1417.1,
-        "max": 1799.5
+        "median": 813.2,
+        "min": 797.1,
+        "max": 1087.9
       },
       "warm_ms": {
-        "median": 788.3,
-        "min": 760.2,
-        "max": 841.7
+        "median": 634.9,
+        "min": 589.4,
+        "max": 644.2
       },
       "edit_ms": {
-        "median": 221.1,
-        "min": 146.5,
-        "max": 244.6
+        "median": 197,
+        "min": 108.7,
+        "max": 236.5
       },
       "requests": {
         "median": 32,
-        "min": 26,
-        "max": 32
+        "min": 31,
+        "max": 33
       },
       "transfer_mb": {
-        "median": 3.9,
-        "min": 3.9,
-        "max": 3.9
+        "median": 4.3,
+        "min": 4.3,
+        "max": 4.3
       },
       "js_heap_mb": {
         "median": 1,
@@ -76,29 +76,29 @@ export const playground: PlaygroundReport = {
       "name": "udone-solid",
       "coop_coep_required": false,
       "cold_ms": {
-        "median": 1581,
-        "min": 1543.9,
-        "max": 1676.2
+        "median": 896.3,
+        "min": 847.1,
+        "max": 1312.7
       },
       "warm_ms": {
-        "median": 796.9,
-        "min": 767.1,
-        "max": 868.1
+        "median": 606.8,
+        "min": 571.6,
+        "max": 618.2
       },
       "edit_ms": {
-        "median": 189.3,
-        "min": 124.2,
-        "max": 285.2
+        "median": 135.5,
+        "min": 99.6,
+        "max": 338.7
       },
       "requests": {
-        "median": 56,
-        "min": 52,
+        "median": 55,
+        "min": 54,
         "max": 56
       },
       "transfer_mb": {
-        "median": 5.4,
-        "min": 5.4,
-        "max": 5.4
+        "median": 5.8,
+        "min": 5.8,
+        "max": 5.8
       },
       "js_heap_mb": {
         "median": 1,
@@ -110,53 +110,53 @@ export const playground: PlaygroundReport = {
       "name": "webcontainer",
       "coop_coep_required": true,
       "cold_ms": {
-        "median": 13058.2,
-        "min": 12829.3,
-        "max": 15813.8
+        "median": 10753.3,
+        "min": 10436.7,
+        "max": 13076
       },
       "warm_ms": {
-        "median": 12259.1,
-        "min": 12238.2,
-        "max": 12351.6
+        "median": 9666.5,
+        "min": 9339.8,
+        "max": 9768
       },
       "edit_ms": {
-        "median": 146.7,
-        "min": 109.4,
-        "max": 154.5
+        "median": 109.9,
+        "min": 102.1,
+        "max": 146.6
       },
       "requests": {
-        "median": 258,
-        "min": 256,
-        "max": 259
+        "median": 259,
+        "min": 258,
+        "max": 260
       },
       "transfer_mb": {
         "median": 26.1,
-        "min": 25.4,
+        "min": 26.1,
         "max": 26.2
       },
       "js_heap_mb": {
         "median": 1.3,
         "min": 1.3,
-        "max": 1.4
+        "max": 1.3
       }
     },
     {
       "name": "sandpack",
       "coop_coep_required": false,
       "cold_ms": {
-        "median": 1152.5,
-        "min": 1139.5,
-        "max": 1413.9
+        "median": 1132.5,
+        "min": 1004.6,
+        "max": 1429.9
       },
       "warm_ms": {
-        "median": 742.9,
-        "min": 724.7,
-        "max": 769.6
+        "median": 565.7,
+        "min": 552.6,
+        "max": 600.1
       },
       "edit_ms": {
-        "median": 67.3,
-        "min": 66.3,
-        "max": 73.2
+        "median": 67.5,
+        "min": 66.4,
+        "max": 70.4
       },
       "requests": {
         "median": 39,
