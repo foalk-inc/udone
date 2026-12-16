@@ -172,6 +172,7 @@ func TestRun_Failures(t *testing.T) {
 		"src/reject_test.ts": `import { test } from "udone:test";
 test("rejects with null", async () => { await Promise.reject(null); });`,
 		"src/step_test.ts": `import { test } from "udone:test";
+test("a step fails", async (t) => { await t.step("inner", () => { throw new Error("inner"); }); });
 test({ name: "steps", sanitizeOps: false, fn: (t) => {
 	t.step("late", async () => { await new Promise((r) => setTimeout(r, 50)); throw new Error("late step"); });
 } });`,
@@ -200,6 +201,9 @@ test({ name: "lets a timer be", sanitizeOps: false, fn: () => { setTimeout(() =>
 	assert.Contains(t, got, "--- FAIL: steps (")
 	assert.Contains(t, got, "a step had not ended when the test did")
 	assert.Contains(t, got, "--- FAIL: steps/late (")
+	assert.Contains(t, got, "--- FAIL: a step fails (")
+	assert.Contains(t, got, "--- FAIL: a step fails/inner (")
+	assert.Contains(t, got, "a step failed\n", "an awaited step that fails fails its test")
 	assert.Contains(t, got, "uncaught error, outside any test:\n    Error: after the last test")
 	for _, file := range []string{"null", "reject", "step", "timer"} {
 		assert.Contains(t, got, "FAIL\tsrc/"+file+"_test.ts\t")
