@@ -155,18 +155,28 @@ jobs:
       # Catches what only a browser sees, such as a module that loads twice (#242).
       - name: the built apps render in a browser, without an uncaught error
         run: |
+          # Each app has a port of its own: on one, later apps were given an
+          # earlier one's page.
+          port=8765
           render() {
-            python3 -m http.server 8765 --bind 127.0.0.1 --directory "$1" >/dev/null 2>&1 &
-            curl --fail --silent --retry 20 --retry-connrefused --retry-delay 1 --output /dev/null http://127.0.0.1:8765/
+            port=$((port + 1))
+            python3 -m http.server "$port" --bind 127.0.0.1 --directory "$1" >/dev/null 2>&1 &
+            curl --fail --silent --retry 20 --retry-connrefused --retry-delay 1 --output /dev/null "http://127.0.0.1:$port/"
             # --no-sandbox: the runner's Ubuntu does not let Chrome make its sandbox.
-            google-chrome --headless --no-sandbox --disable-gpu --no-first-run \
+            google-chrome --headless --no-sandbox \
               --user-data-dir="$RUNNER_TEMP/chrome" --enable-logging=stderr --v=0 \
-              --virtual-time-budget=10000 --dump-dom http://127.0.0.1:8765/ \
+              --virtual-time-budget=10000 --dump-dom "http://127.0.0.1:$port/" \
               > "$RUNNER_TEMP/dom.html" 2> "$RUNNER_TEMP/chrome.log"
             kill $!
             wait $! || true
             if grep 'CONSOLE.*Uncaught' "$RUNNER_TEMP/chrome.log"; then
               echo "::error::$1 throws when it loads"
+              return 1
+            fi
+            # The site's #root holds plain HTML for readers without JavaScript,
+            # which the app replaces.
+            if grep -q 'class="fallback"' "$RUNNER_TEMP/dom.html"; then
+              echo "::error::$1 still shows its fallback: the app did not run"
               return 1
             fi
             if ! grep -Eq 'id="root"[^>]*>[[:space:]]*<' "$RUNNER_TEMP/dom.html"; then
