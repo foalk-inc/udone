@@ -234,6 +234,7 @@ func (r *Map) Style(specifier string) (file, integrity string, ok bool) {
 // A CommonJS package is an error unless plugins has CommonJSPlugin. With it,
 // the record also holds what the loader needs to run the CommonJS files.
 func Make(ctx context.Context, development, production compiler, appDir, pkgDir string, packages []npm.Package, plugins []string) (*Record, error) {
+	appDir, pkgDir = compat.Real(appDir), compat.Real(pkgDir)
 	for _, plugin := range plugins {
 		if !slices.ContainsFunc(builtIn, func(p builtInPlugin) bool { return p.name == plugin }) {
 			return nil, unknownPlugin(plugin)
@@ -809,6 +810,7 @@ type App struct {
 // WalkApp finds what the app's own modules import, starting from entries. It
 // needs no package files.
 func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (*App, error) {
+	appDir = compat.Real(appDir)
 	sheets, err := sheetEntries(appDir)
 	if err != nil {
 		return nil, err
@@ -902,6 +904,7 @@ type Module struct {
 // names neither a package nor a file of the app is an error, as one is that
 // resolves to nothing.
 func ReadModule(appDir, file, code string) (*Module, error) {
+	appDir = compat.Real(appDir)
 	var mu sync.Mutex
 	found := map[string]bool{}
 	files := map[string]bool{}
