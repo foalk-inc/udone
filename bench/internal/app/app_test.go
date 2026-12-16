@@ -67,3 +67,34 @@ func TestComponent(t *testing.T) {
 		})
 	}
 }
+
+func TestChange(t *testing.T) {
+	tests := map[string]struct {
+		modules int
+		file    string
+		want    string
+	}{
+		"the counter's heading":    {file: filepath.Join("src", "Counter.tsx"), want: "<h1>{props.title} (new)</h1>"},
+		"the last generated label": {modules: 10, file: filepath.Join("src", "c", "C9.tsx"), want: `{props.label ?? "C9 (new)"}`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.CopyFS(dir, os.DirFS(filepath.Join("..", "..", "..", "examples", "react"))))
+			if tt.modules > 0 {
+				require.NoError(t, Generate(dir, tt.modules))
+			}
+
+			require.NoError(t, Change(dir, tt.modules))
+
+			src, err := os.ReadFile(filepath.Join(dir, tt.file))
+			require.NoError(t, err)
+			assert.Contains(t, string(src), tt.want)
+			assert.Error(t, Change(dir, tt.modules), "a second change finds nothing to change")
+		})
+	}
+}
+
+func TestChange_Missing(t *testing.T) {
+	assert.Error(t, Change(t.TempDir(), 0))
+}
