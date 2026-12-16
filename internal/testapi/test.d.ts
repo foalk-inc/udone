@@ -27,9 +27,10 @@ declare module "udone:test" {
 		ignore?: boolean;
 		/** Runs only the tests that have it, and fails the run, so that it is not committed. */
 		only?: boolean;
+		/** false: the file does not wait for the timeouts the test started. */
+		sanitizeOps?: boolean;
 		// What Deno.test also takes, so that a definition moves unchanged; udone test ignores them.
 		permissions?: unknown;
-		sanitizeOps?: boolean;
 		sanitizeResources?: boolean;
 		sanitizeExit?: boolean;
 	}
