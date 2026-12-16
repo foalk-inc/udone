@@ -899,20 +899,13 @@ func ReadModule(appDir, file, code string) (*Module, error) {
 	if len(result.Errors) > 0 {
 		return nil, errors.New(result.Errors[0].Text)
 	}
-	var meta metafile
-	if err := json.Unmarshal([]byte(result.Metafile), &meta); err != nil {
+	read, err := OutputNames(result.OutputFiles[0].Contents, result.Metafile, found) // with the imports of files of the app
+	if err != nil {
 		return nil, err
-	}
-	read := fileNames(result.OutputFiles[0].Contents, found) // with the imports of files of the app
-	for input := range meta.Inputs { // the module alone
-		for _, specifier := range meta.loads(input, found) {
-			read[specifier] = append(read[specifier], wholeModule)
-		}
 	}
 	names := map[string][]string{}
 	for specifier := range found { // each package, even one the output leaves out
-		slices.Sort(read[specifier])
-		names[specifier] = slices.Compact(read[specifier])
+		names[specifier] = read[specifier]
 	}
 	return &Module{Names: names, Files: slices.Sorted(maps.Keys(files))}, nil
 }

@@ -232,20 +232,22 @@ console.log(D, a, b, c, two, import("six"));`,
 	assert.Equal(t, map[string]string{"two": "src/main.tsx", "three": "src/main.tsx", "six": "src/main.tsx"}, got.Whole)
 }
 
-func TestMinifiedNames(t *testing.T) {
+func TestOutputNames(t *testing.T) {
 	tests := map[string]struct {
 		code string
 		meta string // esbuild's metafile, {} if not given
 		want map[string][]string
 	}{
-		"named":             {code: `import{a as b,c}from"one";console.log(b,c);`, want: map[string][]string{"one": {"a", "c"}}},
-		"default and named": {code: `import d,{a as b}from"one";console.log(d,b);`, want: map[string][]string{"one": {"a", "default"}}},
-		"default only":      {code: `import d from"one";console.log(d);`, want: map[string][]string{"one": {"default"}}},
-		"default by name":   {code: `import{default as d}from"one";console.log(d);`, want: map[string][]string{"one": {"default"}}},
-		"namespace":         {code: `import*as n from"one";console.log(n);`, want: map[string][]string{"one": {"*"}}},
-		"side effect":       {code: `import"one";console.log(1);`, want: map[string][]string{"one": nil}},
-		"after another":     {code: `import"two";import{a}from"one";console.log(a);`, want: map[string][]string{"one": {"a"}, "two": nil}},
-		"across lines":      {code: "import{a}from\"one\";\nimport{b,a as c}from\"one\";console.log(a,b,c);", want: map[string][]string{"one": {"a", "b"}}},
+		"named":                 {code: `import{a as b,c}from"one";console.log(b,c);`, want: map[string][]string{"one": {"a", "c"}}},
+		"default and named":     {code: `import d,{a as b}from"one";console.log(d,b);`, want: map[string][]string{"one": {"a", "default"}}},
+		"default only":          {code: `import d from"one";console.log(d);`, want: map[string][]string{"one": {"default"}}},
+		"default by name":       {code: `import{default as d}from"one";console.log(d);`, want: map[string][]string{"one": {"default"}}},
+		"namespace":             {code: `import*as n from"one";console.log(n);`, want: map[string][]string{"one": {"*"}}},
+		"side effect":           {code: `import"one";console.log(1);`, want: map[string][]string{"one": nil}},
+		"after another":         {code: `import"two";import{a}from"one";console.log(a);`, want: map[string][]string{"one": {"a"}, "two": nil}},
+		"across lines":          {code: "import{a}from\"one\";\nimport{b,a as c}from\"one\";console.log(a,b,c);", want: map[string][]string{"one": {"a", "b"}}},
+		"not minified":          {code: "import {\n  a,\n  b as c\n} from \"one\";\nimport * as n from \"two\";\nconsole.log(a, c, n);", want: map[string][]string{"one": {"a", "b"}, "two": {"*"}}},
+		"default and namespace": {code: `import d,*as n from"one";console.log(d,n);`, want: map[string][]string{"one": {"*", "default"}}},
 		"import()": {
 			code: `import{a}from"one";console.log(a,import(/* @vite-ignore */"one"));`,
 			meta: `{"inputs":{"src/main.tsx":{"imports":[{"path":"one","kind":"import-statement","external":true},{"path":"one","kind":"dynamic-import","external":true}]}}}`,
@@ -267,7 +269,7 @@ func TestMinifiedNames(t *testing.T) {
 				meta = "{}"
 			}
 
-			got, err := importmap.MinifiedNames([]byte(tt.code), meta, map[string]bool{"one": true, "two": true})
+			got, err := importmap.OutputNames([]byte(tt.code), meta, map[string]bool{"one": true, "two": true})
 
 			require.NoError(t, err)
 
