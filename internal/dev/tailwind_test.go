@@ -35,7 +35,7 @@ func TestServer_Source_Tailwind(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			s := &server{app: app, log: slog.New(slog.DiscardHandler)}
+			s := &server{app: app, imports: &mapping{}, log: slog.New(slog.DiscardHandler)}
 			if tt.plugin {
 				ctx, cancel := context.WithCancel(t.Context())
 				s.sheets = testSheets(ctx, &fakeStyles{}, nil)

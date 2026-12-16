@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/foalk-inc/udone/internal/compat"
 )
 
 // compiledExts are the extensions of app files that are compiled. A plain .js
@@ -60,6 +62,9 @@ func PageEntries(page []byte) ([]string, error) {
 		}
 		if !filepath.IsLocal(src[1]) || path.Ext(src[1]) == "" {
 			return nil, fmt.Errorf("index.html loads %q, which is not a file of the app", "/"+src[1])
+		}
+		if compat.IsTest(src[1]) {
+			return nil, fmt.Errorf("index.html loads %q, which is a test: tests are not part of the app", "/"+src[1])
 		}
 		entries = append(entries, src[1])
 	}

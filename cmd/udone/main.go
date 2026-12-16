@@ -87,7 +87,7 @@ var (
 //go:embed embed
 var embedded embed.FS
 
-const usage = `udone builds React, Preact and Solid apps without Node.js.
+const usage = `udone builds React, Preact, Solid and Hono apps without Node.js.
 
 Usage:
   udone new [flags] DIR      write a new app into DIR (-template react, preact or solid)
@@ -175,11 +175,8 @@ func upgradeSelf(ctx context.Context, wanted string) error {
 	if version == "dev" {
 		return errors.New("this udone was built from source; upgrade replaces released binaries only")
 	}
-	exe, err := os.Executable()
+	exe, err := executable()
 	if err != nil {
-		return err
-	}
-	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return err
 	}
 	release := upgrade.Release(wanted)
@@ -282,6 +279,10 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	}
 	if err := set.Parse(args[1:]); err != nil {
 		return config{}, err
+	}
+	// A usage error, as a flag's is, before anything is fetched.
+	if _, err := baseline.ParseTarget(cfg.baseline); err != nil {
+		return config{}, fmt.Errorf("udone %s: %w", cfg.command, err)
 	}
 	if set.NArg() > 1 {
 		return config{}, fmt.Errorf("udone %s: one directory at most, and flags before it", cfg.command)
@@ -472,10 +473,6 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 		return appenv.Write(os.Stdout, env)
 	case "check":
-		// Read before anything is fetched, so a typo fails at once.
-		if _, err := baseline.ParseTarget(cfg.baseline); err != nil {
-			return err
-		}
 		env, err := appEnv(ctx, cfg.browsers || cfg.baseline != "")
 		if err != nil {
 			return err

@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -17,6 +20,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/foalk-inc/udone/internal/apptest"
+	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/npm/npmtest"
 	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
@@ -51,6 +55,7 @@ func testServe(tb testing.TB, ctx context.Context) (string, context.CancelFunc, 
 		"404.png":                  "png",
 		"src/icons/a.svg":          "<svg/>",
 		".well-known/security.txt": "Contact: mailto:a@example.test",
+		"src/util_test.ts":         `import { assertEquals } from "@std/assert";`,
 	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(tb, err)
@@ -159,6 +164,7 @@ func TestServe(t *testing.T) {
 		},
 		"missing CSS module": {path: "/src/nope.module.css", wantStatus: http.StatusNotFound},
 		"missing module":     {path: "/src/nope.tsx", wantStatus: http.StatusNotFound},
+		"test":               {path: "/src/util_test.ts", wantStatus: http.StatusNotFound, wantBody: "is a test: tests are not part of the app"},
 		"client":             {path: "/@udone/client", wantStatus: http.StatusOK, wantType: "text/javascript"},
 		"page sends a package's style sheet to its module": {
 			path: "/", wantStatus: http.StatusOK, wantType: "text/html", wantBody: `"greet/style.css":"/@udone/css/greet/style.css.js"`,
@@ -387,4 +393,113 @@ func TestServer_WarnLinks(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(logged.String(), "index.html links /styles.css, which the app does not have"), logged.String())
 	assert.Equal(t, 1, strings.Count(logged.String(), "move it to manifest.webmanifest, beside index.html; build stops for this"), logged.String())
 	assert.Equal(t, 1, strings.Count(logged.String(), "build stops for this"), "only for what build stops for: "+logged.String())
+}
+
+// With the packages on disk, a strict CommonJS file is an ES module the
+// browser may keep for good, at a URL of this run of dev.
+func TestServe_CommonJSModule(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	old, _ := npmtest.Package(t, "old", "1.0.0", map[string]string{
+		"package.json": `{"name":"old","version":"1.0.0","main":"index.js"}`,
+		"index.js":     `"use strict"; exports.hello = () => "hi";`,
+	})
+	app := apptest.App(t, map[string]string{
+		"index.html":   `<html><!-- importmap --><script type="module" src="/src/main.tsx"></script></html>`,
+		"src/main.tsx": `import { hello } from "old"; document.title = hello();`,
+	})
+	declared := npm.Manifest{Dependencies: map[string]string{"old": "^1.0.0"}}
+	declared.Udone.Plugins = []string{importmap.CommonJSPlugin}
+	cacheDir := t.TempDir()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	go func() {
+		_ = Serve(ctx, ln, Options{ // not actionable: the test ends it
+			Compiler: wasmtest.Helper(t), Production: wasmtest.Helper(t).Production(), Fetcher: npmtest.Client(t, ""), AppDir: app, LockID: "lock-1",
+			CacheDir: cacheDir, PkgDir: filepath.Join(cacheDir, "tree"),
+			Packages: []npm.Package{old}, Declared: declared, CDN: "https://cdn.test/npm/", Log: slog.New(slog.DiscardHandler),
+		})
+	}()
+	base := "http://" + ln.Addr().String()
+	require.Eventually(t, func() bool {
+		res, err := http.Get(base + "/")
+		if err != nil {
+			return false
+		}
+		_ = res.Body.Close() // not actionable: only the status counts
+		return res.StatusCode == http.StatusOK
+	}, time.Minute, 50*time.Millisecond)
+
+	status, _, wrapper := testGet(t, ctx, base+"/@udone/cjs/old.js")
+	require.Equal(t, http.StatusOK, status)
+	url := regexp.MustCompile(`/@udone/esm/[^"]+`).FindString(wrapper)
+	require.NotEmpty(t, url, wrapper)
+	res, err := http.Get(base + url)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, res.Body.Close()) }()
+	body, err := io.ReadAll(res.Body)
+	require.NoError(t, err)
+
+	assert.Equal(t, http.StatusOK, res.StatusCode)
+	assert.Equal(t, "public, max-age=31536000, immutable", res.Header.Get("Cache-Control"))
+	assert.Contains(t, string(body), `exports.hello = () => "hi";`)
+	assert.Contains(t, string(body), "export function r() {")
+}
+
+// aliasFS is an app on a file system that also takes other names for a file,
+// as Windows takes ENV~1 for .env and any case for a name: it opens a name of
+// aliases as the file it stands for, while listing only the real names.
+type aliasFS struct {
+	fstest.MapFS
+	aliases map[string]string
+}
+
+func (a aliasFS) Open(name string) (fs.File, error) { return a.MapFS.Open(a.real(name)) }
+
+func (a aliasFS) Stat(name string) (fs.FileInfo, error) { return a.MapFS.Stat(a.real(name)) }
+
+func (a aliasFS) real(name string) string {
+	if real, ok := a.aliases[name]; ok {
+		return real
+	}
+	return name
+}
+
+func TestStaticFile(t *testing.T) {
+	app := aliasFS{
+		MapFS: fstest.MapFS{
+			".env":                            {Data: []byte("SECRET=1")},
+			".git/config":                     {Data: []byte("[core]")},
+			"package.json":                    {Data: []byte("{}")},
+			"favicon.svg":                     {Data: []byte("<svg/>")},
+			"public/logo.png":                 {Data: []byte("png")},
+			"dist/index.html":                 {Data: []byte("<html>")},
+			"node_modules/greet/package.json": {Data: []byte("{}")},
+		},
+		aliases: map[string]string{"ENV~1": ".env", "GIT~1/config": ".git/config", "GIT~1": ".git", "Package.json": "package.json"},
+	}
+	tests := map[string]struct {
+		rel  string
+		want bool
+	}{
+		"file at the root":                    {rel: "favicon.svg", want: true},
+		"file in a folder":                    {rel: "public/logo.png", want: true},
+		"hidden file":                         {rel: ".env", want: false},
+		"hidden file by its short name":       {rel: "ENV~1", want: false},
+		"file in a hidden folder, short name": {rel: "GIT~1/config", want: false},
+		"udone's own file":                    {rel: "package.json", want: false},
+		"udone's own file in another case":    {rel: "Package.json", want: false},
+		"file in dist":                        {rel: "dist/index.html", want: false},
+		"file in node_modules":                {rel: "node_modules/greet/package.json", want: false},
+		"folder":                              {rel: "public", want: false},
+		"missing":                             {rel: "nope.svg", want: false},
+		"root":                                {rel: ".", want: false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, staticFile(app, tt.rel))
+		})
+	}
 }

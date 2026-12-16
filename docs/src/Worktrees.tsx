@@ -5,7 +5,7 @@ import { worktrees, type Single } from "./worktrees.data.ts";
 const reproduce = `go build -o udone ./cmd/udone
 go run ./bench/worktree -udone ./udone -wasm udone-solid.wasm -n 15 -json report.json`;
 
-const rawData = "https://github.com/foalk-inc/udone/blob/main/docs/src/worktrees.data.ts";
+const rawData = "https://github.com/udone-dev/udone/blob/main/docs/src/worktrees.data.ts";
 
 const names: Record<string, string> = {
   udone: "udone",
@@ -126,7 +126,8 @@ export default function Worktrees() {
           Totals vary from run to run, so read the bars as approximate.
         </li>
         <li>
-          React with no Tailwind. A cold udone cache fills while the server runs, so its server
+          React with no Tailwind. A cold udone cache stays empty: dev answers from{" "}
+          <code>js.lock</code> and the browser loads the packages from the CDN, so udone's page
           step includes the downloads that an install does for the others.
         </li>
         <li>

@@ -27,7 +27,7 @@ import (
 )
 
 // udone is where the output holds udone's own files, relative to it.
-const udone = "@udone"
+const udone = "udone"
 
 type compiler interface {
 	Compile(ctx context.Context, name string, source []byte) (string, error)
@@ -123,16 +123,21 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if err != nil {
 		return nil, nil, err
 	}
-	head, err := packages.Head("./"+dir, own.url, "production")
+	packageURL := func(file string) string { return href(dir + file) }
+	head, err := withoutPreloadedHashes(packages).Head(packageURL, own.url, "production")
 	if err != nil {
 		return nil, nil, err
 	}
-	head += preloads("./"+dir, scripts, packages, own)
-	sheetOf := func(specifier string) (href, integrity string, ok bool) {
+	head += preloads(packageURL, scripts, packages, own)
+	sheetOf := func(specifier string) (url, integrity string, ok bool) {
 		file, integrity, ok := packages.Style(specifier)
-		return "./" + dir + file, integrity, ok
+		return packageURL(file), integrity, ok
 	}
-	leftOut, err = copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf)
+	app := os.DirFS(appDir)
+	sheetImports := func(name string, css []byte) ([]byte, error) {
+		return packages.Sheet(app, name, css, func(file string) string { return relativeURL(path.Dir(name), dir+file) })
+	}
+	leftOut, err = copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf, sheetImports)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -167,9 +172,9 @@ func pageLinks(appDir string) (warnings []string, err error) {
 // which the record lists with their hashes, so that the browser need not find
 // them one import at a time. That includes udone's own modules, the wrappers
 // of barrels, and the CommonJS files, which hostPackages made modules; those
-// the record lists to fetch. Package files are below prefix. The page's own
-// scripts need no preload.
-func preloads(prefix string, scripts *bundled, made *importmap.Map, own ownModules) string {
+// the record lists to fetch. packageURL gives the URL of a package file. The
+// page's own scripts need no preload.
+func preloads(packageURL func(file string) string, scripts *bundled, made *importmap.Map, own ownModules) string {
 	var b strings.Builder
 	link := func(href, integrity string) {
 		b.WriteString(`<link rel="modulepreload" href="` + html.EscapeString(href) + `"`)
@@ -179,18 +184,33 @@ func preloads(prefix string, scripts *bundled, made *importmap.Map, own ownModul
 		b.WriteString(">")
 	}
 	if !slices.Contains(slices.Collect(maps.Values(scripts.entries)), scripts.script) {
-		link("./"+scripts.script, "")
+		link(href(scripts.script), "")
 	}
 	for _, specifier := range slices.Sorted(maps.Keys(made.Barrels)) {
 		link(own.url(importmap.BarrelPath(specifier)), "")
 	}
 	for _, file := range made.Preload {
-		link(prefix+file, made.Integrity[file])
+		link(packageURL(file), made.Integrity[file])
 	}
 	for _, file := range made.Fetch {
-		link(prefix+file, made.Integrity[file])
+		link(packageURL(file), made.Integrity[file])
 	}
 	return b.String()
+}
+
+// withoutPreloadedHashes is made without the integrity of the files that
+// preloads declares, each of which its link checks against the same hash: the
+// hash is then in the page once. The browser loads a module once for its URL, so an
+// import of a preloaded file takes the module its link fetched and checked,
+// or fails as the link did, and the links come before any module of the page
+// starts. A file only an import() reaches keeps its hash in the import map.
+func withoutPreloadedHashes(made *importmap.Map) *importmap.Map {
+	m := *made
+	m.Integrity = maps.Clone(made.Integrity)
+	for _, file := range slices.Concat(made.Preload, made.Fetch) {
+		delete(m.Integrity, file)
+	}
+	return &m
 }
 
 // builtName is the name, relative to the output, of the file at name below
@@ -208,7 +228,16 @@ type ownModules map[string]string
 
 // url is the URL of the module at path, relative to the page.
 func (o ownModules) url(path string) string {
-	return "./" + udone + "/" + o[path]
+	return href(udone + "/" + o[path])
+}
+
+// href is the URL, relative to the page, of the file at name, relative to
+// the output. It is name as it is: the paths udone chooses have no @ (see
+// hostedPath), and a package's own file keeps its name, as logo@2x.png, so
+// that the URL is the one the package's own imports ask for. Written another
+// way, as %40, the browser would hold the module twice and run it twice.
+func href(name string) string {
+	return "./" + name
 }
 
 // writeModules writes udone's own modules: a module per style sheet a
@@ -219,11 +248,11 @@ func (o ownModules) url(path string) string {
 func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 	own := ownModules{}
 	write := func(path, code string) error {
-		own[path] = contentName(path, code)
+		own[path] = contentName(ownPath(path), code)
 		return writeFile(outDir, udone+"/"+own[path], code)
 	}
 	for _, specifier := range made.Styles {
-		module := udone + "/" + importmap.StylePath(specifier)
+		module := udone + "/" + ownPath(importmap.StylePath(specifier))
 		file, integrity, _ := made.Style(specifier) // one of Styles
 		if err := write(importmap.StylePath(specifier), compat.StyleModule(relativeURL(path.Dir(module), dir+file), integrity)); err != nil {
 			return nil, err
@@ -235,6 +264,13 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 		}
 	}
 	return own, nil
+}
+
+// ownPath is where udone's own module at path is written, below udone's
+// files: without the @ of a scoped specifier, which a host may redirect
+// (see hostedPath).
+func ownPath(path string) string {
+	return strings.ReplaceAll(path, "@", "")
 }
 
 // copyApp writes into outDir what the page refers to, but for the modules
@@ -253,14 +289,16 @@ func writeModules(outDir, dir string, made *importmap.Map) (ownModules, error) {
 // that, as another sheet's @import does. index.html also links each style
 // sheet the bundled modules import, so that the page is styled when it first
 // shows; sheetOf gives the URL and integrity of a package's, by the
-// specifier the app imports it by.
+// specifier the app imports it by. A plain style sheet's, or a CSS
+// module's, @imports of packages' sheets are pointed at their files by
+// sheetImports, as importmap.Map.Sheet does.
 //
 // It returns what it left out at the top of the app, a directory with a
 // trailing /, but for what udone and the tools before it read
 // (compat.HiddenAppPath): the user may have meant the page to have it.
-func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool)) ([]string, error) {
+func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports func(name string, css []byte) ([]byte, error)) ([]string, error) {
 	c := &copier{
-		ctx: ctx, styles: styles, env: env, appDir: appDir, outDir: outDir, app: os.DirFS(appDir),
+		ctx: ctx, styles: styles, env: env, sheetImports: sheetImports, appDir: appDir, outDir: outDir, app: os.DirFS(appDir),
 		written: map[string]string{}, reserved: map[string]string{}, done: map[string]copied{},
 	}
 	for name := range scripts.files {
@@ -301,6 +339,8 @@ type copier struct {
 	ctx            context.Context
 	styles         styleCompiler
 	env            viteenv.Env
+	// sheetImports points a sheet's @imports of packages' sheets at their files.
+	sheetImports func(name string, css []byte) ([]byte, error)
 	appDir, outDir string
 	app            fs.FS
 	// written holds each file written, relative to the output, with the app
@@ -373,7 +413,7 @@ func (c *copier) page(page, head string, scripts *bundled, sheetOf func(specifie
 			if !ok {
 				built = sheet
 			}
-			head += `<link rel="stylesheet" href="./` + html.EscapeString(built) + `">`
+			head += `<link rel="stylesheet" href="` + html.EscapeString(href(built)) + `">`
 		}
 	}
 	built, err := builtPage(page, head, hashed)
@@ -406,8 +446,8 @@ func (c *copier) copy(name string) (reach.File, error) {
 	if _, ok := c.written[name]; ok || strings.HasPrefix(name, udone+"/") {
 		return reach.File{}, nil
 	}
-	if reach.Hidden(name) {
-		return reach.File{}, nil
+	if reach.Hidden(name) || compat.IsTest(name) {
+		return reach.File{}, nil // udone's own files, and the tests
 	}
 	file := filepath.Join(c.appDir, filepath.FromSlash(name))
 	if inOut, err := filepath.Rel(c.outDir, file); err == nil && (inOut == "." || filepath.IsLocal(inOut)) {
@@ -527,12 +567,19 @@ func (c *copier) sheet(name string, content []byte) ([]byte, error) {
 			return nil, fmt.Errorf("%s: a CSS module that uses Tailwind is not supported", name)
 		}
 		css, _, err := compat.CSSModule(c.appDir, name, true)
-		return []byte(css), err
+		if err != nil {
+			return nil, err
+		}
+		return c.sheetImports(name, []byte(css))
 	case usesTailwind:
 		if c.styles == nil {
 			return nil, tailwind.NotEnabled(name)
 		}
 		return c.styles.Compile(c.ctx, name, true)
+	}
+	content, err = c.sheetImports(name, content)
+	if err != nil {
+		return nil, err
 	}
 	minified := api.Transform(string(content), api.TransformOptions{
 		Loader: api.LoaderCSS, Sourcefile: name,
@@ -634,8 +681,9 @@ func clearOut(appDir, outDir string) error {
 	return os.MkdirAll(outDir, 0o755)
 }
 
-// Root-relative URLs in src and href attributes.
-var rootURL = regexp.MustCompile(`\b(src|href)="/([^"/][^"]*)"`)
+// Root-relative URLs in src and href attributes, in double or single quotes
+// and in any case, as importmap.Entries reads them.
+var rootURL = regexp.MustCompile(`(?i)\b(src|href)\s*=\s*(?:"/([^"/][^"]*)"|'/([^'/][^']*)')`)
 
 // builtPage inserts head and makes the page's own URLs relative, pointing
 // those of hashed, the entries and style sheets, at the files named by their
@@ -646,11 +694,15 @@ func builtPage(page, head string, hashed map[string]string) (string, error) {
 	}
 	page = rootURL.ReplaceAllStringFunc(page, func(attr string) string {
 		m := rootURL.FindStringSubmatch(attr)
-		built, ok := hashed[m[2]]
-		if !ok {
-			built = builtName(m[2])
+		url, quote := m[2], `"`
+		if m[3] != "" {
+			url, quote = m[3], `'`
 		}
-		return m[1] + `="./` + built + `"`
+		built, ok := hashed[url]
+		if !ok {
+			built = builtName(url)
+		}
+		return m[1] + `=` + quote + href(built) + quote
 	})
 	return strings.Replace(page, "<!-- importmap -->", head, 1), nil
 }

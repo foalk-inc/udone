@@ -44,7 +44,9 @@ type esImport struct {
 // files joined to it, rather than in the order of the imports, as any
 // bundler that splits code does. A module that is in a cycle of imports with
 // another module keeps its files apart, since there the order would change
-// more than that.
+// more than that. So does every file of a package that loads files by a
+// pattern, as import(`./locale/${name}.js`) does: the files it may load are
+// not known, and each must stay at its own URL.
 func joinESModules(codes map[string][]byte, made *importmap.Map) ([]string, error) {
 	var files []string
 	for file := range codes {
@@ -56,7 +58,7 @@ func joinESModules(codes map[string][]byte, made *importmap.Map) ([]string, erro
 	if len(files) == 0 {
 		return nil, nil
 	}
-	imports, err := esImports(files, codes, made)
+	imports, patterned, err := esImports(files, codes, made)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +78,7 @@ func joinESModules(codes map[string][]byte, made *importmap.Map) ([]string, erro
 	edges := make(map[string][]string, len(files))
 	for _, file := range files {
 		edges[file] = nil
-		if bytes.Contains(codes[file], []byte("import.meta")) {
+		if patterned[packageDir(file)] || bytes.Contains(codes[file], []byte("import.meta")) {
 			own[file] = true
 		}
 		for _, imp := range imports[file] {
@@ -182,8 +184,10 @@ func relativeFile(made *importmap.Map, importer, specifier string) (string, bool
 
 // esImports finds the relative imports of each ES module file, from its code
 // in codes. A bare specifier names a package, which the import map resolves,
-// so it is not one.
-func esImports(files []string, codes map[string][]byte, made *importmap.Map) (map[string][]esImport, error) {
+// so it is not one. It also gives the packages, by packageDir, with a file
+// that imports or requires files by a pattern, as import(`./${name}.js`)
+// does, which esbuild reads as a glob it cannot resolve here.
+func esImports(files []string, codes map[string][]byte, made *importmap.Map) (map[string][]esImport, map[string]bool, error) {
 	var mu sync.Mutex
 	imports := map[string][]esImport{}
 	result := api.Build(api.BuildOptions{
@@ -216,13 +220,22 @@ func esImports(files []string, codes map[string][]byte, made *importmap.Map) (ma
 			})
 		}}},
 	})
-	if len(result.Errors) > 0 {
-		return nil, errors.New(result.Errors[0].Text)
+	patterned := map[string]bool{}
+	for _, m := range result.Errors {
+		file, ok := "", false
+		if m.Location != nil {
+			file, ok = strings.CutPrefix(m.Location.File, packageNamespace+":")
+		}
+		// The plugin resolves every import but those by a pattern.
+		if !ok || m.PluginName != "" || !strings.HasPrefix(m.Text, "Could not resolve ") {
+			return nil, nil, errors.New(m.Text)
+		}
+		patterned[packageDir(file)] = true
 	}
 	for file := range imports {
 		slices.SortFunc(imports[file], func(a, b esImport) int { return strings.Compare(a.target, b.target) })
 	}
-	return imports, nil
+	return imports, patterned, nil
 }
 
 // esModule bundles the ES module file module with the files joined to it,
@@ -254,7 +267,7 @@ func esModule(module string, joined []string, codes map[string][]byte, made *imp
 				case ok && member[target] && args.Kind != api.ResolveJSDynamicImport:
 					return api.OnResolveResult{Path: target, Namespace: packageNamespace}, nil
 				case ok:
-					return api.OnResolveResult{Path: relativeURL(path.Dir(module), target), External: true}, nil
+					return api.OnResolveResult{Path: relativeURL(path.Dir(hostedPath(module)), hostedPath(target)), External: true}, nil
 				}
 				return api.OnResolveResult{Path: args.Path, External: true}, nil
 			})

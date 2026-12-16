@@ -4,6 +4,7 @@ package dev
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -76,6 +77,7 @@ type server struct {
 	app     fs.FS    // the same app
 	plugins []string // as package.json turns them on
 	imports *mapping
+	prefix  string // where the package files are, as the import map has them
 	clients *hub
 	refresh bool          // the react-refresh plugin is on
 	checks  chan struct{} // asks for Check; one waiting request stands for any number
@@ -111,9 +113,17 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 			_ = ln.Close()
 		}
 	}()
+	proxy, err := newProxy(o.Declared.Udone.Proxy, os.Getenv, o.Log) // before the import map, so a typo fails at once
+	if err != nil {
+		return err
+	}
+	for _, r := range proxy {
+		o.Log.Info("proxy", "prefix", r.prefix, "to", r.origin)
+	}
 	imports := &mapping{
 		c: o.Compiler, production: o.Production, fetcher: o.Fetcher, appDir: o.AppDir, cacheDir: o.CacheDir, pkgDir: o.PkgDir,
 		lockID: o.LockID, packages: o.Packages, declared: o.Declared, tailwind: o.Tailwind, log: o.Log,
+		nonce: rand.Text()[:8],
 	}
 	if err := imports.load(); err != nil {
 		return err
@@ -129,6 +139,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 			prefix, local = "/@udone/npm/", true
 		}
 	}
+	imports.local = local
 	specifiers, hashed := imports.size()
 	o.Log.Info("import map", "imports", specifiers, "hashed", hashed, "from", prefix)
 
@@ -138,7 +149,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	}
 	defer func() { err = errors.Join(err, appRoot.Close()) }()
 	s := &server{
-		c: o.Compiler, dir: o.AppDir, app: appRoot.FS(), imports: imports,
+		c: o.Compiler, dir: o.AppDir, app: appRoot.FS(), imports: imports, prefix: prefix,
 		plugins: o.Declared.Udone.Plugins,
 		clients: &hub{log: o.Log, conns: map[*websocket.Conn]bool{}}, log: o.Log,
 		refresh: slices.Contains(o.Declared.Udone.Plugins, importmap.ReactRefreshPlugin),
@@ -186,26 +197,46 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	})
 	mux.HandleFunc("GET /@udone/cjs/", func(w http.ResponseWriter, r *http.Request) {
 		specifier := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/@udone/cjs/"), ".js")
-		code, ok := imports.wrapper(specifier)
+		code, ok, err := imports.wrapper(specifier)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
 		module(w, code)
 	})
+	mux.HandleFunc("GET /@udone/esm/", func(w http.ResponseWriter, r *http.Request) {
+		code, file, err := imports.module(strings.TrimPrefix(r.URL.Path, "/@udone/"))
+		switch {
+		case err != nil:
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		case file == "":
+			http.NotFound(w, r)
+			return
+		case code == "":
+			http.Redirect(w, r, "/@udone/npm/"+file, http.StatusFound)
+			return
+		}
+		// Its URL changes with each run of dev and each record, so the
+		// browser can keep it, and the code it compiled from it, for good.
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		_, _ = io.WriteString(w, code) // not actionable: the page has gone
+	})
 	page := s.page(prefix)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		rel := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
-		if rel != "" && rel != "." && !reach.Hidden(rel) {
-			if info, err := fs.Stat(s.app, rel); err == nil && !info.IsDir() {
-				if !s.referred(rel) {
-					s.notServed(w, rel)
-					return
-				}
-				w.Header().Set("Cache-Control", "no-cache")
-				http.ServeFileFS(w, r, s.app, rel)
+		if rel := strings.TrimPrefix(path.Clean(r.URL.Path), "/"); staticFile(s.app, rel) && !reach.Hidden(rel) {
+			if !s.referred(rel) {
+				s.notServed(w, rel)
 				return
 			}
+			w.Header().Set("Cache-Control", "no-cache")
+			http.ServeFileFS(w, r, s.app, rel)
+			return
 		}
 		// A path with no extension is a route of the app, as static hosts such
 		// as Cloudflare Pages treat it: the app reads location to show it.
@@ -234,6 +265,10 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 				// this server to read the app's source. The Origin check on the HMR
 				// socket does not stop it, as Origin and Host then agree.
 				http.Error(w, "udone dev answers only to localhost or an IP address, not "+r.Host, http.StatusForbidden)
+				return
+			}
+			if route, ok := proxy.match(r.URL.Path); ok {
+				route.proxy.ServeHTTP(w, r)
 				return
 			}
 			mux.ServeHTTP(w, r)
@@ -356,6 +391,44 @@ func localHost(host string) bool {
 	return err == nil
 }
 
+// staticFile reports whether rel, a clean slash path below the app, names a
+// file that dev serves as it is: neither one compat.HiddenAppPath keeps out
+// nor one inside such a directory, and named as its directory lists it. A
+// name the file system also takes for another, such as ENV~1 for .env on
+// Windows, or Package.json in another case, does not reach a hidden file.
+func staticFile(app fs.FS, rel string) bool {
+	if rel == "" || rel == "." {
+		return false
+	}
+	dir := "."
+	for part := range strings.SplitSeq(rel, "/") {
+		name := path.Join(dir, part)
+		if hidden(name) || !listed(app, dir, part) {
+			return false
+		}
+		dir = name
+	}
+	info, err := fs.Stat(app, rel)
+	return err == nil && !info.IsDir()
+}
+
+// hidden reports whether the path name of the app, or what is below it, is
+// never served: what udone and the tools before it read, but for
+// .well-known and the well-known files below it (reach.WellKnown).
+func hidden(name string) bool {
+	return compat.HiddenAppPath(name) && name != ".well-known" && !reach.WellKnown(name)
+}
+
+// listed reports whether the directory dir of app lists name, exactly.
+func listed(app fs.FS, dir, name string) bool {
+	entries, err := fs.ReadDir(app, dir) // sorted by name
+	if err != nil {
+		return false
+	}
+	_, found := slices.BinarySearchFunc(entries, name, func(e fs.DirEntry, name string) int { return strings.Compare(e.Name(), name) })
+	return found
+}
+
 // page is index.html with the import map and the HMR client, and with the
 // react-refresh plugin the script that readies React Fast Refresh.
 func (s *server) page(prefix string) http.HandlerFunc {
@@ -409,6 +482,10 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "import "+quote("/"+name)+" with its file name, extension included", http.StatusNotFound)
 		return
 	}
+	if compat.IsTest(name) {
+		http.Error(w, quote("/"+name)+" is a test: tests are not part of the app", http.StatusNotFound)
+		return
+	}
 	if sheet, ok := strings.CutSuffix(name, ".js"); ok && path.Ext(sheet) == ".css" {
 		// A file of that name is served as it is.
 		_, own := fs.Stat(s.app, name)
@@ -443,8 +520,12 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		pointed, err := s.imports.sheet(s.app, name, []byte(css), func(file string) string { return s.prefix + file })
+		if err != nil {
+			s.log.Error("style sheet", "err", err) // a page does not show why a style sheet failed
+		}
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		_, _ = io.WriteString(w, css) // not actionable: the page has gone
+		_, _ = w.Write(pointed) // not actionable: the page has gone
 		return
 	}
 	if path.Ext(name) == ".css" {
@@ -452,6 +533,8 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 			s.stylesheet(w, r, name)
 			return
 		}
+		s.plainSheet(w, r, name)
+		return
 	}
 	if !importmap.Compiled(path.Ext(name)) && !plain {
 		http.ServeFileFS(w, r, s.app, name)
@@ -614,6 +697,22 @@ func (s *server) stylesheet(w http.ResponseWriter, r *http.Request, name string)
 		s.log.Error("tailwind", "err", err) // a page does not show why a style sheet failed
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	_, _ = w.Write(css) // not actionable: the page has gone
+}
+
+// plainSheet serves a style sheet the browser loads as it is written, but
+// for its @imports of packages' sheets, which it points at their files.
+func (s *server) plainSheet(w http.ResponseWriter, r *http.Request, name string) {
+	css, err := fs.ReadFile(s.app, name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	css, err = s.imports.sheet(s.app, name, css, func(file string) string { return s.prefix + file })
+	if err != nil {
+		s.log.Error("style sheet", "err", err) // a page does not show why a style sheet failed
 	}
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	_, _ = w.Write(css) // not actionable: the page has gone

@@ -289,7 +289,7 @@ func TestServe_DocumentHover(t *testing.T) {
 	// The emoji, of two UTF-16 units and four bytes, comes before :has, as
 	// an editor counts the hover's position.
 	const sheet = ".a { display: grid }\n/* 😀 */ .b:has(img) { color: red }\n"
-	const page = "<!doctype html>\n<div style=\"container-type: inline-size\"></div>\n"
+	const page = "<!doctype html>\n<div style=\"container-type: inline-size\"></div>\n<dialog></dialog>\n"
 	app := apptest.App(t, map[string]string{"src/main.ts": "export {};\n", "src/style.css": sheet, "index.html": page})
 	c := serve(t, check.Config{AppDir: app, PkgDir: t.TempDir(), Features: features(t)})
 	sheetURI, pageURI := uri(filepath.Join(app, "src", "style.css")), uri(filepath.Join(app, "index.html"))
@@ -321,7 +321,8 @@ func TestServe_DocumentHover(t *testing.T) {
 		"a class name, no feature":          {file: sheetURI, line: 0, character: 1},
 		"a property of a style attribute":   {file: pageURI, line: 1, character: 14, want: "**container-type**"},
 		"a keyword of a style attribute":    {file: pageURI, line: 1, character: 32, want: "**container-type: inline-size**"},
-		"the page outside its styles":       {file: pageURI, line: 1, character: 2},
+		"an element of the page":            {file: pageURI, line: 2, character: 3, want: `**\<dialog\>**`},
+		"the page outside its features":     {file: pageURI, line: 1, character: 7},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

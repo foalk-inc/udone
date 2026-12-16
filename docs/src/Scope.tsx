@@ -1,9 +1,9 @@
 import { For, Show } from "solid-js";
 
-const repo = "https://github.com/foalk-inc/udone";
+const repo = "https://github.com/udone-dev/udone";
 
 const rules = [
-  "Package code does what it was published to do. udone may change where an import points, or add a small module of its own beside the files. dev serves them as published; from 0.4.0 build writes them minified, and CommonJS files as ES modules.",
+  "Package code does what it was published to do. udone may change where an import points, or add a small module of its own beside the files. dev serves them as published, or a strict CommonJS file as an ES module; build writes them minified, and CommonJS files as ES modules.",
   "No fixes for one particular library. What udone handles follows from a web or npm convention that any package can use.",
   "A different way of running packages is a plugin, which you turn on by name.",
   "What udone decides about your packages is written in js.importmap.json, where you can read it.",
@@ -91,7 +91,7 @@ const handled: readonly Handled[] = [
   },
   {
     name: "Imports as TypeScript resolves them",
-    body: "Without extensions, or from the app's root (/src/...), with no plugin and no aliases. Only your app's imports are rewritten.",
+    body: "Without extensions, from src through @/, or from the app's root (/src/...), with no plugin and nothing to declare. Only your app's imports are rewritten.",
     since: "0.5.0",
   },
   {
@@ -111,6 +111,12 @@ const handled: readonly Handled[] = [
   {
     name: "What goes into a build",
     body: "index.html, what the page refers to (from index.html, the modules and the style sheets), the packages, and the files asked for by a fixed URL beside index.html, such as favicon.ico, robots.txt, _headers and .well-known/. Nothing else; dev serves the same files. There is no public directory: an asset lives beside the module that uses it.",
+    since: "0.5.0",
+  },
+  {
+    name: "Tests beside your modules",
+    body:
+      "Files below src named as a_test.ts, a.test.tsx or a.spec.ts are tests, which another tool runs, such as deno test: dev does not serve them, build leaves them out, and the app may not import them. tidy adds no package for what only they import; check checks their types with the rest.",
     since: "0.5.0",
   },
   {
