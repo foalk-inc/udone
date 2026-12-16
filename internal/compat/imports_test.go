@@ -11,9 +11,9 @@ import (
 )
 
 // testApp writes an app with the files the cases import.
-func testApp(t *testing.T) string {
-	t.Helper()
-	app := t.TempDir()
+func testApp(tb testing.TB) string {
+	tb.Helper()
+	app := tb.TempDir()
 	for name, content := range map[string]string{
 		"src/App.tsx":                 "",
 		"src/lib/utils.ts":            "",
@@ -27,13 +27,13 @@ func testApp(t *testing.T) string {
 		"node_modules/react/index.js": "",
 	} {
 		file := filepath.Join(app, filepath.FromSlash(name))
-		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
-		require.NoError(t, os.WriteFile(file, []byte(content), 0o644))
+		require.NoError(tb, os.MkdirAll(filepath.Dir(file), 0o755))
+		require.NoError(tb, os.WriteFile(file, []byte(content), 0o644))
 	}
 	return app
 }
 
-func TestImports_Rewrite(t *testing.T) {
+func TestRewrite(t *testing.T) {
 	app := testApp(t)
 	tests := map[string]struct {
 		file string
@@ -71,7 +71,7 @@ func TestImports_Rewrite(t *testing.T) {
 }
 
 // What a browser would answer with a blank page is an error here.
-func TestImports_Rewrite_Refused(t *testing.T) {
+func TestRewrite_Refused(t *testing.T) {
 	app := testApp(t)
 	tests := map[string]struct {
 		code string
@@ -97,7 +97,7 @@ func TestImports_Rewrite_Refused(t *testing.T) {
 }
 
 // The rest of the module is what the compiler made of it.
-func TestImports_Rewrite_KeepsTheModule(t *testing.T) {
+func TestRewrite_KeepsTheModule(t *testing.T) {
 	code := `import { a } from "./lib/utils";
 const unused = 1;
 import.meta.hot?.accept();
@@ -212,7 +212,7 @@ func TestImports_Rewrite_LinkDirEscape(t *testing.T) {
 
 // A folder below a linked one is where the link points too, after the folders
 // of the app's own imports are known.
-func TestImports_Rewrite_LinkDirEscapeDeep(t *testing.T) {
+func TestRewrite_LinkDirEscapeDeep(t *testing.T) {
 	app := testApp(t)
 	outside := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(outside, "deep"), 0o755))
@@ -226,9 +226,68 @@ func TestImports_Rewrite_LinkDirEscapeDeep(t *testing.T) {
 	assert.ErrorContains(t, err, "outside src")
 }
 
+func TestRewrite_LinkDirInsideAppOutsideSrc(t *testing.T) {
+	app := testApp(t)
+	require.NoError(t, os.WriteFile(filepath.Join(app, "package.json"), []byte("{}"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(app, "secret.ts"), []byte("export const x = 1;\n"), 0o644))
+	if err := os.Symlink(app, filepath.Join(app, "src", "root")); err != nil {
+		t.Skip("cannot make a link here:", err)
+	}
+
+	_, err := Rewrite(app, "src/main.tsx", `import "./root/secret.ts";`, false)
+
+	assert.ErrorContains(t, err, "outside src")
+}
+
+func TestRewrite_IndexlessDirAndExtensionlessEscape(t *testing.T) {
+	app := testApp(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(app, "src", "empty"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(app, "outside.ts"), []byte("export const x = 1;\n"), 0o644))
+
+	got, err := Rewrite(app, "src/main.tsx", `import "./empty";`, false)
+	require.NoError(t, err)
+	assert.Contains(t, got, `import "./empty";`)
+
+	_, err = Rewrite(app, "src/main.tsx", `import "../outside";`, false)
+	assert.ErrorContains(t, err, "outside src")
+
+	noIndex := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(noIndex, "src"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(noIndex, "src", "main.tsx"), nil, 0o644))
+	got, err = Rewrite(noIndex, "src/main.tsx", `import ".";`, false)
+	require.NoError(t, err)
+	assert.Contains(t, got, `import ".";`)
+}
+
+func TestRewrite_OutsideSrcSymlinkFallback(t *testing.T) {
+	t.Run("symlinked dir", func(t *testing.T) {
+		app := testApp(t)
+		outside := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(outside, "index.ts"), []byte("export const x = 1;\n"), 0o644))
+		if err := os.Symlink(outside, filepath.Join(app, "src", "ext")); err != nil {
+			t.Skip("cannot make a link here:", err)
+		}
+
+		_, err := Rewrite(app, "src/main.tsx", `import "./ext";`, false)
+		assert.ErrorContains(t, err, "outside src")
+	})
+
+	t.Run("extensionless symlink", func(t *testing.T) {
+		app := testApp(t)
+		outside := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(outside, "target.ts"), []byte("export const x = 1;\n"), 0o644))
+		if err := os.Symlink(filepath.Join(outside, "target.ts"), filepath.Join(app, "src", "link.ts")); err != nil {
+			t.Skip("cannot make a link here:", err)
+		}
+
+		_, err := Rewrite(app, "src/main.tsx", `import "./link";`, false)
+		assert.ErrorContains(t, err, "outside src")
+	})
+}
+
 // What the compiler left for the build to decide stays: esbuild must not
 // answer process.env.NODE_ENV itself, and a minified module stays minified.
-func TestImports_Rewrite_Production(t *testing.T) {
+func TestRewrite_Production(t *testing.T) {
 	code := `import{a}from"./lib/utils";export const dev=process.env.NODE_ENV!=="production",b=a;`
 
 	got, err := Rewrite(testApp(t), "src/main.tsx", code, true)
@@ -240,7 +299,7 @@ func TestImports_Rewrite_Production(t *testing.T) {
 }
 
 // An asset needs no plugin: its import becomes the web's way to name it.
-func TestImports_Rewrite_Asset(t *testing.T) {
+func TestRewrite_Asset(t *testing.T) {
 	app := testApp(t)
 	tests := map[string]struct {
 		code    string
@@ -270,9 +329,14 @@ func TestImports_Rewrite_Asset(t *testing.T) {
 func TestHiddenAppPath(t *testing.T) {
 	tests := map[string]bool{
 		"package.json":          true,
+		"PACKAGE.JSON":          true,
 		"js.lock":               true,
+		"JS.LOCK":               true,
 		"tsconfig.json":         true,
 		"dist":                  true,
+		"dist/app.js":           true,
+		"node_modules":          true,
+		"node_modules/a/b.js":   true,
 		".env":                  true,
 		"src/.hidden.js":        true,
 		"package-lock.json":     true,

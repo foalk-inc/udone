@@ -134,8 +134,8 @@ func TestBuild(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, `<link rel="stylesheet" href="./`+hashedStyle+`" />`+
 		`<script type="importmap">{"imports":{"@solidjs/web":"./`+solid+`","greet":"./`+greet+`"},`+
-		`"integrity":{"./`+greet+`":"`+integrity(greetCode)+`","./`+solid+`":"`+integrity(solidCode)+`"}}</script>`+
-		`<link rel="modulepreload" href="./`+greet+`" integrity="`+integrity(greetCode)+`">`+
+		`"integrity":{"./`+greet+`":"`+importmap.Integrity(greetCode)+`","./`+solid+`":"`+importmap.Integrity(solidCode)+`"}}</script>`+
+		`<link rel="modulepreload" href="./`+greet+`" integrity="`+importmap.Integrity(greetCode)+`">`+
 		`<script type="module" src="./`+script+`"></script><a href="https://example.test/">x</a>`, string(page),
 		"the packages load from the output, each checked against the hash of the file as written")
 }
@@ -508,8 +508,8 @@ exports.hello = helper.greeting + require("./util.js").mark;`,
 	require.NoError(t, err)
 	assert.Contains(t, string(page), `"old":"./`+packages+`old/1.0.0/lib.js"`, "the specifier loads the file its entry forwards to")
 	assert.Contains(t, string(page), `"old/helper":"./`+packages+`old/1.0.0/helper.js"`)
-	assert.Contains(t, string(page), `<link rel="modulepreload" href="./`+packages+`old/1.0.0/helper.js" integrity="`+integrity(helper)+`">`+
-		`<link rel="modulepreload" href="./`+packages+`old/1.0.0/lib.js" integrity="`+integrity(lib)+`">`,
+	assert.Contains(t, string(page), `<link rel="modulepreload" href="./`+packages+`old/1.0.0/helper.js" integrity="`+importmap.Integrity(helper)+`">`+
+		`<link rel="modulepreload" href="./`+packages+`old/1.0.0/lib.js" integrity="`+importmap.Integrity(lib)+`">`,
 		"the files load first thing, each checked against its hash")
 	assert.NotContains(t, string(page), "old/1.0.0/index.js")
 	assert.NotContains(t, string(page), "old@1.0.0/util.js")
@@ -702,7 +702,7 @@ func TestBuild_ESModules(t *testing.T) {
 	for _, gone := range []string{"only-a.js", "deep.js", "lib/1.0.0/deep\""} {
 		assert.NotContains(t, string(page), gone, "a joined file is neither mapped nor preloaded")
 	}
-	assert.Contains(t, string(page), `<link rel="modulepreload" href="./`+"udone/npm/"+filepath.Base(dirs[0])+`/lib/1.0.0/state.js" integrity="`+integrity([]byte(written["lib/1.0.0/state.js"]))+`">`)
+	assert.Contains(t, string(page), `<link rel="modulepreload" href="./`+"udone/npm/"+filepath.Base(dirs[0])+`/lib/1.0.0/state.js" integrity="`+importmap.Integrity([]byte(written["lib/1.0.0/state.js"]))+`">`)
 }
 
 func TestBuild_Packages(t *testing.T) {
@@ -914,7 +914,7 @@ func packageTree(tb testing.TB, app string, contents map[string]string) string {
 		treePath, err := importmap.TreePath(file)
 		require.NoError(tb, err)
 		apptest.Write(tb, filepath.Join(tree, filepath.FromSlash(treePath)), content)
-		made.Production.Integrity[file] = integrity([]byte(content))
+		made.Production.Integrity[file] = importmap.Integrity([]byte(content))
 	}
 	_, err = importmap.Write(name, &made)
 	require.NoError(tb, err)
@@ -1115,4 +1115,33 @@ func TestBuild_CSSModule(t *testing.T) {
 	compiled, err := os.ReadFile(filepath.Join(out, "src", "card.module.css"))
 	require.NoError(t, err)
 	assert.Contains(t, string(compiled), name, "what the copied module links has the same names")
+}
+
+func TestBuiltPage_RootURLs(t *testing.T) {
+	hashed := map[string]string{"src/main.tsx": "src/main.1a2b3c4d.js", "src/style.css": "src/style.5e6f7a8b.css"}
+	tests := map[string]struct{ page, want string }{
+		"double quotes": {
+			page: `<!-- importmap --><script type="module" src="/src/main.tsx"></script>`,
+			want: `HEAD<script type="module" src="./src/main.1a2b3c4d.js"></script>`,
+		},
+		"single quotes, as importmap.Entries reads them": {
+			page: `<!-- importmap --><script type='module' src='/src/main.tsx'></script>`,
+			want: `HEAD<script type='module' src='./src/main.1a2b3c4d.js'></script>`,
+		},
+		"upper case and spaces, as importmap.Entries reads them": {
+			page: `<LINK REL="stylesheet" HREF = "/src/style.css"><!-- importmap --><SCRIPT TYPE="module" SRC = "/src/main.tsx"></SCRIPT>`,
+			want: `<LINK REL="stylesheet" HREF="./src/style.5e6f7a8b.css">HEAD<SCRIPT TYPE="module" SRC="./src/main.1a2b3c4d.js"></SCRIPT>`,
+		},
+		"a URL of another origin stays": {
+			page: `<!-- importmap --><a href="//example.test/">x</a>`,
+			want: `HEAD<a href="//example.test/">x</a>`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := builtPage(tt.page, "HEAD", hashed)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
