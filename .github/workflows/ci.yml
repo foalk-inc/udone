@@ -159,7 +159,7 @@ jobs:
             python3 -m http.server 8765 --bind 127.0.0.1 --directory "$1" >/dev/null 2>&1 &
             curl --fail --silent --retry 20 --retry-connrefused --retry-delay 1 --output /dev/null http://127.0.0.1:8765/
             # --no-sandbox: the runner's Ubuntu does not let Chrome make its sandbox.
-            google-chrome --headless --no-sandbox --disable-gpu --no-first-run \
+            google-chrome --headless --no-sandbox \
               --user-data-dir="$RUNNER_TEMP/chrome" --enable-logging=stderr --v=0 \
               --virtual-time-budget=10000 --dump-dom http://127.0.0.1:8765/ \
               > "$RUNNER_TEMP/dom.html" 2> "$RUNNER_TEMP/chrome.log"
@@ -171,6 +171,12 @@ jobs:
             fi
             if ! grep -Eq 'id="root"[^>]*>[[:space:]]*<' "$RUNNER_TEMP/dom.html"; then
               echo "::error::$1 renders nothing in #root"
+              return 1
+            fi
+            # The site's #root holds plain HTML for readers without JavaScript,
+            # which the app replaces.
+            if grep -q 'class="fallback"' "$RUNNER_TEMP/dom.html"; then
+              echo "::error::$1 still shows its fallback: the app did not run"
               return 1
             fi
           }
