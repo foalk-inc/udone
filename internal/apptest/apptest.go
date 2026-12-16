@@ -42,15 +42,11 @@ func Main(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, "apptest:", err)
 		return 1
 	}
-	code := run(m, dir)
-	if err := os.RemoveAll(dir); err != nil {
-		fmt.Fprintln(os.Stderr, "apptest:", err)
-	}
-	return code
-}
-
-// run runs the tests with their temporary directories in dir.
-func run(m *testing.M, dir string) int {
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			fmt.Fprintln(os.Stderr, "apptest:", err)
+		}
+	}()
 	for _, name := range []string{"TMP", "TEMP"} {
 		if err := os.Setenv(name, dir); err != nil {
 			fmt.Fprintln(os.Stderr, "apptest:", err)
