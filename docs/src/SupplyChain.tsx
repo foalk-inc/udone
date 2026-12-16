@@ -27,6 +27,14 @@ const checks: readonly Check[] = [
     when: "Each load, whether the file comes from the cache or from the CDN; the commonjs plugin's loader fetches its files with the same hashes",
   },
   {
+    what: "A CommonJS file dev serves from the cache as an ES module",
+    by: "udone",
+    against:
+      "its sha384 in js.importmap.json, before it makes the module, which the browser then loads without a hash",
+    when: "Each run of dev, the first time it serves the module",
+    since: "0.5.0",
+  },
+  {
     what: "Each package file build writes",
     by: "udone, then the browser",
     against:
