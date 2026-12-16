@@ -59,7 +59,7 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 	}
 	walked := &importmap.App{}
 	if len(files) > 0 {
-		walked, err = importmap.WalkApp(ctx, c, compat.NewResolver(appDir), appDir, files)
+		walked, err = importmap.WalkApp(ctx, c, compat.NewResolver(appDir), files)
 		if err != nil {
 			return Result{}, err
 		}

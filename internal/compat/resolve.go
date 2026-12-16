@@ -111,25 +111,14 @@ func (r *Resolver) AppDir() string {
 // imports with. b resolves what Resolver leaves to esbuild.
 func (r *Resolver) For(b api.PluginBuild) func(api.OnResolveArgs) (string, bool) {
 	return func(args api.OnResolveArgs) (string, bool) {
-		return r.resolve(b, args)
+		file, ok, _ := r.resolve(&b, args)
+		return file, ok
 	}
 }
 
-func (r *Resolver) resolve(b api.PluginBuild, args api.OnResolveArgs) (string, bool) {
-	file, ok, _ := r.lookup(&b, args)
-	return file, ok
-}
-
-// resolveAlone is what resolve finds without an esbuild build, and known
-// is false where it would need one: an import that only esbuild resolves,
-// unless it has been asked of esbuild before.
-func (r *Resolver) resolveAlone(args api.OnResolveArgs) (file string, ok, known bool) {
-	return r.lookup(nil, args)
-}
-
-// lookup resolves args, through b where esbuild must; with no b, known is
-// false where it must.
-func (r *Resolver) lookup(b *api.PluginBuild, args api.OnResolveArgs) (file string, ok, known bool) {
+// resolve resolves args, through b where esbuild must. With no b, known is
+// false where esbuild must, unless it has been asked the same before.
+func (r *Resolver) resolve(b *api.PluginBuild, args api.OnResolveArgs) (file string, ok, known bool) {
 	p := args.Path
 	switch args.Kind {
 	case api.ResolveCSSImportRule, api.ResolveCSSURLToken, api.ResolveCSSComposesFrom:
@@ -158,33 +147,24 @@ func (r *Resolver) lookup(b *api.PluginBuild, args api.OnResolveArgs) (file stri
 	return "", false, true // a package, or a URL
 }
 
-// match is where p leads through Paths, as tsconfig.json's paths: a pattern
-// without * that is p, or else the one whose part before * is longest.
+// match is where p leads through Paths, as tsconfig.json's paths: the
+// targets of the pattern that p starts with the part before * of. Each of
+// Paths' patterns is a prefix and *, and no prefix starts another, so at
+// most one matches.
 func (r *Resolver) match(p string) ([]string, bool) {
-	if targets, ok := r.paths[p]; ok && !strings.Contains(p, "*") {
-		return targets, true
-	}
-	var star string
-	for pattern := range r.paths {
-		prefix, suffix, ok := strings.Cut(pattern, "*")
-		if !ok || !strings.HasPrefix(p, prefix) || !strings.HasSuffix(p[len(prefix):], suffix) {
+	for pattern, targets := range r.paths {
+		prefix, _, _ := strings.Cut(pattern, "*")
+		matched, ok := strings.CutPrefix(p, prefix)
+		if !ok {
 			continue
 		}
-		best, _, _ := strings.Cut(star, "*")
-		if star == "" || len(prefix) > len(best) || len(prefix) == len(best) && pattern < star {
-			star = pattern
+		found := make([]string, len(targets))
+		for i, target := range targets {
+			found[i] = filepath.Clean(filepath.FromSlash(strings.Replace(target, "*", matched, 1)))
 		}
+		return found, true
 	}
-	if star == "" {
-		return nil, false
-	}
-	prefix, suffix, _ := strings.Cut(star, "*")
-	matched := strings.TrimSuffix(p[len(prefix):], suffix)
-	targets := make([]string, len(r.paths[star]))
-	for i, target := range r.paths[star] {
-		targets[i] = filepath.Clean(filepath.FromSlash(strings.Replace(target, "*", matched, 1)))
-	}
-	return targets, true
+	return nil, false
 }
 
 // load finds the file or folder base names, for the import of args.

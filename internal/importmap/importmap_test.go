@@ -680,7 +680,7 @@ func TestWalkApp_Static(t *testing.T) {
 	entries, err := importmap.Entries(app)
 	require.NoError(t, err)
 
-	walked, err := importmap.WalkApp(t.Context(), wasmtest.Helper(t), compat.NewResolver(app), app, entries)
+	walked, err := importmap.WalkApp(t.Context(), wasmtest.Helper(t), compat.NewResolver(app), entries)
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{"pkg": true}, walked.Imports)
@@ -725,10 +725,10 @@ createRoot(document.body).render(<><App />{n}{all.x}</>);`,
 	}
 	for name, c := range compilers {
 		t.Run(name, func(t *testing.T) {
-			want, err := importmap.WalkApp(t.Context(), compileOnly{c}, compat.NewResolver(app), app, entries)
+			want, err := importmap.WalkApp(t.Context(), compileOnly{c}, compat.NewResolver(app), entries)
 			require.NoError(t, err)
 
-			got, err := importmap.WalkApp(t.Context(), c, compat.NewResolver(app), app, entries)
+			got, err := importmap.WalkApp(t.Context(), c, compat.NewResolver(app), entries)
 
 			require.NoError(t, err)
 			assert.Equal(t, want, got, "the bundler reads the files as the compiler compiles them")

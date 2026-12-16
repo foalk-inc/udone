@@ -343,7 +343,7 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	app, err := importmap.WalkApp(ctx, m.c, compat.NewResolver(m.appDir), m.appDir, entries)
+	app, err := importmap.WalkApp(ctx, m.c, compat.NewResolver(m.appDir), entries)
 	if err != nil {
 		return false, err
 	}

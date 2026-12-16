@@ -121,7 +121,7 @@ func rewriteInPlace(files *Resolver, file, code string, minify bool) (rewritten 
 		if ref.kind == dynamicImport {
 			args.Kind = api.ResolveJSDynamicImport
 		}
-		target, found, known := files.resolveAlone(args)
+		target, found, known := files.resolve(nil, args)
 		if !known {
 			return "", false, nil
 		}

@@ -265,7 +265,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		return nil, err
 	}
 	files := compat.NewResolver(appDir)
-	app, err := WalkApp(ctx, c, files, appDir, starts)
+	app, err := WalkApp(ctx, c, files, starts)
 	if err != nil {
 		return nil, err
 	}
@@ -808,8 +808,10 @@ type App struct {
 }
 
 // WalkApp finds what the app's own modules import, starting from entries,
-// resolving their imports with files. It needs no package files.
-func WalkApp(ctx context.Context, c compiler, files *compat.Resolver, appDir string, entries []string) (*App, error) {
+// resolving their imports with files, whose app it walks. It needs no
+// package files.
+func WalkApp(ctx context.Context, c compiler, files *compat.Resolver, entries []string) (*App, error) {
+	appDir := files.AppDir()
 	sheets, err := sheetEntries(appDir)
 	if err != nil {
 		return nil, err

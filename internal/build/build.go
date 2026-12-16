@@ -89,7 +89,7 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 		scripts, bundleErr = bundle(ctx, c, env, files, appDir, outDir, entries)
 	}
 	if bundleErr != nil || !scripts.covers(&made.Production) {
-		if err := walkedRecord(ctx, c, files, appDir, entries, made); err != nil {
+		if err := walkedRecord(ctx, c, files, entries, made); err != nil {
 			return nil, err
 		}
 	}
@@ -420,8 +420,8 @@ func builtRecord(appDir, lockID string, plugins []string) (*importmap.Record, []
 
 // walkedRecord checks that made covers every package the app's modules
 // import from entries, and every name they import from a barrel.
-func walkedRecord(ctx context.Context, c compiler, files *compat.Resolver, appDir string, entries []string, made *importmap.Record) error {
-	app, err := importmap.WalkApp(ctx, c, files, appDir, entries)
+func walkedRecord(ctx context.Context, c compiler, files *compat.Resolver, entries []string, made *importmap.Record) error {
+	app, err := importmap.WalkApp(ctx, c, files, entries)
 	if err != nil {
 		return err
 	}
