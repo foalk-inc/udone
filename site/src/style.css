@@ -572,6 +572,32 @@ code {
   font-size: 1.1rem;
 }
 
+/* ---------- Milestones ---------- */
+.milestone-heading {
+  margin: 0 0 1rem;
+  font-size: 1.5rem;
+  letter-spacing: -0.02em;
+}
+
+.milestone-items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 1.5rem;
+  max-width: 46rem;
+}
+
+.milestone-items h3 {
+  margin: 0 0 0.35rem;
+  font-size: 1.1rem;
+}
+
+.milestone-items p {
+  margin: 0;
+  color: var(--text-dim);
+}
+
 /* ---------- Feature cards ---------- */
 .features {
   margin: 2.5rem 0 0;
