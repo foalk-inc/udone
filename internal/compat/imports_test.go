@@ -226,6 +226,21 @@ func TestImports_Rewrite_LinkDirEscapeDeep(t *testing.T) {
 	assert.ErrorContains(t, err, "outside src")
 }
 
+// An app reached through a link is the app, though esbuild names its files
+// by their real paths (#350).
+func TestImports_Rewrite_ThroughALink(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(testApp(t), link); err != nil {
+		t.Skip("cannot make a link here:", err)
+	}
+
+	got, err := Rewrite(link, "src/main.tsx", `import "./App"; import "/src/lib/utils";`, false)
+
+	require.NoError(t, err)
+	assert.Contains(t, got, `import "./App.tsx";`)
+	assert.Contains(t, got, `import "./lib/utils.ts";`)
+}
+
 // What the compiler left for the build to decide stays: esbuild must not
 // answer process.env.NODE_ENV itself, and a minified module stays minified.
 func TestImports_Rewrite_Production(t *testing.T) {

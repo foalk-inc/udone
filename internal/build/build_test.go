@@ -167,6 +167,31 @@ func TestBuild_Languages(t *testing.T) {
 	assert.Contains(t, string(page), `src="./`+script+`"`)
 }
 
+// An app reached through a link is the app, though esbuild names its files
+// by their real paths (#350).
+func TestBuild_ThroughALink(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":   testPage,
+		"src/main.tsx": `import { double } from "./util.ts"; console.log(double(2));`,
+		"src/util.ts":  `export const double = (n: number): number => n * 2;`,
+	})
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(app, link); err != nil {
+		t.Skip("cannot make a link here:", err)
+	}
+	made, err := importmap.Read(filepath.Join(link, "js.importmap.json"))
+	require.NoError(t, err)
+	out := filepath.Join(link, "dist")
+
+	_, err = Build(ctx, jsx.Compiler{ImportSource: "react", Production: true}, nil, link, out, packageTree(t, link, nil), "", made.Lock, made.Plugins)
+
+	require.NoError(t, err)
+	_, main := readHashed(t, out, "src/main.js")
+	assert.Contains(t, main, "*2", "util.ts is bundled into main")
+}
+
 // React's JSX the bundle compiles itself, but for the modules it rewrites.
 func TestBuild_React(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
