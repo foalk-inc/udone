@@ -336,11 +336,11 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 
 // copier writes the files of the app that the page refers to.
 type copier struct {
-	ctx            context.Context
-	styles         styleCompiler
-	env            viteenv.Env
+	ctx    context.Context
+	styles styleCompiler
+	env    viteenv.Env
 	// sheetImports points a sheet's @imports of packages' sheets at their files.
-	sheetImports func(name string, css []byte) ([]byte, error)
+	sheetImports   func(name string, css []byte) ([]byte, error)
 	appDir, outDir string
 	app            fs.FS
 	// written holds each file written, relative to the output, with the app
