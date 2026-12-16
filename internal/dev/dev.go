@@ -196,7 +196,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	page := s.page(prefix)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		rel := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
-		if rel != "" && rel != "." && (!compat.HiddenAppPath(rel) || reach.WellKnown(rel)) {
+		if rel != "" && rel != "." && !reach.Hidden(rel) {
 			if info, err := fs.Stat(s.app, rel); err == nil && !info.IsDir() {
 				if !s.referred(rel) {
 					s.notServed(w, rel)

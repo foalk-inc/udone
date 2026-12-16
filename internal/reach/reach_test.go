@@ -96,7 +96,7 @@ func TestHTML(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got := HTML("index.html", []byte(tt.page))
+			got, _ := htmlRefs("index.html", []byte(tt.page))
 
 			assert.ElementsMatch(t, tt.want, got)
 		})
@@ -161,7 +161,9 @@ func TestOf(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.ElementsMatch(t, tt.want, Of(tt.rel, []byte(tt.content)))
+			got, _ := of(tt.rel, kindOf(tt.rel), []byte(tt.content))
+
+			assert.ElementsMatch(t, tt.want, got)
 		})
 	}
 }
@@ -333,7 +335,7 @@ func TestLoads(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tt.want, Loads([]byte(tt.page)))
+			assert.Equal(t, tt.want, loads([]byte(tt.page)))
 		})
 	}
 }
@@ -376,11 +378,15 @@ func TestMissingLinks(t *testing.T) {
 		"a module the page does not load as a script": {
 			page: `<script type="module" src="/src/main.tsx"></script><link rel="modulepreload" href="/src/main.tsx">` +
 				`<link rel="modulepreload" href="/src/lazy.tsx"><link rel="modulepreload" href="/src/plain.js">`,
-			want: []string{`M index.html links /src/lazy.tsx, which build bundles into the page's module scripts and does not write as a file of its own: import it from a module, or load it with <script type="module">`},
+			want: []string{`M index.html links /src/lazy.tsx, which build bundles into the page's module scripts and does not write as a file of its own: import it from a module, or load it with <script type="module" src="/src/lazy.tsx">`},
+		},
+		"a module script by a URL build does not bundle": {
+			page: `<script type="module" src="/src/main.tsx"></script><script type="module" src="./src/lazy.tsx"></script><script type=module src="/src/plain.js"></script>`,
+			want: []string{`M index.html links ./src/lazy.tsx, which build bundles into the page's module scripts and does not write as a file of its own: import it from a module, or load it with <script type="module" src="/src/lazy.tsx">`},
 		},
 		"a module loaded as a classic script": {
 			page: `<script src="/src/main.tsx"></script>`,
-			want: []string{`M index.html links /src/main.tsx, which build bundles into the page's module scripts and does not write as a file of its own: import it from a module, or load it with <script type="module">`},
+			want: []string{`M index.html links /src/main.tsx, which build bundles into the page's module scripts and does not write as a file of its own: import it from a module, or load it with <script type="module" src="/src/main.tsx">`},
 		},
 		"a directory": {
 			page: `<link rel="stylesheet" href="/src">`,

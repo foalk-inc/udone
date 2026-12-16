@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/tdewolff/parse/v2"
 	"github.com/tdewolff/parse/v2/css"
 	"github.com/tdewolff/parse/v2/html"
@@ -66,7 +67,15 @@ func WellKnown(rel string) bool {
 	return true
 }
 
-// kind is how Of reads a file for what it refers to.
+// Hidden reports whether the app file at rel stays out of the page: build
+// never writes it and dev never serves it, whatever names it. That is what
+// udone and the tools before it read (compat.HiddenAppPath), but for the
+// well-known files, though .well-known starts with a dot.
+func Hidden(rel string) bool {
+	return compat.HiddenAppPath(rel) && !WellKnown(rel)
+}
+
+// kind is how of reads a file for what it refers to.
 type kind int
 
 const (
@@ -77,7 +86,7 @@ const (
 	kindRobots
 )
 
-// kindOf is how Of reads the file at rel, by its name: a page or style sheet
+// kindOf is how of reads the file at rel, by its name: a page or style sheet
 // by its extension, whatever its case, a manifest by .webmanifest or the name
 // manifest.json, and robots.txt. A page's <link rel="manifest"> makes a file
 // a manifest whatever its name, which Walk knows.
@@ -99,16 +108,10 @@ func kindOf(rel string) kind {
 	return kindOther
 }
 
-// Of returns the files that the file at rel, holding content, refers to: an
-// HTML page's, a style sheet's, a web app manifest's (.webmanifest or
-// manifest.json) and robots.txt's sitemaps. Other files refer to none.
-func Of(rel string, content []byte) []string {
-	files, _ := of(rel, kindOf(rel), content)
-	return files
-}
-
-// of is Of, reading the file as k, and the files of those that a page links
-// as its web app manifests.
+// of returns the files that the file at rel, holding content and read as k,
+// refers to: an HTML page's, a style sheet's, a web app manifest's and
+// robots.txt's sitemaps; other files refer to none. manifests are those of
+// files that a page links as its web app manifests.
 func of(rel string, k kind, content []byte) (files, manifests []string) {
 	switch k {
 	case kindPage:
@@ -126,7 +129,7 @@ func of(rel string, k kind, content []byte) (files, manifests []string) {
 // A File is what Walk's visit gives of a file.
 type File struct {
 	// Content is what the file holds, as the output has it, which Walk reads
-	// for what it refers to (Of) if Walk asked to read it. nil is a file
+	// for what it refers to (of) if Walk asked to read it. nil is a file
 	// that is not there, or is not read.
 	Content []byte
 	// Refs, if not nil, are the files it refers to, which the caller found
@@ -217,18 +220,12 @@ func Glob(app fs.FS, pattern string) ([]string, error) {
 // a list of URLs, each with a size.
 var urlAttributes = []string{"src", "href", "xlink:href", "poster", "data", "srcset", "imagesrcset", "content"}
 
-// HTML returns the files that the page at rel refers to: the URLs in its
+// htmlRefs returns the files that the page at rel refers to: the URLs in its
 // elements' attributes, such as src, href and srcset, and in its <style>
 // elements and style attributes. A <meta> that names an image, as og:image
 // must, does so by an absolute URL, so an absolute URL in a <meta>'s content
-// names the file at its path, whatever the host.
-func HTML(rel string, page []byte) []string {
-	files, _ := htmlRefs(rel, page)
-	return files
-}
-
-// htmlRefs is HTML, and the files of those that the page links with
-// <link rel="manifest">.
+// names the file at its path, whatever the host. manifests are those of the
+// files that the page links with <link rel="manifest">.
 func htmlRefs(rel string, page []byte) (found, manifests []string) {
 	add := func(u string) {
 		if file, ok := Resolve(rel, u); ok {

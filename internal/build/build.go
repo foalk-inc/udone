@@ -406,7 +406,7 @@ func (c *copier) copy(name string) (reach.File, error) {
 	if _, ok := c.written[name]; ok || strings.HasPrefix(name, udone+"/") {
 		return reach.File{}, nil
 	}
-	if compat.HiddenAppPath(name) && !reach.WellKnown(name) {
+	if reach.Hidden(name) {
 		return reach.File{}, nil
 	}
 	file := filepath.Join(c.appDir, filepath.FromSlash(name))
