@@ -34,8 +34,14 @@ func TestMap_Head(t *testing.T) {
 			"old":        "old@1.0.0/index.js",
 			"old/client": "old@1.0.0/client.js",
 		},
-		Integrity: map[string]string{"greet@1.0.0/index.js": "sha384-x"},
-		CommonJS:  []string{"old", "old/client"},
+		Integrity: map[string]string{
+			"greet@1.0.0/index.js":    "sha384-x",
+			"greet@1.0.0/font.woff2":  "sha384-f",
+			"greet@1.0.0/style.css":   "sha384-s",
+			"greet@1.0.0/data.json":   "sha384-d",
+			"greet@1.0.0/icons/a.SVG": "sha384-a",
+		},
+		CommonJS: []string{"old", "old/client"},
 	}
 
 	got, err := made.Head(below("https://cdn.test/npm/"), below("/@udone/"), "development")
@@ -51,8 +57,12 @@ func TestMap_Head(t *testing.T) {
 			"old": "/@udone/cjs/old.js",
 			"old/client": "/@udone/cjs/old/client.js"
 		},
-		"integrity": {"https://cdn.test/npm/greet@1.0.0/index.js": "sha384-x"}
-	}`, mapJSON)
+		"integrity": {
+			"https://cdn.test/npm/greet@1.0.0/index.js": "sha384-x",
+			"https://cdn.test/npm/greet@1.0.0/style.css": "sha384-s",
+			"https://cdn.test/npm/greet@1.0.0/data.json": "sha384-d"
+		}
+	}`, mapJSON, "an asset, which loads as no module, has no integrity in the map")
 	assert.NotContains(t, got, "process", "no package needs the shim")
 }
 
@@ -62,7 +72,7 @@ func TestMap_Head_Process(t *testing.T) {
 	got, err := made.Head(below("https://cdn.test/npm/"), below("/@udone/"), "development")
 
 	require.NoError(t, err)
-	assert.Equal(t, `<script type="importmap">{"imports":{},"integrity":{}}</script>`+
+	assert.Equal(t, `<script type="importmap">{"imports":{}}</script>`+
 		`<script>globalThis.process = { env: { NODE_ENV: "development" } };</script>`, got)
 }
 

@@ -328,6 +328,14 @@ func (p Production) Compile(ctx context.Context, name string, source []byte) (st
 	return p.helper.compileSource(ctx, name, source, true)
 }
 
+// CacheKey is all that Compile's output depends on besides the file's name
+// and source and the version of esbuild: the module, by the hash of its
+// bytes, and the options esbuild minifies its output with. The development
+// compiler has none: a dev server compiles each file when it is asked for.
+func (p Production) CacheKey() string {
+	return fmt.Sprintf("solid %s production %#v", p.helper.id, transformOptions("x.tsx", true))
+}
+
 // compileSource sends one file to the compiler. A file already sent is not
 // abandoned on cancellation, since its answer must still be read before the
 // next file.
@@ -373,12 +381,18 @@ func (h *Helper) compileSource(ctx context.Context, name string, source []byte, 
 	if status != "ok" {
 		return "", errors.New(string(body))
 	}
-	result := api.Transform(string(body), api.TransformOptions{
-		Loader: api.LoaderTS, Format: api.FormatDefault, Sourcefile: name,
-		MinifyWhitespace: production, MinifyIdentifiers: production, MinifySyntax: production,
-	})
+	result := api.Transform(string(body), transformOptions(name, production))
 	if len(result.Errors) > 0 {
 		return "", errors.New(result.Errors[0].Text)
 	}
 	return string(result.Code), nil
+}
+
+// transformOptions are the esbuild options that the module's output for name
+// is finished with: its types dropped and, for production, minified.
+func transformOptions(name string, production bool) api.TransformOptions {
+	return api.TransformOptions{
+		Loader: api.LoaderTS, Format: api.FormatDefault, Sourcefile: name,
+		MinifyWhitespace: production, MinifyIdentifiers: production, MinifySyntax: production,
+	}
 }

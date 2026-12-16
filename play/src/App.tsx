@@ -5,6 +5,7 @@ import FileTree from "./FileTree.tsx";
 import { defaultOpenFile, templates } from "./presets.ts";
 import { decodeShareHash, encodeShareHash } from "./share.ts";
 import { FRAMEWORK_LABELS, TemplateCards } from "./TemplateCards.tsx";
+import logo from "./logo.svg";
 import { buildZip } from "./zip.ts";
 
 type InspectorTab = "preview" | "output" | "importmap";
@@ -531,7 +532,7 @@ export default function App() {
               goHome();
             }}
           >
-            <img class="brand-logo" src="/logo.svg" alt="udone" width="1299" height="484" />
+            <img class="brand-logo" src={logo} alt="udone" width="1299" height="484" />
             <span class="pill">Play</span>
           </a>
           <Show when={view() === "ide"}>
