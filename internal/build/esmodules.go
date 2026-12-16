@@ -342,8 +342,9 @@ func esModule(module string, joined []string, codes map[string][]byte, made *imp
 
 // wrapperModule bundles the wrapper b with the files joined to it, from their
 // code in codes; files are the files it imports, by specifier, as
-// wrapperFiles gives them before the map names the joined ones no more. The wrapper is not below the package files, so it imports
-// any other file of the record by a specifier, which it adds to the map. The
+// wrapperFiles gives them before the map names the joined ones no more. The
+// wrapper is not below the package files, so it imports any other file of
+// the record by a specifier, which it adds to the map. The
 // files' legal comments go once each at the end: a package's icons each
 // carry the same.
 func wrapperModule(specifier string, b importmap.Barrel, files map[string]string, joined []string, codes map[string][]byte, made *importmap.Map, sh *shape) ([]byte, error) {
