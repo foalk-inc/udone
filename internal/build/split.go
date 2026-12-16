@@ -197,14 +197,14 @@ type splitPlan struct {
 // it runs them as it did before; if the entry awaits at the top, all but the
 // entry are a second file, which the entry imports first. Each module only
 // an import() reaches, a lazy one, belongs to the import()s whose modules
-// reach it, its users. Lazy modules make chunks as lazyChunks divides them,
-// mostly of the same users, with sizes, the size of each module's code: each
-// import() runs its chunks whole, one after another, which runs the modules
-// that are not quiet in the order they would run unbundled, and every module
-// after those it imports. The chunk of a module an import() starts imports,
-// first, the chunks that run before its own; one with other users too is
-// started by a chunk of its own that imports them all.
-func plan(meta *metaInputs, entry string, awaits, quiet map[string]bool, sizes map[string]int) (*splitPlan, bool) {
+// reach it, its users. Lazy modules with the same users make chunks as
+// lazyChunks divides them: each import() runs its chunks whole, one after
+// another, which runs the modules that are not quiet in the order they would
+// run unbundled, and every module after those it imports. The chunk of a
+// module an import() starts imports, first, the chunks that run before its
+// own; one with other users too is started by a chunk of its own that
+// imports them all.
+func plan(meta *metaInputs, entry string, awaits, quiet map[string]bool) (*splitPlan, bool) {
 	page := meta.order(entry, nil)
 	inPage := map[string]bool{}
 	for _, key := range page {
@@ -283,28 +283,7 @@ func plan(meta *metaInputs, entry string, awaits, quiet map[string]bool, sizes m
 	for key := range users {
 		deps[key] = slices.DeleteFunc(meta.imports(key, "import-statement"), func(dep string) bool { return inPage[dep] })
 	}
-	packages := func(key string) []string {
-		var found []string
-		for _, imp := range meta.Inputs[key].Imports {
-			if imp.External && imp.Kind == "import-statement" {
-				found = append(found, imp.Path)
-			}
-		}
-		return found
-	}
-	g := lazyGraph{orders: orders, users: users, deps: deps, quiet: quiet, sizes: sizes, packages: map[string][]string{}, loaded: map[string]map[string]bool{}}
-	for key := range users {
-		g.packages[key] = packages(key)
-	}
-	for _, start := range lazy {
-		g.loaded[start] = map[string]bool{}
-		for _, key := range slices.Concat(page, orders[start]) {
-			for _, p := range packages(key) {
-				g.loaded[start][p] = true
-			}
-		}
-	}
-	chunks, runs := lazyChunks(g)
+	chunks, runs := lazyChunks(orders, users, deps, quiet)
 	for _, modules := range chunks {
 		made.chunks = append(made.chunks, chunk{stem: builtName(modules[len(modules)-1]), modules: modules, reexport: -1})
 		for _, key := range modules {
@@ -816,11 +795,7 @@ func split(ctx context.Context, c compiler, loads bool, env viteenv.Env, appDir,
 	if err != nil {
 		return false, err
 	}
-	sizes := map[string]int{}
-	for key, m := range compiled {
-		sizes[key] = len(m.code)
-	}
-	p, ok := plan(meta, entry, made.awaits, quietModules(meta, entry, made.awaits[entry], compiled), sizes)
+	p, ok := plan(meta, entry, made.awaits, quietModules(meta, entry, made.awaits[entry], compiled))
 	if !ok {
 		return false, nil
 	}
