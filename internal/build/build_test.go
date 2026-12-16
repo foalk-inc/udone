@@ -980,7 +980,7 @@ func TestBuild_SheetImportsPackageSheet(t *testing.T) {
 		"in the record": {style: `@import "./base/fonts.css"; @import "greet/style.css"; p { color: red }`},
 		"not in the record": {
 			style: `@import "other/style.css";`,
-			err:   `src/style.css imports "other/style.css", which js.importmap.json does not list as a style sheet; run udone tidy`,
+			err:   `src/style.css imports "other/style.css", which is neither a file beside it nor a style sheet in js.importmap.json; if it is a package's, run udone tidy`,
 		},
 	}
 	for name, tt := range tests {
