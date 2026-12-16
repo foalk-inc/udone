@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Several udone commands started at once with an empty cache, such as `udone dev` and `udone build` side by side, all start. On Windows, one could fail with `Access is denied` while another wrote the same compiled Solid compiler to the cache; a command that cannot write or read that cache now compiles the Solid compiler without it.
 - A page `build` wrote loads on hosts that redirect a URL with `@` to its percent-encoded form, as Cloudflare does; React rendered nothing there, loaded twice. The output has no `@` in its paths: udone's files are below `udone/`, not `@udone/`, and each package below `udone/npm/<hash>/` as `react/19.3.1/` or `radix-ui/react-dialog/1.1.0/`. Serve `udone/*` as the hashed files. A package's own file with `@` in its name, such as `logo@2x.png`, keeps it.
 - A string in your app's code equal to a package's name, such as the class name `"lucide"` beside named imports from `lucide`, no longer counts as using the whole package: only `import * as`, `export * from`, `import()` and `require()` do. `tidy` and `build` no longer warn that the app uses it as a whole, and `build` ships just the files of the names the app imports, not all 2,193 of lucide's.
 - `tidy`'s list of the plugins an app needs names the app's file that imports a CommonJS package, such as `src/Counter.tsx`, instead of a path relative to the directory udone ran in.
