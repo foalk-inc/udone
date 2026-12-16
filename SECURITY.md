@@ -23,8 +23,8 @@ In scope is what udone promises to keep safe:
   [Supply chain](https://docs.udone.dev/supply-chain). A package file that
   reaches the page without the check that page names is a vulnerability.
 - Package code running on your machine. udone runs no install scripts and no
-  other code of a package, only in the browser as part of your app
-  ([What udone does](https://docs.udone.dev/scope)).
+  other code of a package there: package code runs only in the browser, as
+  part of your app ([What udone does](https://docs.udone.dev/scope)).
 - `udone dev` serving a file it should not, such as `.env`, `.git` or a file
   outside the app.
 - The installers and `udone upgrade` installing a binary that does not match
