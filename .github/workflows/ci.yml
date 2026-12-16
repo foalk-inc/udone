@@ -163,6 +163,7 @@ jobs:
               --user-data-dir="$RUNNER_TEMP/chrome" --enable-logging=stderr --v=0 \
               --virtual-time-budget=10000 --dump-dom http://127.0.0.1:8765/ \
               > "$RUNNER_TEMP/dom.html" 2> "$RUNNER_TEMP/chrome.log"
+            echo "$1: $(wc -c < "$RUNNER_TEMP/dom.html") bytes, fallback $(grep -c 'class="fallback"' "$RUNNER_TEMP/dom.html" || true)" # TEMP
             kill $!
             wait $! || true
             if grep 'CONSOLE.*Uncaught' "$RUNNER_TEMP/chrome.log"; then
@@ -181,6 +182,7 @@ jobs:
             fi
           }
           find "$RUNNER_TEMP/site" -name "*.js" -delete # TEMP: a site whose app never runs
+          find "$RUNNER_TEMP/site" -name "*.js" | wc -l; grep -c fallback "$RUNNER_TEMP/site/index.html" || true # TEMP
           for app in react preact solid demo-react demo-preact demo-solid site docs play; do
             render "$RUNNER_TEMP/$app"
           done
