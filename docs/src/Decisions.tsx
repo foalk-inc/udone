@@ -78,8 +78,8 @@ const records = [
   {
     number: 13,
     discussion: 247,
-    title: "Conventions taken on their merits; no aliases, no public/",
-    body: "udone takes up a convention when it is the only way, or a good way on its own, not because Vite does it. Imports are relative or start at the app's root (/src/...); no aliases, and no tsconfig.json read. Assets live beside what uses them or in a package that exports them; fixed-URL files sit beside index.html.",
+    title: "Conventions taken on their merits; @/ is src/, no other aliases, no public/",
+    body: "udone takes up a convention when it is the only way, or a good way on its own, not because Vite does it. Imports are relative, from src through @/, which needs nothing declared, or from the app's root (/src/...); no other aliases, and no tsconfig.json read. Assets live beside what uses them or in a package that exports them; fixed-URL files sit beside index.html.",
   },
   {
     number: 14,
@@ -92,6 +92,12 @@ const records = [
     discussion: 249,
     title: "Dependencies are source:range; sources are declared",
     body: "npm without a prefix, jsr: and file:, keyed by the package's own name. udone never guesses a registry. Code shared between apps is a local package, imported by its name.",
+  },
+  {
+    number: 16,
+    discussion: 304,
+    title: "No @ in the paths build writes",
+    body: "udone's files go below udone/, and a package below udone/npm/<hash>/ as name/version/, so a built page means the same on every host, whatever it does with @. A package's own file keeps its name, and the page asks for it as the package does. dev keeps /@udone/, which no host serves.",
   },
 ] as const;
 

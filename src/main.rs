@@ -50,7 +50,10 @@ fn parse_header(header: &str) -> Option<(&str, usize, bool)> {
         Some("production") => true,
         Some(_) => return None,
     };
-    fields.next().is_none().then_some((filename, len, production))
+    fields
+        .next()
+        .is_none()
+        .then_some((filename, len, production))
 }
 
 fn main() -> io::Result<()> {
@@ -100,12 +103,21 @@ mod tests {
     #[test]
     fn parse_header_reads_the_mode() {
         assert_eq!(parse_header("A.tsx\t12"), Some(("A.tsx", 12, false)));
-        assert_eq!(parse_header("A.tsx\t12\tproduction"), Some(("A.tsx", 12, true)));
+        assert_eq!(
+            parse_header("A.tsx\t12\tproduction"),
+            Some(("A.tsx", 12, true))
+        );
     }
 
     #[test]
     fn parse_header_rejects_the_rest() {
-        for header in ["", "A.tsx", "A.tsx\tx", "A.tsx\t12\tdev", "A.tsx\t12\tproduction\tx"] {
+        for header in [
+            "",
+            "A.tsx",
+            "A.tsx\tx",
+            "A.tsx\t12\tdev",
+            "A.tsx\t12\tproduction\tx",
+        ] {
             assert_eq!(parse_header(header), None, "{header:?}");
         }
     }

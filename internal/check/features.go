@@ -34,6 +34,9 @@ func features(ctx context.Context, program *compiler.Program, app string, d *bas
 		text := []byte(file.Text())
 		var visit ast.Visitor
 		visit = func(n *ast.Node) bool {
+			if ast.IsJsxOpeningLikeElement(n) {
+				uses = append(uses, jsxElementUses(d, name, file, text, n)...)
+			}
 			if ast.IsJsxAttribute(n) {
 				uses = append(uses, jsxStyleUses(d, name, file, text, n)...)
 			}
@@ -53,12 +56,13 @@ func features(ctx context.Context, program *compiler.Program, app string, d *bas
 }
 
 // FeatureAt returns the status of the feature of the web platform that the
-// identifier at pos in file uses, or the CSS of a JSX style attribute at pos
-// names, if any, for an editor to show on hover.
+// identifier at pos in file uses, or that the JSX at pos names, such as the
+// element <dialog> or the CSS of a style attribute, if any, for an editor to
+// show on hover.
 // program is the app's, as Check or a language server builds it; pos is a
 // byte offset into file's text.
 func FeatureAt(ctx context.Context, program *compiler.Program, file *ast.SourceFile, pos int, d *baseline.Data) (baseline.Status, bool) {
-	if s, ok := styleAt(file, pos, d); ok {
+	if s, ok := jsxAt(file, pos, d); ok {
 		return s, true
 	}
 	id := astnav.GetTouchingPropertyName(file, pos)
@@ -70,23 +74,30 @@ func FeatureAt(ctx context.Context, program *compiler.Program, file *ast.SourceF
 	return finder{program: program, checker: c, data: d}.status(id)
 }
 
-// styleAt returns the status of the feature of CSS at pos in a JSX style
-// attribute of file, such as containerType or "inline-size" in
-// style={{containerType: "inline-size"}}: the use of jsxStyleUses whose
-// name pos touches, its start or just after its end, as for an identifier.
-func styleAt(file *ast.SourceFile, pos int, d *baseline.Data) (baseline.Status, bool) {
-	attr := astnav.GetTokenAtPosition(file, pos)
-	for attr != nil && !ast.IsJsxAttribute(attr) {
-		if ast.IsJsxOpeningLikeElement(attr) || ast.IsSourceFile(attr) {
+// jsxAt returns the status of the feature at pos in the opening tag of a JSX
+// element of file: the use of jsxElementUses or of jsxStyleUses whose name
+// pos touches, its start or just after its end, as for an identifier, such
+// as dialog in <dialog>, or containerType or "inline-size" in
+// style={{containerType: "inline-size"}}.
+func jsxAt(file *ast.SourceFile, pos int, d *baseline.Data) (baseline.Status, bool) {
+	tag := astnav.GetTokenAtPosition(file, pos)
+	for tag != nil && !ast.IsJsxOpeningLikeElement(tag) {
+		if ast.IsSourceFile(tag) {
 			return baseline.Status{}, false
 		}
-		attr = attr.Parent
+		tag = tag.Parent
 	}
-	if attr == nil {
+	if tag == nil {
 		return baseline.Status{}, false
 	}
 	text := file.Text()
-	for _, u := range jsxStyleUses(d, "", file, []byte(text), attr) {
+	uses := jsxElementUses(d, "", file, []byte(text), tag)
+	for _, attr := range tag.Attributes().AsJsxAttributes().Properties.Nodes {
+		if ast.IsJsxAttribute(attr) {
+			uses = append(uses, jsxStyleUses(d, "", file, []byte(text), attr)...)
+		}
+	}
+	for _, u := range uses {
 		start := scanner.GetECMAPositionOfLineAndUTF16Character(file, u.Line-1, core.UTF16Offset(u.Col-1))
 		if start < len(text) && (text[start] == '"' || text[start] == '\'' || text[start] == '`') {
 			start++ // a property named by a string: "container-type"
