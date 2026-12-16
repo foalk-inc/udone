@@ -45,8 +45,9 @@ type lockPackage struct {
 // lockAnswer is what the resolver answers to a frozen resolve of reqs
 // ("name@range") with lock, or ok false if it cannot tell: the lock is not
 // as the resolver writes it, does not match reqs, or a range is not one it
-// knows how the resolver writes.
-func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte, ok bool) {
+// knows how the resolver writes. jsrRegistry is JSR's registry, as the
+// resolver is told it.
+func lockAnswer(reqs []string, lock []byte, jsrRegistry string) (packages []Package, written []byte, ok bool) {
 	text := strings.ReplaceAll(string(lock), "\r\n", "\n")
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.DisallowUnknownFields()
@@ -134,6 +135,16 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 			return nil, nil, false
 		}
 		seen[name+"@"+version] = true
+		// The resolver writes a tarball only for a package of JSR's registry,
+		// and takes back only one on that registry; any other lock it
+		// rewrites, or refuses with what to do.
+		if strings.HasPrefix(name, JSRScope) {
+			if p.Tarball == nil || !strings.HasPrefix(*p.Tarball, jsrRegistry) {
+				return nil, nil, false
+			}
+		} else if p.Tarball != nil {
+			return nil, nil, false
+		}
 		var pkg Package
 		pkg.ID, pkg.Name, pkg.Version = id, name, version
 		pkg.Dist.Tarball = defaultTarball(name, version)

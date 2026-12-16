@@ -81,7 +81,7 @@ func FuzzLockAnswer_AsResolver(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, reqs, lock string) {
 		list := strings.Split(reqs, "\n")
-		packages, written, ok := lockAnswer(list, []byte(lock))
+		packages, written, ok := lockAnswer(list, []byte(lock), Public.JSR)
 		if !ok {
 			return // the resolver answers
 		}

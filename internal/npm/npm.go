@@ -103,7 +103,7 @@ func NewClient(registries Registries, r resolver, minAge time.Duration, kept str
 // already satisfy reqs; frozen forbids that.
 func (c *Client) Resolve(ctx context.Context, reqs []string, lock []byte, frozen bool) ([]Package, []byte, error) {
 	if frozen && lock != nil {
-		if packages, written, ok := lockAnswer(reqs, lock); ok {
+		if packages, written, ok := lockAnswer(reqs, lock, c.registries.JSR); ok {
 			c.log.Info("resolved", "packages", len(packages), "rounds", 0, "documents", 0)
 			return packages, written, nil
 		}
