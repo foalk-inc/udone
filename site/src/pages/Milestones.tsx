@@ -282,7 +282,6 @@ export default function Milestones() {
           <a href={`${repo}/discussions`}>Discussions</a>.
         </p>
       </section>
-      <div class="milestones-end" />
     </>
   );
 }

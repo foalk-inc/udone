@@ -783,7 +783,7 @@ code {
 }
 
 .road-more {
-  margin: 3rem 0 0;
+  margin: 3rem 0 6rem;
   color: var(--text-dim);
 }
 
@@ -804,10 +804,6 @@ code {
 
 .road-link::after {
   content: " \2192";
-}
-
-.milestones-end {
-  height: 6rem;
 }
 
 @media (min-width: 40rem) {
