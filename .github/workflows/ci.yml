@@ -26,7 +26,11 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-${{ runner.os }}-1.95-${{ hashFiles('Cargo.lock') }}
-      - run: rustup toolchain install 1.95 --profile minimal --target wasm32-wasip1
+      - run: rustup toolchain install 1.95 --profile minimal --target wasm32-wasip1 --component rustfmt,clippy
+      - name: Format
+        run: cargo +1.95 fmt --check
+      - name: Lint
+        run: cargo +1.95 clippy --locked --target wasm32-wasip1 --all-targets -- -D warnings
       # Tests run as WASM, the way the code is used, with wazero as the runner.
       - name: Test
         env:
@@ -148,6 +152,41 @@ jobs:
           done
           "$RUNNER_TEMP/udone" build -out "$RUNNER_TEMP/play" play
           test -z "$(git status --porcelain)"
+      # Catches what only a browser sees, such as a module that loads twice (#242).
+      - name: the built apps render in a browser, without an uncaught error
+        run: |
+          # Each app has a port of its own: on one, later apps were given an
+          # earlier one's page.
+          port=8765
+          render() {
+            port=$((port + 1))
+            python3 -m http.server "$port" --bind 127.0.0.1 --directory "$1" >/dev/null 2>&1 &
+            curl --fail --silent --retry 20 --retry-connrefused --retry-delay 1 --output /dev/null "http://127.0.0.1:$port/"
+            # --no-sandbox: the runner's Ubuntu does not let Chrome make its sandbox.
+            google-chrome --headless --no-sandbox \
+              --user-data-dir="$RUNNER_TEMP/chrome" --enable-logging=stderr --v=0 \
+              --virtual-time-budget=10000 --dump-dom "http://127.0.0.1:$port/" \
+              > "$RUNNER_TEMP/dom.html" 2> "$RUNNER_TEMP/chrome.log"
+            kill $!
+            wait $! || true
+            if grep 'CONSOLE.*Uncaught' "$RUNNER_TEMP/chrome.log"; then
+              echo "::error::$1 throws when it loads"
+              return 1
+            fi
+            # The site's #root holds plain HTML for readers without JavaScript,
+            # which the app replaces.
+            if grep -q 'class="fallback"' "$RUNNER_TEMP/dom.html"; then
+              echo "::error::$1 still shows its fallback: the app did not run"
+              return 1
+            fi
+            if ! grep -Eq 'id="root"[^>]*>[[:space:]]*<' "$RUNNER_TEMP/dom.html"; then
+              echo "::error::$1 renders nothing in #root"
+              return 1
+            fi
+          }
+          for app in react preact solid demo-react demo-preact demo-solid site docs play; do
+            render "$RUNNER_TEMP/$app"
+          done
       - name: tidy keeps the committed package.json and lock
         run: |
           for app in examples/*/; do

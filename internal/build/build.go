@@ -439,9 +439,10 @@ func walkedRecord(ctx context.Context, c compiler, files *compat.Resolver, appDi
 	return nil
 }
 
-// skipped reports whether rel, relative to the app, stays out of the output.
+// skipped reports whether rel, relative to the app, stays out of the output:
+// udone's own files and the tests.
 func skipped(rel string) bool {
-	return compat.HiddenAppPath(filepath.ToSlash(rel))
+	return compat.HiddenAppPath(filepath.ToSlash(rel)) || compat.IsTest(filepath.ToSlash(rel))
 }
 
 // clearOut empties outDir when it is inside the app. One outside the app may

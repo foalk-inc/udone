@@ -279,3 +279,11 @@ func TestParseManifest_Invalid(t *testing.T) {
 
 	assert.ErrorContains(t, err, "package.json")
 }
+
+func TestParseManifest_ProxyAsViteWritesIt(t *testing.T) {
+	m, err := npm.ParseManifest([]byte(`{"udone":{"proxy":{"/api":{"target":"http://127.0.0.1:8080","changeOrigin":true},"/ws":"http://127.0.0.1:8081"}}}`))
+	require.NoError(t, err, "dev reads each prefix's value, a string or Vite's object")
+
+	assert.JSONEq(t, `{"target":"http://127.0.0.1:8080","changeOrigin":true}`, string(m.Udone.Proxy["/api"]))
+	assert.JSONEq(t, `"http://127.0.0.1:8081"`, string(m.Udone.Proxy["/ws"]))
+}
