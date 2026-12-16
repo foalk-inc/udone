@@ -268,7 +268,7 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 					return asWritten, fmt.Errorf("imports %q, which is outside src: only what is under src is served", args.Path)
 				}
 				if IsTest(filepath.ToSlash(inApp)) {
-					return asWritten, fmt.Errorf("imports %q, which is a test: tests are not served", args.Path)
+					return asWritten, fmt.Errorf("imports %q, which is a test: tests are not part of the app", args.Path)
 				}
 				specifier := filepath.ToSlash(rel)
 				if !strings.HasPrefix(specifier, "../") {

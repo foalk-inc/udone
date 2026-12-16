@@ -319,8 +319,16 @@ func TestIsTest(t *testing.T) {
 func TestImports_Rewrite_Test(t *testing.T) {
 	app := testApp(t)
 	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "a_test.ts"), nil, 0o644))
+	tests := map[string]string{
+		"relative":      "./a_test.ts",
+		"from the root": "/src/a_test.ts",
+		"from @/":       "@/a_test.ts",
+	}
+	for name, specifier := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := Rewrite(app, "src/main.tsx", `import "`+specifier+`";`, false)
 
-	_, err := Rewrite(app, "src/main.tsx", `import "./a_test.ts";`, false)
-
-	assert.ErrorContains(t, err, `imports "./a_test.ts", which is a test`)
+			assert.ErrorContains(t, err, `imports "`+specifier+`", which is a test: tests are not part of the app`)
+		})
+	}
 }

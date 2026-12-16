@@ -383,14 +383,14 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			return err
 		}
 	}
-	var added, removed, moved []string // what tidy changed in package.json
+	var added, removed []string // what tidy changed in package.json
 	if cfg.command == "tidy" {
 		result, err := tidy.Tidy(ctx, development, client, appDir, content, locked)
 		if err != nil {
 			return err
 		}
 		content, locked = result.Manifest, result.Lock
-		added, removed, moved = result.Added, result.Removed, result.Moved
+		added, removed = result.Added, result.Removed
 		if declared, err = npm.ParseManifest(content); err != nil {
 			return err
 		}
@@ -596,9 +596,6 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	}
 	for _, name := range removed {
 		fmt.Printf("removed %s\n", name)
-	}
-	for _, name := range moved {
-		fmt.Printf("moved %s to devDependencies\n", name)
 	}
 	if tools := declared.ViteTools(); len(tools) > 0 {
 		fmt.Printf("left out Vite's %s; remove them from package.json once done with Vite\n", strings.Join(tools, ", "))

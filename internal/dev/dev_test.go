@@ -153,7 +153,7 @@ func TestServe(t *testing.T) {
 		},
 		"missing CSS module": {path: "/src/nope.module.css", wantStatus: http.StatusNotFound},
 		"missing module":     {path: "/src/nope.tsx", wantStatus: http.StatusNotFound},
-		"test":               {path: "/src/util_test.ts", wantStatus: http.StatusNotFound, wantBody: "is a test"},
+		"test":               {path: "/src/util_test.ts", wantStatus: http.StatusNotFound, wantBody: "is a test: tests are not part of the app"},
 		"client":             {path: "/@udone/client", wantStatus: http.StatusOK, wantType: "text/javascript"},
 		"page sends a package's style sheet to its module": {
 			path: "/", wantStatus: http.StatusOK, wantType: "text/html", wantBody: `"greet/style.css":"/@udone/css/greet/style.css.js"`,

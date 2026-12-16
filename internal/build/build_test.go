@@ -222,8 +222,6 @@ func TestBuild_Preload(t *testing.T) {
 	assert.NotContains(t, string(page), `modulepreload" href="./src/`, "the entry's file, which holds the app, is the page's own script")
 }
 
-// The page's entries share modules, which must run once, so they are
-// bundled together, and each entry's file loads that.
 func TestBuild_ImportsTest(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
@@ -237,14 +235,30 @@ func TestBuild_ImportsTest(t *testing.T) {
 				"src/main.tsx":  `import { a } from "./a.test.ts"; console.log(a);`,
 				"src/a.test.ts": `export const a = 1;`,
 			},
-			want: `src/main.tsx imports "./a.test.ts", which is a test`,
+			want: `src/main.tsx imports "./a.test.ts", which is a test: tests are not part of the app`,
+		},
+		"from the root": {
+			files: map[string]string{
+				"index.html":    `<!-- importmap --><script type="module" src="/src/main.tsx"></script>`,
+				"src/main.tsx":  `import { a } from "/src/a_test.ts"; console.log(a);`,
+				"src/a_test.ts": `export const a = 1;`,
+			},
+			want: `src/main.tsx imports "/src/a_test.ts", which is a test: tests are not part of the app`,
+		},
+		"by @/": {
+			files: map[string]string{
+				"index.html":       `<!-- importmap --><script type="module" src="/src/main.tsx"></script>`,
+				"src/main.tsx":     `import { a } from "@/ui/a.spec.ts"; console.log(a);`,
+				"src/ui/a.spec.ts": `export const a = 1;`,
+			},
+			want: `src/main.tsx imports "@/ui/a.spec.ts", which is a test: tests are not part of the app`,
 		},
 		"from the page": {
 			files: map[string]string{
 				"index.html":    `<!-- importmap --><script type="module" src="/src/a_test.ts"></script>`,
 				"src/a_test.ts": ``,
 			},
-			want: `index.html loads "/src/a_test.ts", which is a test`,
+			want: `index.html loads "/src/a_test.ts", which is a test: tests are not part of the app`,
 		},
 	}
 	for name, tt := range tests {
@@ -258,6 +272,8 @@ func TestBuild_ImportsTest(t *testing.T) {
 	}
 }
 
+// The page's entries share modules, which must run once, so they are
+// bundled together, and each entry's file loads that.
 func TestBuild_Entries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()

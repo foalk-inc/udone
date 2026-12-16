@@ -29,7 +29,7 @@ const commands: readonly Command[] = [
   {
     name: "tidy",
     body:
-      "Makes dependencies in package.json match what src imports, then locks and records them: fetches and verifies the packages, then writes js.lock and js.importmap.json. A package js.lock already holds keeps its version; a new one gets the newest version old enough. With -u, every package is resolved again, to the newest version package.json allows: the only way versions you already have go up. devDependencies are left alone. From 0.5.0, the tests below src, named as a_test.ts, a.test.tsx or a.spec.ts, are not read for what to add: a package only they import goes in devDependencies by hand, if check is to find its types. A dependency only they still use moves to devDependencies. Run it after changing package.json by hand.",
+      "Makes dependencies in package.json match what src imports, then locks and records them: fetches and verifies the packages, then writes js.lock and js.importmap.json. A package js.lock already holds keeps its version; a new one gets the newest version old enough. With -u, every package is resolved again, to the newest version package.json allows: the only way versions you already have go up. devDependencies are left alone. From 0.5.0, the tests below src, named as a_test.ts, a.test.tsx or a.spec.ts, are not read for what to add: a package only they import goes in devDependencies by hand, if check is to find its types. A dependency they still mention is kept. Run it after changing package.json by hand.",
   },
   {
     name: "check",

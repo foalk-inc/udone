@@ -35,7 +35,6 @@ type Result struct {
 	Lock     []byte   // the lock to install it from
 	Added    []string // "name@range"
 	Removed  []string // names
-	Moved    []string // names, from dependencies to devDependencies
 }
 
 // Rejects what only looks like a package, such as "@/x", which is src/x, and
@@ -44,10 +43,9 @@ var npmName = regexp.MustCompile(`^(@[a-z0-9-][a-z0-9._-]*/)?[a-z0-9-][A-Za-z0-9
 
 // Tidy makes "dependencies" in package.json match what src imports. A package
 // that js.lock already holds is declared at that version, and another one at
-// the newest version r allows. devDependencies are left alone, but for a
-// dependency that only tests use, which moves there. Tests are read for that
-// alone: what only they import is not added, as tidy cannot tell the packages
-// it would add there from those declared by hand. content and lock are
+// the newest version r allows. devDependencies are left alone. What only
+// tests import is not added, as the tool that runs them may find it elsewhere,
+// but a dependency a test still mentions is kept. content and lock are
 // package.json and js.lock as they are.
 func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, lock []byte) (Result, error) {
 	unchanged := Result{Manifest: content, Lock: lock}
@@ -55,7 +53,7 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 	if err != nil {
 		return Result{}, err
 	}
-	files, text, testText, err := sources(appDir)
+	files, text, err := sources(appDir)
 	if err != nil {
 		return Result{}, err
 	}
@@ -95,22 +93,11 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 	if deps == nil {
 		deps = map[string]string{}
 	}
-	devDeps := maps.Clone(m.DevDependencies)
-	if devDeps == nil {
-		devDeps = map[string]string{}
-	}
 	result := unchanged
 	for _, name := range slices.Sorted(maps.Keys(m.Dependencies)) {
 		// Type-only imports vanish when compiled, so a mention also counts.
-		if used[name] || mentions(text, name) {
-			continue
-		}
-		delete(deps, name)
-		if _, declared := devDeps[name]; !declared && mentions(testText, name) {
-			// Kept, so that check still finds what the tests import.
-			devDeps[name] = m.Dependencies[name]
-			result.Moved = append(result.Moved, name)
-		} else {
+		if !used[name] && !mentions(text, name) {
+			delete(deps, name)
 			result.Removed = append(result.Removed, name)
 		}
 	}
@@ -120,7 +107,7 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 			added = append(added, name)
 		}
 	}
-	if len(added) == 0 && len(result.Removed) == 0 && len(result.Moved) == 0 {
+	if len(added) == 0 && len(result.Removed) == 0 {
 		return unchanged, nil
 	}
 
@@ -128,7 +115,6 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 		// The resolver prefers a version the lock already holds, so "*" keeps it.
 		updated := m
 		updated.Dependencies = deps
-		updated.DevDependencies = devDeps
 		reqs := updated.Reqs()
 		for _, name := range added {
 			reqs = append(reqs, name+"@*")
@@ -149,11 +135,7 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 		}
 	}
 
-	replaced := map[string]map[string]string{"dependencies": deps}
-	if len(result.Moved) > 0 {
-		replaced["devDependencies"] = devDeps
-	}
-	result.Manifest, err = withDependencies(content, replaced)
+	result.Manifest, err = withDependencies(content, deps)
 	if err != nil {
 		return Result{}, err
 	}
@@ -170,14 +152,14 @@ func versionsByName(packages []npm.Package) map[string]string {
 }
 
 // sources lists every module and style sheet below src but the tests, with
-// their text, and gives the tests' text apart. Unlike dev, tidy looks at all
-// of them, not only what main.tsx reaches.
-func sources(appDir string) (files []string, text, testText string, err error) {
+// the text of all of them, the tests' too. Unlike dev, tidy looks at all of
+// them, not only what main.tsx reaches.
+func sources(appDir string) (files []string, text string, err error) {
 	srcDir := filepath.Join(appDir, "src")
 	if _, err := os.Stat(srcDir); errors.Is(err, fs.ErrNotExist) {
-		return nil, "", "", nil
+		return nil, "", nil
 	}
-	var all, tests strings.Builder
+	var all strings.Builder
 	err = filepath.WalkDir(srcDir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
@@ -198,17 +180,14 @@ func sources(appDir string) (files []string, text, testText string, err error) {
 		if err != nil {
 			return err
 		}
-		if compat.IsTest(filepath.ToSlash(rel)) {
-			tests.Write(content)
-			tests.WriteByte('\n')
-			return nil
+		if !compat.IsTest(filepath.ToSlash(rel)) {
+			files = append(files, name)
 		}
-		files = append(files, name)
 		all.Write(content)
 		all.WriteByte('\n')
 		return nil
 	})
-	return files, all.String(), tests.String(), err
+	return files, all.String(), err
 }
 
 // mentions reports whether name appears quoted, alone or before a subpath.
@@ -221,9 +200,9 @@ func mentions(text, name string) bool {
 	return false
 }
 
-// withDependencies replaces the fields of replaced, such as "dependencies",
-// keeping the other fields, their order and the line endings.
-func withDependencies(content []byte, replaced map[string]map[string]string) ([]byte, error) {
+// withDependencies replaces "dependencies", keeping the other fields, their order
+// and the line endings.
+func withDependencies(content []byte, deps map[string]string) ([]byte, error) {
 	decoder := json.NewDecoder(bytes.NewReader(content))
 	if _, err := decoder.Token(); err != nil { // the opening brace
 		return nil, fmt.Errorf("package.json: %w", err)
@@ -246,16 +225,14 @@ func withDependencies(content []byte, replaced map[string]map[string]string) ([]
 		keys = append(keys, key)
 		fields[key] = value
 	}
-	for _, key := range slices.Sorted(maps.Keys(replaced)) {
-		if _, ok := fields[key]; !ok {
-			keys = append(keys, key)
-		}
-		encoded, err := encodeJSON(replaced[key]) // sorted by name, as npm writes it
-		if err != nil {
-			return nil, err
-		}
-		fields[key] = encoded
+	if _, ok := fields["dependencies"]; !ok {
+		keys = append(keys, "dependencies")
 	}
+	encoded, err := encodeJSON(deps) // sorted by name, as npm writes it
+	if err != nil {
+		return nil, err
+	}
+	fields["dependencies"] = encoded
 
 	var compact bytes.Buffer
 	compact.WriteByte('{')
