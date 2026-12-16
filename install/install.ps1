@@ -14,7 +14,7 @@
   # many times slower.
   $ProgressPreference = 'SilentlyContinue'
 
-  $repo = 'foalk-inc/udone'
+  $repo = 'udone-dev/udone'
   $installDir = if ($env:UDONE_INSTALL) { $env:UDONE_INSTALL } else { Join-Path $HOME '.udone' }
   $binDir = Join-Path $installDir 'bin'
 
