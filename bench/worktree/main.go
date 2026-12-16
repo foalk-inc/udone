@@ -388,6 +388,9 @@ func footprint(dir, cache string) (files int, bytes int64, err error) {
 	seen := map[[3]uint64]bool{}
 	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if path == dir && errors.Is(err, fs.ErrNotExist) {
+				return nil // a cache the tool never made holds nothing
+			}
 			return err
 		}
 		if d.IsDir() && d.Name() == ".git" {

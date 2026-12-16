@@ -5,7 +5,7 @@ import { playground, type PlaygroundEngine } from "./playground.data.ts";
 const reproduce = `GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o play/src/wasm/udone.wasm ./cmd/udone-wasm
 go run ./bench/playground -n 5 -edits 5 -json report.json`;
 
-const rawData = "https://github.com/foalk-inc/udone/blob/main/docs/src/playground.data.ts";
+const rawData = "https://github.com/udone-dev/udone/blob/main/docs/src/playground.data.ts";
 
 const engineNames: Record<string, string> = {
   udone: "udone (React)",

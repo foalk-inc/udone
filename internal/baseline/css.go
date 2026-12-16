@@ -498,16 +498,16 @@ func (p *cssParser) use(t token, key string) {
 	if !ok {
 		return
 	}
-	line, col := p.position(t.pos)
+	line, col := position(p.src, p.lines, t.pos)
 	p.uses = append(p.uses, Use{File: p.file, Line: line, Col: col, Status: s})
 }
 
-// position is the line and column of offset, from 1, the column in UTF-16
-// units as editors count.
-func (p *cssParser) position(offset int) (int, int) {
-	line := sort.SearchInts(p.lines, offset+1) - 1 // the last start at or before offset
+// position is the line and column of offset in src, whose lines start at
+// lines, from 1, the column in UTF-16 units as editors count.
+func position(src []byte, lines []int, offset int) (int, int) {
+	line := sort.SearchInts(lines, offset+1) - 1 // the last start at or before offset
 	col := 1
-	for _, r := range string(p.src[p.lines[line]:offset]) {
+	for _, r := range string(src[lines[line]:offset]) {
 		col++
 		if r >= 0x10000 {
 			col++

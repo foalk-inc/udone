@@ -1,6 +1,6 @@
 import { For, Show } from "solid-js";
 
-const repo = "https://github.com/foalk-inc/udone";
+const repo = "https://github.com/udone-dev/udone";
 
 const rules = [
   "Package code does what it was published to do. udone may change where an import points, or add a small module of its own beside the files. dev serves them as published; from 0.4.0 build writes them minified, and CommonJS files as ES modules.",
@@ -91,7 +91,7 @@ const handled: readonly Handled[] = [
   },
   {
     name: "Imports as TypeScript resolves them",
-    body: "Without extensions, or from the app's root (/src/...), with no plugin and no aliases. Only your app's imports are rewritten.",
+    body: "Without extensions, from src through @/, or from the app's root (/src/...), with no plugin and nothing to declare. Only your app's imports are rewritten.",
     since: "0.5.0",
   },
   {
@@ -107,6 +107,12 @@ const handled: readonly Handled[] = [
   {
     name: "Imports of images and other files",
     body: 'import logo from "./logo.svg" gives the file\'s URL, written as new URL("./logo.svg", import.meta.url).href. No plugin needed.',
+  },
+  {
+    name: "Tests beside your modules",
+    body:
+      "Files below src named as a_test.ts, a.test.tsx or a.spec.ts are tests, which another tool runs, such as deno test: dev does not serve them, build leaves them out, and the app may not import them. tidy adds no package for what only they import; check checks their types with the rest.",
+    since: "0.5.0",
   },
   {
     name: "import.meta.env (vite-env plugin)",
