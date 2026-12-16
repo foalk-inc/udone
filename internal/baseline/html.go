@@ -94,17 +94,20 @@ func (d *Data) AttributeUses(tag, attr string, value []byte) []AttributeUse {
 		return uses
 	}
 	// The element's own attribute, or else the global one.
-	base := "html.elements." + tag + "." + attr
-	if !use(base, -1) {
-		base = "html.global_attributes." + attr
-		use(base, -1)
+	elemBase := "html.elements." + tag + "." + attr
+	globalBase := "html.global_attributes." + attr
+	if !use(elemBase, -1) {
+		use(globalBase, -1)
 	}
 	if hint(tag, attr) {
 		return uses
 	}
 	// A value of a keyword, or of a list of them, as sandbox takes.
 	for _, word := range words(value) {
-		use(base+"."+strings.ToLower(string(value[word[0]:word[1]])), word[0])
+		w := strings.ToLower(string(value[word[0]:word[1]]))
+		if !use(elemBase+"."+w, word[0]) {
+			use(globalBase+"."+w, word[0])
+		}
 	}
 	return uses
 }

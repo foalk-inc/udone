@@ -2,6 +2,10 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +16,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMain(m *testing.M) {
+	if msg := os.Getenv("UDONELS_TEST_ENV_STDERR"); msg != "" {
+		fmt.Fprintln(os.Stderr, msg)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
 
 func TestCli_Check(t *testing.T) {
 	tests := map[string]struct {
@@ -100,4 +112,32 @@ Safari   none  Document.startViewTransition (View transitions)  src/main.ts:8:12
 Firefox  128   @property                                        the tailwind plugin
 Edge     any
 `, out.String())
+}
+
+type fakeFailWriter struct{}
+
+var _ io.Writer = fakeFailWriter{}
+
+func (fakeFailWriter) Write([]byte) (int, error) {
+	return 0, errors.New("write failed")
+}
+
+func TestCli_Version_WriteError(t *testing.T) {
+	exit, err := cli([]string{"version"}, strings.NewReader(""), fakeFailWriter{})
+
+	assert.Equal(t, exitFailed, exit)
+	assert.ErrorContains(t, err, "write failed")
+}
+
+func TestReadEnv_Stderr(t *testing.T) {
+	t.Setenv("UDONE", os.Args[0])
+	t.Setenv("UDONELS_TEST_ENV_STDERR", "missing package.json")
+
+	var captured bytes.Buffer
+	_, err := readEnv(t.Context(), "", t.TempDir(), true, strings.NewReader(""), &captured)
+	assert.Error(t, err)
+	assert.Contains(t, captured.String(), "missing package.json")
+
+	_, err = readEnv(t.Context(), "", t.TempDir(), true, strings.NewReader(""), io.Discard)
+	assert.Error(t, err)
 }

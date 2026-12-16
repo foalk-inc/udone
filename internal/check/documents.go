@@ -36,10 +36,10 @@ type documents struct {
 // what it cannot read.
 func (d *documents) handle(ctx context.Context, req *lsproto.RequestMessage) (any, bool) {
 	ref, err := lsproto.UnmarshalParams[*documentRef](req)
-	if err != nil || ref == nil || !d.owns(ref.TextDocument.Uri) {
+	if err != nil || ref == nil || !d.owns(ref.TextDocument.URI) {
 		return nil, false
 	}
-	uri := ref.TextDocument.Uri
+	uri := ref.TextDocument.URI
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	switch req.Method {
@@ -84,7 +84,7 @@ func (d *documents) handle(ctx context.Context, req *lsproto.RequestMessage) (an
 // notification name, if any.
 type documentRef struct {
 	TextDocument struct {
-		Uri lsproto.DocumentUri `json:"uri"`
+		URI lsproto.DocumentUri `json:"uri"`
 	} `json:"textDocument"`
 }
 
@@ -140,16 +140,14 @@ func (d *documents) hover(ctx context.Context, uri lsproto.DocumentUri, position
 // Safari 16.4", or why it cannot say. It has no command, so an editor shows
 // it as text alone.
 func (d *documents) browsersLens(ctx context.Context) []*lsproto.CodeLens {
-	return []*lsproto.CodeLens{{Command: &lsproto.Command{Title: d.browsersTitle(ctx)}}}
-}
-
-// browsersTitle is the text of browsersLens.
-func (d *documents) browsersTitle(ctx context.Context) string {
+	title := ""
 	reqs, err := d.requirements(ctx)
 	if err != nil {
-		return "Browsers unknown: " + err.Error()
+		title = "Browsers unknown: " + err.Error()
+	} else {
+		title = baseline.RunsIn(reqs)
 	}
-	return baseline.RunsIn(reqs)
+	return []*lsproto.CodeLens{{Command: &lsproto.Command{Title: title}}}
 }
 
 // nameEnd is where the name of a feature of CSS that starts at start in text
@@ -178,7 +176,7 @@ func offset(text string, line, character int) int {
 		}
 		i += next + 1
 	}
-	for character > 0 && i < len(text) && text[i] != '\n' {
+	for character > 0 && i < len(text) && text[i] != '\n' && text[i] != '\r' {
 		r, size := utf8.DecodeRuneInString(text[i:])
 		character--
 		if r >= 0x10000 {

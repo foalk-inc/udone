@@ -24,16 +24,23 @@ var _ vfs.FS = (*overlay)(nil)
 
 var errReadOnly = errors.New("udone check writes nothing")
 
-// real is the path that path stands for.
-func (o *overlay) real(path string) string {
+// real is the path that path stands for, or ("", false) when path is under
+// the app's node_modules and there is no package tree.
+func (o *overlay) real(path string) (string, bool) {
 	prefix := o.app + "/node_modules"
 	if o.same(path, prefix) {
-		return o.tree
+		if o.tree == "" {
+			return "", false
+		}
+		return o.tree, true
 	}
 	if len(path) > len(prefix) && path[len(prefix)] == '/' && o.same(path[:len(prefix)], prefix) {
-		return o.tree + path[len(prefix):]
+		if o.tree == "" {
+			return "", false
+		}
+		return o.tree + path[len(prefix):], true
 	}
-	return path
+	return path, true
 }
 
 func (o *overlay) same(a, b string) bool {
@@ -56,27 +63,49 @@ func (o *overlay) FileExists(path string) bool {
 	if _, ok := o.memory(path); ok {
 		return true
 	}
-	return o.FS.FileExists(o.real(path))
+	p, ok := o.real(path)
+	if !ok {
+		return false
+	}
+	return o.FS.FileExists(p)
 }
 
 func (o *overlay) ReadFile(path string) (string, bool) {
 	if content, ok := o.memory(path); ok {
 		return content, true
 	}
-	return o.FS.ReadFile(o.real(path))
+	p, ok := o.real(path)
+	if !ok {
+		return "", false
+	}
+	return o.FS.ReadFile(p)
 }
 
-func (o *overlay) DirectoryExists(path string) bool { return o.FS.DirectoryExists(o.real(path)) }
+func (o *overlay) DirectoryExists(path string) bool {
+	p, ok := o.real(path)
+	if !ok {
+		return false
+	}
+	return o.FS.DirectoryExists(p)
+}
 
 func (o *overlay) Stat(path string) vfs.FileInfo {
 	if content, ok := o.memory(path); ok {
 		return memoryFileInfo{name: stdpath.Base(path), size: int64(len(content))}
 	}
-	return o.FS.Stat(o.real(path))
+	p, ok := o.real(path)
+	if !ok {
+		return nil
+	}
+	return o.FS.Stat(p)
 }
 
 func (o *overlay) GetAccessibleEntries(path string) vfs.Entries {
-	entries := o.FS.GetAccessibleEntries(o.real(path))
+	p, ok := o.real(path)
+	if !ok {
+		return vfs.Entries{}
+	}
+	entries := o.FS.GetAccessibleEntries(p)
 	if o.same(path, o.app) {
 		for name := range o.files {
 			dir := stdpath.Dir(name)
@@ -95,7 +124,13 @@ func (o *overlay) GetAccessibleEntries(path string) vfs.Entries {
 }
 
 func (o *overlay) WalkDir(root string, walkFn vfs.WalkDirFunc) error {
-	realRoot := o.real(root)
+	realRoot, ok := o.real(root)
+	if !ok {
+		if err := walkFn(root, nil, &fs.PathError{Op: "open", Path: root, Err: fs.ErrNotExist}); err != fs.SkipDir && err != fs.SkipAll {
+			return err
+		}
+		return nil
+	}
 	if realRoot == root {
 		return o.FS.WalkDir(root, walkFn)
 	}
@@ -114,6 +149,8 @@ type memoryFileInfo struct {
 	size int64
 }
 
+var _ vfs.FileInfo = memoryFileInfo{}
+
 func (m memoryFileInfo) Name() string       { return m.name }
 func (m memoryFileInfo) Size() int64        { return m.size }
 func (m memoryFileInfo) Mode() fs.FileMode  { return 0o444 }
@@ -125,7 +162,7 @@ func (m memoryFileInfo) Sys() any           { return nil }
 // to have a node_modules of its own, such as pnpm's of links, the real one
 // would lead out of the package tree.
 func (o *overlay) Realpath(path string) string {
-	if o.real(path) != path {
+	if p, ok := o.real(path); !ok || p != path {
 		return path
 	}
 	return o.FS.Realpath(path)

@@ -1,6 +1,7 @@
 package check_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -235,4 +236,14 @@ export const x: string = logo + import.meta.env.MODE + styles.title;
 	})
 	require.NoError(t, err)
 	assert.Empty(t, got.Errors)
+}
+
+func TestCheck_CanceledContext(t *testing.T) {
+	app := apptest.App(t, map[string]string{"src/main.ts": `export const x = 1;`})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := check.Check(ctx, check.Config{AppDir: app, PkgDir: t.TempDir()})
+
+	assert.ErrorIs(t, err, context.Canceled)
 }

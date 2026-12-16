@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/foalk-inc/udone/internal/baseline"
 	"github.com/foalk-inc/udone/internal/tailwind"
@@ -62,7 +63,7 @@ func Serve(ctx context.Context, c Config, in io.Reader, out, logs io.Writer) err
 				return
 			}
 			if file, pos, ok := languageService.FileAndPosition(params.TextDocument.Uri, params.Position); ok {
-				FeatureCompletions(ctx, languageService.GetProgram(), file, pos, items, c.Features)
+				featureCompletions(ctx, languageService.GetProgram(), file, pos, items, c.Features)
 			}
 		},
 		Document: docs.handle,
@@ -73,7 +74,11 @@ func Serve(ctx context.Context, c Config, in io.Reader, out, logs io.Writer) err
 		if file, ok, err := sourceFile(c.AppDir); err != nil {
 			return nil, err
 		} else if ok {
-			languageService, err := s.Session().GetLanguageService(ctx, lsconv.FileNameToDocumentURI(file))
+			sess := s.Session()
+			if sess == nil {
+				return nil, errors.New("language server not initialized")
+			}
+			languageService, err := sess.GetLanguageService(ctx, lsconv.FileNameToDocumentURI(file))
 			if err != nil {
 				return nil, err
 			}
@@ -104,7 +109,7 @@ func featureHover(ctx context.Context, languageService *ls.LanguageService, para
 	if !ok {
 		return ""
 	}
-	s, ok := FeatureAt(ctx, languageService.GetProgram(), file, pos, d)
+	s, ok := featureAt(ctx, languageService.GetProgram(), file, pos, d)
 	if !ok {
 		return ""
 	}
@@ -115,14 +120,25 @@ func featureHover(ctx context.Context, languageService *ls.LanguageService, para
 // slashes, if it has one: any, for the program the language server holds
 // for the app.
 func sourceFile(appDir string) (string, bool, error) {
+	root := filepath.Join(appDir, "src")
 	var found string
-	err := filepath.WalkDir(filepath.Join(appDir, "src"), func(path string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			return fs.SkipAll
+			if path == root {
+				return fs.SkipAll
+			}
+			return nil
 		case err != nil:
 			return err
+		case path != root && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "node_modules"):
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		case entry.IsDir():
+			return nil
+		case strings.HasSuffix(strings.ToLower(entry.Name()), ".min.js"):
 			return nil
 		}
 		switch filepath.Ext(path) {

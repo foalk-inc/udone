@@ -1,10 +1,9 @@
-package baseline_test
+package baseline
 
 import (
 	"strings"
 	"testing"
 
-	"github.com/foalk-inc/udone/internal/baseline"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -48,18 +47,18 @@ const data = `{
   }
 }`
 
-func load(t *testing.T) *baseline.Data {
-	t.Helper()
-	d, err := baseline.Parse([]byte(data))
-	require.NoError(t, err)
+func load(tb testing.TB) *Data {
+	tb.Helper()
+	d, err := Parse([]byte(data))
+	require.NoError(tb, err)
 	return d
 }
 
-func use(t *testing.T, d *baseline.Data, key string, line int) baseline.Use {
-	t.Helper()
+func use(tb testing.TB, d *Data, key string, line int) Use {
+	tb.Helper()
 	s, ok := d.Lookup(key)
-	require.True(t, ok, key)
-	return baseline.Use{File: "src/main.ts", Line: line, Col: 1, Status: s}
+	require.True(tb, ok, key)
+	return Use{File: "src/main.ts", Line: line, Col: 1, Status: s}
 }
 
 func TestParse(t *testing.T) {
@@ -67,9 +66,9 @@ func TestParse(t *testing.T) {
 
 	s, ok := d.Lookup("api.Document.startViewTransition")
 	require.True(t, ok)
-	assert.Equal(t, baseline.Status{
-		Key: "api.Document.startViewTransition", Level: baseline.Newly, LowDate: "2025-10-14",
-		Features: []baseline.Feature{{
+	assert.Equal(t, Status{
+		Key: "api.Document.startViewTransition", level: newly, LowDate: "2025-10-14",
+		Features: []Feature{{
 			ID: "view-transitions", Name: "View transitions", Caniuse: []string{"view-transitions"},
 			Description: "View transitions allow you to create animated visual transitions between different states of a document.",
 		}},
@@ -79,11 +78,11 @@ func TestParse(t *testing.T) {
 	assert.Len(t, d.Browsers, 7)
 	play, ok := d.Lookup("api.HTMLMediaElement.play")
 	require.True(t, ok)
-	assert.Equal(t, "Audio, Video", play.FeatureNames(), "a key in two features names both, in the order of their IDs")
+	assert.Equal(t, "Audio, Video", play.featureNames(), "a key in two features names both, in the order of their IDs")
 }
 
 func TestParse_VersionNotNumbers(t *testing.T) {
-	_, err := baseline.Parse([]byte(strings.Replace(data, `"safari": "18"`, `"safari": "TP"`, 1)))
+	_, err := Parse([]byte(strings.Replace(data, `"safari": "18"`, `"safari": "TP"`, 1)))
 
 	assert.ErrorContains(t, err, `api.Document.startViewTransition: safari: version "TP" is not numbers`)
 }
@@ -91,19 +90,19 @@ func TestParse_VersionNotNumbers(t *testing.T) {
 func TestParseTarget(t *testing.T) {
 	tests := map[string]struct {
 		s       string
-		want    *baseline.Target
+		want    *Target
 		wantErr string
 	}{
-		"widely":   {s: "widely", want: &baseline.Target{Level: baseline.Widely}},
-		"newly":    {s: "newly", want: &baseline.Target{Level: baseline.Newly}},
-		"a year":   {s: "2024", want: &baseline.Target{Level: baseline.Newly, Year: 2024}},
+		"widely":   {s: "widely", want: &Target{level: widely}},
+		"newly":    {s: "newly", want: &Target{level: newly}},
+		"a year":   {s: "2024", want: &Target{level: newly, year: 2024}},
 		"none":     {},
 		"a word":   {s: "often", wantErr: `-baseline is widely, newly or a year, such as 2024, not "often"`},
 		"too soon": {s: "1999", wantErr: `not "1999"`},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := baseline.ParseTarget(tt.s)
+			got, err := ParseTarget(tt.s)
 
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)
@@ -115,35 +114,35 @@ func TestParseTarget(t *testing.T) {
 	}
 }
 
-func TestTarget_Allows(t *testing.T) {
+func TestTarget_allows(t *testing.T) {
 	d := load(t)
 	fetch, _ := d.Lookup("api.fetch")
 	transition, _ := d.Lookup("api.Document.startViewTransition")
 	navigate, _ := d.Lookup("api.Navigation.navigate")
 	tests := map[string]struct {
-		target baseline.Target
+		target Target
 		want   []bool // fetch, transition, navigate
 	}{
-		"widely":     {target: baseline.Target{Level: baseline.Widely}, want: []bool{true, false, false}},
-		"newly":      {target: baseline.Target{Level: baseline.Newly}, want: []bool{true, true, false}},
-		"2025":       {target: baseline.Target{Level: baseline.Newly, Year: 2025}, want: []bool{true, true, false}},
-		"2024":       {target: baseline.Target{Level: baseline.Newly, Year: 2024}, want: []bool{true, false, false}},
-		"2017, ≤ in": {target: baseline.Target{Level: baseline.Newly, Year: 2017}, want: []bool{true, false, false}},
+		"widely":     {target: Target{level: widely}, want: []bool{true, false, false}},
+		"newly":      {target: Target{level: newly}, want: []bool{true, true, false}},
+		"2025":       {target: Target{level: newly, year: 2025}, want: []bool{true, true, false}},
+		"2024":       {target: Target{level: newly, year: 2024}, want: []bool{true, false, false}},
+		"2017, ≤ in": {target: Target{level: newly, year: 2017}, want: []bool{true, false, false}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got := []bool{tt.target.Allows(fetch), tt.target.Allows(transition), tt.target.Allows(navigate)}
+			got := []bool{tt.target.allows(fetch), tt.target.allows(transition), tt.target.allows(navigate)}
 
 			assert.Equal(t, tt.want, got)
 		})
 	}
 }
 
-func TestViolations(t *testing.T) {
+func TestData_Violations(t *testing.T) {
 	d := load(t)
-	uses := []baseline.Use{use(t, d, "api.fetch", 1), use(t, d, "api.Document.startViewTransition", 2), use(t, d, "api.Navigation.navigate", 3)}
+	uses := []Use{use(t, d, "api.fetch", 1), use(t, d, "api.Document.startViewTransition", 2), use(t, d, "api.Navigation.navigate", 3)}
 
-	got := d.Violations(baseline.Target{Level: baseline.Widely}, uses)
+	got := d.Violations(Target{level: widely}, uses)
 
 	assert.Equal(t, []string{
 		`src/main.ts:2:1: Document.startViewTransition (View transitions) is Baseline 2025 (newly available), beyond the baseline of "widely": Chrome 111, Chrome Android 111, Edge 111, Firefox 144, Firefox for Android 144, Safari 18, Safari on iOS 18`,
@@ -151,11 +150,11 @@ func TestViolations(t *testing.T) {
 	}, got)
 }
 
-func TestRequirements(t *testing.T) {
+func TestData_Requirements(t *testing.T) {
 	d := load(t)
 	fetch, transition, navigate := use(t, d, "api.fetch", 1), use(t, d, "api.Document.startViewTransition", 2), use(t, d, "api.Navigation.navigate", 3)
 
-	got, err := d.Requirements([]baseline.Use{fetch, transition, navigate})
+	got, err := d.Requirements([]Use{fetch, transition, navigate})
 
 	require.NoError(t, err)
 	versions := map[string]string{}
@@ -170,7 +169,7 @@ func TestRequirements(t *testing.T) {
 	assert.Equal(t, "api.Navigation.navigate", by["safari"])
 	assert.Equal(t, "api.Document.startViewTransition", by["chrome"])
 
-	only, err := d.Requirements([]baseline.Use{fetch})
+	only, err := d.Requirements([]Use{fetch})
 	require.NoError(t, err)
 	assert.Equal(t, "14", only[2].Version, "≤ is dropped")
 	none, err := d.Requirements(nil)
@@ -178,7 +177,7 @@ func TestRequirements(t *testing.T) {
 	assert.Nil(t, none[0].By, "nothing used, nothing needed")
 }
 
-func TestRequirements_Finishes(t *testing.T) {
+func TestData_Requirements_Finishes(t *testing.T) {
 	tests := map[string]struct {
 		key     string
 		counted bool
@@ -193,10 +192,10 @@ func TestRequirements_Finishes(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			d := load(t)
-			u := baseline.Use{File: "src/app.css", Line: 1, Col: 1, Status: baseline.Status{Key: tt.key, Support: map[string]string{"chrome": "117"}}}
+			u := Use{File: "src/app.css", Line: 1, Col: 1, Status: Status{Key: tt.key, Support: map[string]string{"chrome": "117"}}}
 
-			reqs, err := d.Requirements([]baseline.Use{u})
-			violations := d.Violations(baseline.Target{Level: baseline.Widely}, []baseline.Use{u})
+			reqs, err := d.Requirements([]Use{u})
+			violations := d.Violations(Target{level: widely}, []Use{u})
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.counted, reqs[3].By != nil, "whether Firefox, which supports it not, needs it")
@@ -222,7 +221,7 @@ func TestData_Needs(t *testing.T) {
 	assert.ErrorContains(t, err, "web-features has no api.Nothing, which udone's import map needs")
 }
 
-func TestRequirements_VersionsAsNumbers(t *testing.T) {
+func TestData_Requirements_VersionsAsNumbers(t *testing.T) {
 	tests := map[string]struct {
 		a, b, want string
 	}{
@@ -238,7 +237,7 @@ func TestRequirements_VersionsAsNumbers(t *testing.T) {
 			a.Support = map[string]string{"safari": tt.a}
 			b.Support = map[string]string{"safari": tt.b}
 
-			got, err := d.Requirements([]baseline.Use{a, b})
+			got, err := d.Requirements([]Use{a, b})
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got[5].Version)
@@ -246,12 +245,12 @@ func TestRequirements_VersionsAsNumbers(t *testing.T) {
 	}
 }
 
-func TestRequirements_VersionNotNumbers(t *testing.T) {
+func TestData_Requirements_VersionNotNumbers(t *testing.T) {
 	d := load(t)
 	u := use(t, d, "api.fetch", 1)
 	u.Support = map[string]string{"chrome": "preview"}
 
-	_, err := d.Requirements([]baseline.Use{u})
+	_, err := d.Requirements([]Use{u})
 
 	assert.ErrorContains(t, err, `api.fetch: chrome: version "preview" is not numbers`)
 }
@@ -291,30 +290,30 @@ func TestName(t *testing.T) {
 	}
 	for key, want := range tests {
 		t.Run(key, func(t *testing.T) {
-			assert.Equal(t, want, baseline.Name(key))
+			assert.Equal(t, want, name(key))
 		})
 	}
 }
 
 func TestStatus_Title(t *testing.T) {
 	tests := map[string]struct {
-		status baseline.Status
+		status Status
 		want   string
 	}{
 		"the key, then its feature": {
-			status: baseline.Status{Key: "api.Document.startViewTransition", Features: []baseline.Feature{{Name: "View transitions"}}},
+			status: Status{Key: "api.Document.startViewTransition", Features: []Feature{{Name: "View transitions"}}},
 			want:   "Document.startViewTransition (View transitions)",
 		},
 		"the key, then each of its features": {
-			status: baseline.Status{Key: "api.HTMLMediaElement.play", Features: []baseline.Feature{{Name: "Audio"}, {Name: "Video"}}},
+			status: Status{Key: "api.HTMLMediaElement.play", Features: []Feature{{Name: "Audio"}, {Name: "Video"}}},
 			want:   "HTMLMediaElement.play (Audio, Video)",
 		},
 		"the key alone, where its feature is named the same": {
-			status: baseline.Status{Key: "css.at-rules.starting-style", Features: []baseline.Feature{{Name: "@starting-style"}}},
+			status: Status{Key: "css.at-rules.starting-style", Features: []Feature{{Name: "@starting-style"}}},
 			want:   "@starting-style",
 		},
 		"the key alone, with no feature": {
-			status: baseline.Status{Key: "css.properties.display"},
+			status: Status{Key: "css.properties.display"},
 			want:   "display",
 		},
 	}
@@ -327,13 +326,13 @@ func TestStatus_Title(t *testing.T) {
 
 func TestStatus_Brief(t *testing.T) {
 	tests := map[string]struct {
-		status baseline.Status
+		status Status
 		want   string
 	}{
-		"newly available, with its year":   {status: baseline.Status{Level: baseline.Newly, LowDate: "2025-10-14"}, want: "Baseline 2025"},
-		"newly available, with no date":    {status: baseline.Status{Level: baseline.Newly}, want: "Baseline"},
-		"not in every browser of Baseline": {status: baseline.Status{Level: baseline.Limited}, want: "Limited availability"},
-		"widely available: nothing to say": {status: baseline.Status{Level: baseline.Widely, LowDate: "2015-07-29"}},
+		"newly available, with its year":   {status: Status{level: newly, LowDate: "2025-10-14"}, want: "Baseline 2025"},
+		"newly available, with no date":    {status: Status{level: newly}, want: "Baseline"},
+		"not in every browser of Baseline": {status: Status{level: limited}, want: "Limited availability"},
+		"widely available: nothing to say": {status: Status{level: widely, LowDate: "2015-07-29"}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -343,16 +342,16 @@ func TestStatus_Brief(t *testing.T) {
 }
 
 func TestSummary(t *testing.T) {
-	by := &baseline.Use{File: "src/a.css", Line: 1, Col: 1}
-	req := func(name, version string, use *baseline.Use) baseline.Requirement {
-		return baseline.Requirement{Browser: baseline.Browser{Name: name}, Version: version, By: use}
+	by := &Use{File: "src/a.css", Line: 1, Col: 1}
+	req := func(name, version string, use *Use) Requirement {
+		return Requirement{Browser: Browser{Name: name}, Version: version, By: use}
 	}
 	tests := map[string]struct {
-		reqs      []baseline.Requirement
+		reqs      []Requirement
 		runs, not string
 	}{
 		"mobile browsers that need what their desktop ones do go unsaid": {
-			reqs: []baseline.Requirement{
+			reqs: []Requirement{
 				req("Chrome", "111", by), req("Chrome Android", "111", by), req("Edge", "111", by),
 				req("Firefox", "128", by), req("Firefox for Android", "128", by),
 				req("Safari", "16.4", by), req("Safari on iOS", "16.4", by),
@@ -360,23 +359,23 @@ func TestSummary(t *testing.T) {
 			runs: "Chrome 111, Edge 111, Firefox 128, Safari 16.4",
 		},
 		"a mobile browser that needs another version is said": {
-			reqs: []baseline.Requirement{req("Safari", "16.4", by), req("Safari on iOS", "17", by)},
+			reqs: []Requirement{req("Safari", "16.4", by), req("Safari on iOS", "17", by)},
 			runs: "Safari 16.4, Safari on iOS 17",
 		},
 		"a browser no version will do": {
-			reqs: []baseline.Requirement{req("Chrome", "111", by), req("Firefox", "", by), req("Firefox for Android", "", by)},
+			reqs: []Requirement{req("Chrome", "111", by), req("Firefox", "", by), req("Firefox for Android", "", by)},
 			runs: "Chrome 111",
 			not:  "Firefox",
 		},
 		"a browser any version will do goes unsaid": {
-			reqs: []baseline.Requirement{req("Chrome", "", nil), req("Safari", "16.4", by)},
+			reqs: []Requirement{req("Chrome", "", nil), req("Safari", "16.4", by)},
 			runs: "Safari 16.4",
 		},
 		"none": {},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			runs, not := baseline.Summary(tt.reqs)
+			runs, not := summary(tt.reqs)
 
 			assert.Equal(t, tt.runs, runs)
 			assert.Equal(t, tt.not, not)
@@ -385,22 +384,22 @@ func TestSummary(t *testing.T) {
 }
 
 func TestRunsIn(t *testing.T) {
-	by := &baseline.Use{File: "src/a.css", Line: 1, Col: 1}
-	req := func(name, version string, use *baseline.Use) baseline.Requirement {
-		return baseline.Requirement{Browser: baseline.Browser{Name: name}, Version: version, By: use}
+	by := &Use{File: "src/a.css", Line: 1, Col: 1}
+	req := func(name, version string, use *Use) Requirement {
+		return Requirement{Browser: Browser{Name: name}, Version: version, By: use}
 	}
 	tests := map[string]struct {
-		reqs []baseline.Requirement
+		reqs []Requirement
 		want string
 	}{
-		"versions":                     {reqs: []baseline.Requirement{req("Chrome", "111", by), req("Safari", "16.4", by)}, want: "Runs in Chrome 111, Safari 16.4"},
-		"a browser no version will do": {reqs: []baseline.Requirement{req("Chrome", "111", by), req("Firefox", "", by)}, want: "Runs in Chrome 111; not in Firefox"},
-		"no browser will do":           {reqs: []baseline.Requirement{req("Firefox", "", by)}, want: "Runs in none of Firefox"},
-		"any browser will do":          {reqs: []baseline.Requirement{req("Chrome", "", nil)}, want: "Runs in any browser"},
+		"versions":                     {reqs: []Requirement{req("Chrome", "111", by), req("Safari", "16.4", by)}, want: "Runs in Chrome 111, Safari 16.4"},
+		"a browser no version will do": {reqs: []Requirement{req("Chrome", "111", by), req("Firefox", "", by)}, want: "Runs in Chrome 111; not in Firefox"},
+		"no browser will do":           {reqs: []Requirement{req("Firefox", "", by)}, want: "Runs in none of Firefox"},
+		"any browser will do":          {reqs: []Requirement{req("Chrome", "", nil)}, want: "Runs in any browser"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tt.want, baseline.RunsIn(tt.reqs))
+			assert.Equal(t, tt.want, RunsIn(tt.reqs))
 		})
 	}
 }

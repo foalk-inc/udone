@@ -72,6 +72,9 @@ const envTypesName = ".udone-env.d.ts"
 // Check type-checks the app and finds the features of the web platform it
 // uses.
 func Check(ctx context.Context, c Config) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	program, errs, err := newProgram(c)
 	if err != nil {
 		return Result{}, err
@@ -80,6 +83,9 @@ func Check(ctx context.Context, c Config) (Result, error) {
 	app := filepath.ToSlash(c.AppDir)
 	if program != nil {
 		all := compiler.GetDiagnosticsOfAnyProgram(ctx, program, nil, false, program.GetBindDiagnostics, program.GetSemanticDiagnostics)
+		if err := ctx.Err(); err != nil {
+			return Result{}, err
+		}
 		r.Errors = format(app, compiler.SortAndDeduplicateDiagnostics(all))
 	}
 	if c.Features != nil {

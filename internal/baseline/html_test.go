@@ -1,15 +1,14 @@
-package baseline_test
+package baseline
 
 import (
 	"fmt"
 	"testing"
 
-	"github.com/foalk-inc/udone/internal/baseline"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestHTMLUses(t *testing.T) {
+func TestData_HTMLUses(t *testing.T) {
 	tests := map[string]struct {
 		page string
 		want []string // "line:col key"
@@ -43,7 +42,7 @@ func TestHTMLUses(t *testing.T) {
 			want: nil,
 		},
 	}
-	d, err := baseline.Parse([]byte(cssData))
+	d, err := Parse([]byte(cssData))
 	require.NoError(t, err)
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -85,11 +84,12 @@ const htmlData = `{
     "html.elements.iframe.allow": {"kind": "feature", "name": "html.elements.iframe.allow", "status": {"by_compat_key": {"html.elements.iframe.allow": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "html.elements.iframe.allow.camera": {"kind": "feature", "name": "html.elements.iframe.allow.camera", "status": {"by_compat_key": {"html.elements.iframe.allow.camera": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "html.elements.iframe.allow.fullscreen": {"kind": "feature", "name": "html.elements.iframe.allow.fullscreen", "status": {"by_compat_key": {"html.elements.iframe.allow.fullscreen": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.elements.script.type.importmap": {"kind": "feature", "name": "html.elements.script.type.importmap", "status": {"by_compat_key": {"html.elements.script.type.importmap": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "html.elements.style": {"kind": "feature", "name": "html.elements.style", "status": {"by_compat_key": {"html.elements.style": {"baseline": "high", "support": {"chrome": "1"}}}}}
   }
 }`
 
-func TestHTMLUses_Elements(t *testing.T) {
+func TestData_HTMLUses_Elements(t *testing.T) {
 	tests := map[string]struct {
 		page string
 		want []string // "line:col key"
@@ -115,11 +115,15 @@ func TestHTMLUses_Elements(t *testing.T) {
 			page: `<iframe allow="camera 'self'; fullscreen"></iframe>`,
 			want: []string{"1:2 html.elements.iframe", "1:9 html.elements.iframe.allow", "1:16 html.elements.iframe.allow.camera", "1:31 html.elements.iframe.allow.fullscreen"},
 		},
-		"a <style>, an element too":       {page: "<style></style>", want: []string{"1:2 html.elements.style"}},
+		"a <style>, an element too": {page: "<style></style>", want: []string{"1:2 html.elements.style"}},
+		"an element attribute value without its parent attribute key": {
+			page: `<script type="importmap">{}</script>`,
+			want: []string{"1:15 html.elements.script.type.importmap"},
+		},
 		"what the data has not, nothing":  {page: `<section data-x="dialog"><dialog-box></dialog-box></section>`},
 		"a comment and a script, nothing": {page: `<!-- <dialog> --><script>"<dialog>"</script>`},
 	}
-	d, err := baseline.Parse([]byte(htmlData))
+	d, err := Parse([]byte(htmlData))
 	require.NoError(t, err)
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -134,8 +138,8 @@ func TestHTMLUses_Elements(t *testing.T) {
 	}
 }
 
-func TestHTMLUses_LeavesThePageAsItWas(t *testing.T) {
-	d, err := baseline.Parse([]byte(cssData))
+func TestData_HTMLUses_LeavesThePageAsItWas(t *testing.T) {
+	d, err := Parse([]byte(cssData))
 	require.NoError(t, err)
 	page := make([]byte, 0, 64) // room past its end, where a lexer may write
 	page = append(page, "<style>.a { opacity: 0 }</style><style>.b{}</style>"...)

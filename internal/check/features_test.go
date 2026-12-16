@@ -3,7 +3,6 @@ package check_test
 import (
 	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/foalk-inc/udone/internal/apptest"
@@ -57,10 +56,10 @@ const data = `{
   }
 }`
 
-func features(t *testing.T) *baseline.Data {
-	t.Helper()
+func features(tb testing.TB) *baseline.Data {
+	tb.Helper()
 	d, err := baseline.Parse([]byte(data))
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return d
 }
 
@@ -328,80 +327,6 @@ func TestCheck_HTMLInJSX(t *testing.T) {
 		})
 	}
 }
-
-func TestFeatureAt_HTMLInJSX(t *testing.T) {
-	const main = `export const a = <dialog popover hidden="until-found" title="dialog"><p>dialog</p></dialog>;`
-	tests := map[string]struct {
-		at   string // the text at whose start, plus offset, the editor hovers
-		off  int
-		want string // the key, or empty for none
-	}{
-		"an element":                   {at: "dialog popover", off: 2, want: "html.elements.dialog"},
-		"just after an element's name": {at: " popover", want: "html.elements.dialog"},
-		"a global attribute":           {at: "popover", off: 3, want: "html.global_attributes.popover"},
-		"a keyword of its value":       {at: "until-found", off: 6, want: "html.global_attributes.hidden.until-found"},
-		"a value no feature names":     {at: `dialog">`, off: 2},
-		"the element's children":       {at: "dialog</p>", off: 2},
-	}
-	tree := apptest.App(t, htmlJSX)
-	app := apptest.App(t, map[string]string{"src/main.tsx": main})
-	program, errs, err := check.NewProgram(check.Config{AppDir: app, PkgDir: tree, JSXImportSource: "ui"})
-	require.NoError(t, err)
-	require.Empty(t, errs)
-	file := program.GetSourceFile(filepath.ToSlash(filepath.Join(app, "src", "main.tsx")))
-	require.NotNil(t, file)
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			pos := strings.Index(main, tt.at) + tt.off
-
-			got, ok := check.FeatureAt(t.Context(), program, file, pos, features(t))
-
-			assert.Equal(t, tt.want != "", ok)
-			assert.Equal(t, tt.want, got.Key)
-		})
-	}
-}
-
-func TestFeatureAt_Style(t *testing.T) {
-	const main = "export const a = <div style={{ containerType: \"inline-size\", \"color\": \"light-dark(#000, #fff)\", zIndex: 1 }} title=\"display: grid\" />;"
-	tests := map[string]struct {
-		at   string // the text at whose start, plus offset, the editor hovers
-		off  int
-		want string // the key, or empty for none
-	}{
-		"a property, as React names it": {at: "containerType", off: 4, want: "css.properties.container-type"},
-		"just after a property":         {at: ": \"inline", want: "css.properties.container-type"},
-		"a keyword of its value":        {at: "inline-size", off: 7, want: "css.properties.container-type.inline-size"},
-		"a property named by a string":  {at: "color\"", want: "css.properties.color"},
-		"a function of a value":         {at: "light-dark", off: 3, want: "css.types.color.light-dark"},
-		"an argument of the function":   {at: "#fff", off: 1},
-		"a property no feature names":   {at: "zIndex", off: 1},
-		"another attribute":             {at: "display: grid", off: 1},
-	}
-	tree := apptest.App(t, map[string]string{
-		"ui/package.json": `{"name":"ui","exports":{"./jsx-runtime":{"types":"./jsx-runtime.d.ts"},"./jsx-dev-runtime":{"types":"./jsx-runtime.d.ts"}}}`,
-		"ui/jsx-runtime.d.ts": `export namespace JSX { interface IntrinsicElements { div: { style?: string | Record<string, string | number>; title?: string } } type Element = unknown }
-export declare function jsx(type: unknown, props: unknown): JSX.Element;
-export declare function jsxs(type: unknown, props: unknown): JSX.Element;`,
-	})
-	app := apptest.App(t, map[string]string{"src/main.tsx": main})
-	program, errs, err := check.NewProgram(check.Config{AppDir: app, PkgDir: tree, JSXImportSource: "ui"})
-	require.NoError(t, err)
-	require.Empty(t, errs)
-	file := program.GetSourceFile(filepath.ToSlash(filepath.Join(app, "src", "main.tsx")))
-	require.NotNil(t, file)
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			pos := strings.Index(main, tt.at) + tt.off
-
-			got, ok := check.FeatureAt(t.Context(), program, file, pos, features(t))
-
-			assert.Equal(t, tt.want != "", ok)
-			assert.Equal(t, tt.want, got.Key)
-		})
-	}
-}
-
 func TestCheck_Needs(t *testing.T) {
 	tests := map[string]struct {
 		plugins []string
@@ -432,41 +357,6 @@ func TestCheck_Needs(t *testing.T) {
 				needs = append(needs, u.Pos()+" "+u.Key)
 			}
 			assert.Equal(t, tt.want, needs)
-		})
-	}
-}
-
-func TestFeatureAt(t *testing.T) {
-	const main = "const n = [1].at(0);\ndocument.startViewTransition();\nlet o: ResizeObserver | undefined;\nconsole.info(n, o);\nrequestIdleCallback(() => {});\nexport {};"
-	tests := map[string]struct {
-		at   string // the text at whose start, plus offset, the editor hovers
-		off  int
-		want string // the key, or empty for none
-	}{
-		"a method, at its start":    {at: "at(0)", want: "javascript.builtins.Array.at"},
-		"a method, inside it":       {at: "startViewTransition", off: 5, want: "api.Document.startViewTransition"},
-		"its object, not a feature": {at: "document", off: 2},
-		"a type":                    {at: "ResizeObserver", off: 1},
-		"a literal":                 {at: "0)", off: 0},
-		"a global of window alone":  {at: "requestIdleCallback", want: "api.Window.requestIdleCallback"},
-		// As TypeScript's own hover, whose text this follows: an editor
-		// asks for the character after a name too.
-		"just after a method": {at: "(0)", want: "javascript.builtins.Array.at"},
-	}
-	app := apptest.App(t, map[string]string{"src/main.ts": main})
-	program, errs, err := check.NewProgram(check.Config{AppDir: app, PkgDir: t.TempDir()})
-	require.NoError(t, err)
-	require.Empty(t, errs)
-	file := program.GetSourceFile(filepath.ToSlash(filepath.Join(app, "src", "main.ts")))
-	require.NotNil(t, file)
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			pos := strings.Index(main, tt.at) + tt.off
-
-			got, ok := check.FeatureAt(t.Context(), program, file, pos, features(t))
-
-			assert.Equal(t, tt.want != "", ok)
-			assert.Equal(t, tt.want, got.Key)
 		})
 	}
 }

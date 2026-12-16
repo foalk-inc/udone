@@ -55,13 +55,13 @@ func features(ctx context.Context, program *compiler.Program, app string, d *bas
 	return uses
 }
 
-// FeatureAt returns the status of the feature of the web platform that the
+// featureAt returns the status of the feature of the web platform that the
 // identifier at pos in file uses, or that the JSX at pos names, such as the
 // element <dialog> or the CSS of a style attribute, if any, for an editor to
 // show on hover.
 // program is the app's, as Check or a language server builds it; pos is a
 // byte offset into file's text.
-func FeatureAt(ctx context.Context, program *compiler.Program, file *ast.SourceFile, pos int, d *baseline.Data) (baseline.Status, bool) {
+func featureAt(ctx context.Context, program *compiler.Program, file *ast.SourceFile, pos int, d *baseline.Data) (baseline.Status, bool) {
 	if s, ok := jsxAt(file, pos, d); ok {
 		return s, true
 	}
@@ -102,10 +102,7 @@ func jsxAt(file *ast.SourceFile, pos int, d *baseline.Data) (baseline.Status, bo
 		if start < len(text) && (text[start] == '"' || text[start] == '\'' || text[start] == '`') {
 			start++ // a property named by a string: "container-type"
 		}
-		end := start
-		for end < len(text) && isNameByte(text[end]) {
-			end++
-		}
+		end := nameEnd(text, start)
 		if start <= pos && pos <= end {
 			return u.Status, true
 		}
@@ -136,17 +133,6 @@ func (f finder) status(id *ast.Node) (baseline.Status, bool) {
 	if ast.IsDeclarationName(id) && !shorthand && !binding {
 		return baseline.Status{}, false
 	}
-	if shorthand {
-		// In `{ fetch }`, the shorthand value reference is the global/outer symbol.
-		if vs := f.checker.GetShorthandAssignmentValueSymbol(parent); vs != nil && vs.Flags&ast.SymbolFlagsAlias == 0 && f.inLib(vs) {
-			for _, key := range f.keys(id, vs) {
-				if s, ok := f.data.Lookup(key); ok {
-					return s, true
-				}
-			}
-		}
-		return baseline.Status{}, false
-	}
 	if binding {
 		for _, owner := range f.typeNames(f.checker.GetTypeAtLocation(parent.Parent)) {
 			owner = strings.TrimSuffix(owner, "Constructor")
@@ -158,7 +144,13 @@ func (f finder) status(id *ast.Node) (baseline.Status, bool) {
 		}
 		return baseline.Status{}, false
 	}
-	symbol := f.checker.GetSymbolAtLocation(id)
+	var symbol *ast.Symbol
+	if shorthand {
+		// In `{ fetch }`, the shorthand value reference is the global/outer symbol.
+		symbol = f.checker.GetShorthandAssignmentValueSymbol(parent)
+	} else {
+		symbol = f.checker.GetSymbolAtLocation(id)
+	}
 	if symbol == nil || symbol.Flags&ast.SymbolFlagsAlias != 0 || !f.inLib(symbol) {
 		return baseline.Status{}, false
 	}

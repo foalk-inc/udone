@@ -1,10 +1,9 @@
-package baseline_test
+package baseline
 
 import (
 	"fmt"
 	"testing"
 
-	"github.com/foalk-inc/udone/internal/baseline"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -64,7 +63,7 @@ const cssData = `{
   }
 }`
 
-func TestCSSUses(t *testing.T) {
+func TestData_CSSUses(t *testing.T) {
 	tests := map[string]struct {
 		css      string
 		tailwind bool
@@ -172,7 +171,7 @@ func TestCSSUses(t *testing.T) {
 			want: []string{"1:1 css.at-rules.starting-style", "1:24 css.properties.opacity"},
 		},
 	}
-	d, err := baseline.Parse([]byte(cssData))
+	d, err := Parse([]byte(cssData))
 	require.NoError(t, err)
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

@@ -18,16 +18,16 @@ import (
 //	| 111 | 111 | … | 18 |
 func (d *Data) Hover(s Status) string {
 	var b strings.Builder
-	name, features := Name(s.Key), s.FeatureNames()
-	b.WriteString("**" + escape(name) + "**")
-	if features != "" && features != name {
+	n, features := name(s.Key), s.featureNames()
+	b.WriteString("**" + escape(n) + "**")
+	if features != "" && features != n {
 		b.WriteString(" · " + escape(features))
 	}
 	b.WriteString("\n\n")
-	switch s.Level {
-	case Widely:
+	switch s.level {
+	case widely:
 		b.WriteString(since(s.baselineName()+": widely available", s.HighDate))
-	case Newly:
+	case newly:
 		b.WriteString(since(s.baselineName()+": newly available", s.LowDate))
 	default:
 		b.WriteString("Limited availability: not in every browser of Baseline\n\n")

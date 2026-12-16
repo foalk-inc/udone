@@ -1,4 +1,4 @@
-package check_test
+package check
 
 import (
 	"path/filepath"
@@ -7,7 +7,6 @@ import (
 
 	"github.com/foalk-inc/udone/internal/apptest"
 	"github.com/foalk-inc/udone/internal/baseline"
-	"github.com/foalk-inc/udone/internal/check"
 	"github.com/foalk-inc/udone/internal/tsgo/lsp/lsproto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -79,13 +78,19 @@ func TestFeatureCompletions(t *testing.T) {
 			labels: []string{"at"},
 			want:   map[string]string{},
 		},
+		"after a newline following a property access": {
+			main:   "document.title\nstruc\nexport {};",
+			at:     "document.title\n",
+			labels: []string{"structuredClone"},
+			want:   map[string]string{"structuredClone": "Baseline 2022"},
+		},
 	}
 	d, err := baseline.Parse([]byte(availability))
 	require.NoError(t, err)
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			app := apptest.App(t, map[string]string{"src/main.ts": tt.main})
-			program, _, err := check.NewProgram(check.Config{AppDir: app, PkgDir: t.TempDir()})
+			program, _, err := newProgram(Config{AppDir: app, PkgDir: t.TempDir()})
 			require.NoError(t, err)
 			file := program.GetSourceFile(filepath.ToSlash(filepath.Join(app, "src", "main.ts")))
 			require.NotNil(t, file)
@@ -94,7 +99,7 @@ func TestFeatureCompletions(t *testing.T) {
 				items = append(items, &lsproto.CompletionItem{Label: label})
 			}
 
-			check.FeatureCompletions(t.Context(), program, file, strings.Index(tt.main, tt.at)+len(tt.at), items, d)
+			featureCompletions(t.Context(), program, file, strings.Index(tt.main, tt.at)+len(tt.at), items, d)
 
 			got := map[string]string{}
 			for _, item := range items {
@@ -109,7 +114,7 @@ func TestFeatureCompletions(t *testing.T) {
 
 func TestFeatureCompletions_KeepsADescription(t *testing.T) {
 	app := apptest.App(t, map[string]string{"src/main.ts": "document.\nexport {};"})
-	program, _, err := check.NewProgram(check.Config{AppDir: app, PkgDir: t.TempDir()})
+	program, _, err := newProgram(Config{AppDir: app, PkgDir: t.TempDir()})
 	require.NoError(t, err)
 	file := program.GetSourceFile(filepath.ToSlash(filepath.Join(app, "src", "main.ts")))
 	d, err := baseline.Parse([]byte(availability))
@@ -118,7 +123,7 @@ func TestFeatureCompletions_KeepsADescription(t *testing.T) {
 	kept := &lsproto.CompletionItem{Label: "startViewTransition", LabelDetails: &lsproto.CompletionItemLabelDetails{Description: &module}}
 	detailed := &lsproto.CompletionItem{Label: "adoptNode", LabelDetails: &lsproto.CompletionItemLabelDetails{Detail: &signature}}
 
-	check.FeatureCompletions(t.Context(), program, file, len("document."), []*lsproto.CompletionItem{kept, detailed}, d)
+	featureCompletions(t.Context(), program, file, len("document."), []*lsproto.CompletionItem{kept, detailed}, d)
 
 	assert.Equal(t, "./module", *kept.LabelDetails.Description, "an import's module is not replaced")
 	assert.Equal(t, "Limited availability", *detailed.LabelDetails.Description)

@@ -23,7 +23,6 @@ import (
 // client is an editor, as far as the tests need one: it answers what the
 // server asks and hands on the rest.
 type client struct {
-	t    *testing.T
 	in   io.Writer // to the server
 	out  *bufio.Reader
 	next int
@@ -36,62 +35,63 @@ type message struct {
 	Result json.RawMessage `json:"result,omitempty"`
 }
 
-func (c *client) send(m map[string]any) {
-	c.t.Helper()
+func (c *client) send(tb testing.TB, m map[string]any) {
+	tb.Helper()
 	m["jsonrpc"] = "2.0"
 	body, err := json.Marshal(m)
-	require.NoError(c.t, err)
+	require.NoError(tb, err)
 	_, err = fmt.Fprintf(c.in, "Content-Length: %d\r\n\r\n%s", len(body), body)
-	require.NoError(c.t, err)
+	require.NoError(tb, err)
 }
 
-func (c *client) request(method string, params any) int {
+func (c *client) request(tb testing.TB, method string, params any) int {
+	tb.Helper()
 	c.next++
-	c.send(map[string]any{"id": c.next, "method": method, "params": params})
+	c.send(tb, map[string]any{"id": c.next, "method": method, "params": params})
 	return c.next
 }
 
 // read returns the next message the server sends that is no request of its
 // own: those, such as workspace/configuration, it answers.
-func (c *client) read() message {
-	c.t.Helper()
+func (c *client) read(tb testing.TB) message {
+	tb.Helper()
 	for {
 		length := 0
 		for {
 			line, err := c.out.ReadString('\n')
-			require.NoError(c.t, err)
+			require.NoError(tb, err)
 			line = strings.TrimSpace(line)
 			if line == "" {
 				break
 			}
 			if v, ok := strings.CutPrefix(line, "Content-Length: "); ok {
 				length, err = strconv.Atoi(v)
-				require.NoError(c.t, err)
+				require.NoError(tb, err)
 			}
 		}
 		body := make([]byte, length)
 		_, err := io.ReadFull(c.out, body)
-		require.NoError(c.t, err)
+		require.NoError(tb, err)
 		var m message
-		require.NoError(c.t, json.Unmarshal(body, &m))
+		require.NoError(tb, json.Unmarshal(body, &m))
 		if m.Method == "" || m.ID == nil {
 			return m
 		}
 		var result any // null, but for the configuration: one null per item
 		if m.Method == "workspace/configuration" {
 			var p struct{ Items []any }
-			require.NoError(c.t, json.Unmarshal(m.Params, &p))
+			require.NoError(tb, json.Unmarshal(m.Params, &p))
 			result = make([]any, len(p.Items))
 		}
-		c.send(map[string]any{"id": m.ID, "result": result})
+		c.send(tb, map[string]any{"id": m.ID, "result": result})
 	}
 }
 
 // until reads until want takes a message, and returns it.
-func (c *client) until(want func(message) bool) message {
-	c.t.Helper()
+func (c *client) until(tb testing.TB, want func(message) bool) message {
+	tb.Helper()
 	for {
-		if m := c.read(); want(m) {
+		if m := c.read(tb); want(m) {
 			return m
 		}
 	}
@@ -107,11 +107,11 @@ func TestServe(t *testing.T) {
 	app := apptest.App(t, map[string]string{"src/main.ts": main})
 	c := serve(t, check.Config{AppDir: app, PkgDir: tree, Features: features(t)})
 	file := uri(filepath.Join(app, "src", "main.ts"))
-	c.open(file, main)
+	c.open(t, file, main)
 
 	t.Run("the type errors, as check finds them", func(t *testing.T) {
-		id := c.request("textDocument/diagnostic", map[string]any{"textDocument": map[string]any{"uri": file}})
-		m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+		id := c.request(t, "textDocument/diagnostic", map[string]any{"textDocument": map[string]any{"uri": file}})
+		m := c.until(t, func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
 		var report struct {
 			Items []struct {
 				Message string
@@ -124,10 +124,10 @@ func TestServe(t *testing.T) {
 		assert.Equal(t, 1, report.Items[0].Range.Start.Line)
 	})
 	t.Run("a package's types, from the cache", func(t *testing.T) {
-		id := c.request("textDocument/hover", map[string]any{
+		id := c.request(t, "textDocument/hover", map[string]any{
 			"textDocument": map[string]any{"uri": file}, "position": map[string]any{"line": 1, "character": 19},
 		})
-		m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+		m := c.until(t, func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
 		assert.Contains(t, string(m.Result), "add(a: number, b: number): number")
 		assert.NotContains(t, string(m.Result), "Baseline", "a package's function is no web feature")
 	})
@@ -136,8 +136,8 @@ func TestServe(t *testing.T) {
 		"positions in UTF-16, as editors count them":         {"line": 3, "character": 24},
 	} {
 		t.Run(name, func(t *testing.T) {
-			id := c.request("textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": file}, "position": position})
-			m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+			id := c.request(t, "textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": file}, "position": position})
+			m := c.until(t, func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
 			var hover struct{ Contents struct{ Value string } }
 			require.NoError(t, json.Unmarshal(m.Result, &hover), string(m.Result))
 			typescript, baseline, ok := strings.Cut(hover.Contents.Value, "\n\n---\n\n")
@@ -152,20 +152,20 @@ func TestServe(t *testing.T) {
 
 // serve starts the server for c's app, as an editor does, and stops it at the
 // end of the test, as an editor does when it exits.
-func serve(t *testing.T, conf check.Config) *client {
-	t.Helper()
+func serve(tb testing.TB, conf check.Config) *client {
+	tb.Helper()
 	serverIn, toServer := io.Pipe()
 	fromServer, serverOut := io.Pipe()
 	done := make(chan error, 1)
-	// Not t.Context, which ends before the cleanup that ends the server as
+	// Not tb.Context, which ends before the cleanup that ends the server as
 	// an editor does.
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		err := check.Serve(ctx, conf, serverIn, serverOut, io.Discard)
 		done <- errors.Join(err, serverOut.Close())
 	}()
-	c := &client{t: t, in: toServer, out: bufio.NewReader(fromServer)}
-	id := c.request("initialize", map[string]any{
+	c := &client{in: toServer, out: bufio.NewReader(fromServer)}
+	id := c.request(tb, "initialize", map[string]any{
 		"processId": nil,
 		"rootUri":   uri(conf.AppDir),
 		"capabilities": map[string]any{
@@ -175,38 +175,64 @@ func serve(t *testing.T, conf check.Config) *client {
 			},
 		},
 	})
-	c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
-	c.send(map[string]any{"method": "initialized", "params": map[string]any{}})
-	t.Cleanup(func() {
+	c.until(tb, func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+	c.send(tb, map[string]any{"method": "initialized", "params": map[string]any{}})
+	tb.Cleanup(func() {
 		defer cancel()
-		id := c.request("shutdown", nil)
-		c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
-		c.send(map[string]any{"method": "exit"})
+		id := c.request(tb, "shutdown", nil)
+		c.until(tb, func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+		c.send(tb, map[string]any{"method": "exit"})
+		drainErr := make(chan error, 1)
 		go func() {
 			// What the server still writes, which would otherwise block it.
 			_, err := io.Copy(io.Discard, fromServer)
-			assert.NoError(t, err)
+			drainErr <- err
 		}()
 		select {
 		case err := <-done:
-			assert.NoError(t, err)
+			assert.NoError(tb, err)
 		case <-time.After(30 * time.Second):
-			t.Fatal("the server did not stop at exit")
+			require.Fail(tb, "the server did not stop at exit")
 		}
+		assert.NoError(tb, <-drainErr)
 	})
 	return c
 }
 
 // open opens the document at uri, with text, as an editor does.
-func (c *client) open(uri, text string) {
+func (c *client) open(tb testing.TB, uri, text string) {
+	tb.Helper()
 	language := "typescript"
 	if strings.HasSuffix(uri, ".tsx") {
 		language = "typescriptreact"
 	}
-	c.send(map[string]any{"method": "textDocument/didOpen", "params": map[string]any{
+	c.send(tb, map[string]any{"method": "textDocument/didOpen", "params": map[string]any{
 		"textDocument": map[string]any{"uri": uri, "languageId": language, "version": 1, "text": text},
 	}})
 }
+
+// availability is web-features' data.json with features of each level.
+const availability = `{
+  "browsers": {
+    "chrome": {"name": "Chrome"}, "chrome_android": {"name": "Chrome Android"}, "edge": {"name": "Edge"},
+    "firefox": {"name": "Firefox"}, "firefox_android": {"name": "Firefox for Android"},
+    "safari": {"name": "Safari"}, "safari_ios": {"name": "Safari on iOS"}
+  },
+  "features": {
+    "view-transitions": {"kind": "feature", "name": "View transitions", "status": {"by_compat_key": {
+      "api.Document.startViewTransition": {"baseline": "low", "baseline_low_date": "2025-10-14", "support": {"chrome": "111"}}}}},
+    "adopt": {"kind": "feature", "name": "Adopt", "status": {"by_compat_key": {
+      "api.Document.adoptNode": {"baseline": false, "support": {"chrome": "1"}}}}},
+    "create": {"kind": "feature", "name": "Create", "status": {"by_compat_key": {
+      "api.Document.createElement": {"baseline": "high", "baseline_low_date": "2015-07-29", "support": {"chrome": "1"}}}}},
+    "clone": {"kind": "feature", "name": "Clone", "status": {"by_compat_key": {
+      "api.structuredClone": {"baseline": "low", "baseline_low_date": "2022-03-14", "support": {"chrome": "98"}}}}},
+    "idle": {"kind": "feature", "name": "Idle", "status": {"by_compat_key": {
+      "api.Window.requestIdleCallback": {"baseline": false, "support": {"chrome": "47"}}}}},
+    "at": {"kind": "feature", "name": "At", "status": {"by_compat_key": {
+      "javascript.builtins.Array.at": {"baseline": "low", "baseline_low_date": "2022-03-14", "support": {"chrome": "92"}}}}}
+  }
+}`
 
 func TestServe_Completion(t *testing.T) {
 	main := "document.\nexport {};\n"
@@ -215,13 +241,13 @@ func TestServe_Completion(t *testing.T) {
 	require.NoError(t, err)
 	c := serve(t, check.Config{AppDir: app, PkgDir: t.TempDir(), Features: d})
 	file := uri(filepath.Join(app, "src", "main.ts"))
-	c.open(file, main)
+	c.open(t, file, main)
 
-	id := c.request("textDocument/completion", map[string]any{
+	id := c.request(t, "textDocument/completion", map[string]any{
 		"textDocument": map[string]any{"uri": file}, "position": map[string]any{"line": 0, "character": 9},
 		"context": map[string]any{"triggerKind": 2, "triggerCharacter": "."},
 	})
-	m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+	m := c.until(t, func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
 
 	var list struct {
 		Items []struct {
@@ -252,7 +278,7 @@ export declare function jsxs(type: unknown, props: unknown): JSX.Element;`,
 	app := apptest.App(t, map[string]string{"src/main.tsx": main})
 	c := serve(t, check.Config{AppDir: app, PkgDir: tree, JSXImportSource: "ui", Features: features(t)})
 	file := uri(filepath.Join(app, "src", "main.tsx"))
-	c.open(file, main)
+	c.open(t, file, main)
 	tests := map[string]struct {
 		at         string
 		typescript string // what TypeScript's own hover holds, or empty for none
@@ -265,9 +291,9 @@ export declare function jsxs(type: unknown, props: unknown): JSX.Element;`,
 		t.Run(name, func(t *testing.T) {
 			position := map[string]int{"line": 0, "character": strings.Index(main, tt.at) + 1}
 
-			id := c.request("textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": file}, "position": position})
+			id := c.request(t, "textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": file}, "position": position})
 
-			m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+			m := c.until(t, func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
 			var hover struct{ Contents struct{ Kind, Value string } }
 			require.NoError(t, json.Unmarshal(m.Result, &hover), string(m.Result))
 			assert.Equal(t, "markdown", hover.Contents.Kind)
@@ -293,21 +319,21 @@ func TestServe_DocumentHover(t *testing.T) {
 	app := apptest.App(t, map[string]string{"src/main.ts": "export {};\n", "src/style.css": sheet, "index.html": page})
 	c := serve(t, check.Config{AppDir: app, PkgDir: t.TempDir(), Features: features(t)})
 	sheetURI, pageURI := uri(filepath.Join(app, "src", "style.css")), uri(filepath.Join(app, "index.html"))
-	c.open(sheetURI, sheet)
-	c.open(pageURI, page)
-	hover := func(t *testing.T, file string, line, character int) string {
-		t.Helper()
-		id := c.request("textDocument/hover", map[string]any{
+	c.open(t, sheetURI, sheet)
+	c.open(t, pageURI, page)
+	hover := func(tb testing.TB, file string, line, character int) string {
+		tb.Helper()
+		id := c.request(tb, "textDocument/hover", map[string]any{
 			"textDocument": map[string]any{"uri": file},
 			"position":     map[string]int{"line": line, "character": character},
 		})
-		m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+		m := c.until(tb, func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
 		if string(m.Result) == "null" {
 			return ""
 		}
 		var h struct{ Contents struct{ Kind, Value string } }
-		require.NoError(t, json.Unmarshal(m.Result, &h), string(m.Result))
-		assert.Equal(t, "markdown", h.Contents.Kind)
+		require.NoError(tb, json.Unmarshal(m.Result, &h), string(m.Result))
+		assert.Equal(tb, "markdown", h.Contents.Kind)
 		return h.Contents.Value
 	}
 	tests := map[string]struct {
@@ -338,7 +364,7 @@ func TestServe_DocumentHover(t *testing.T) {
 	}
 	t.Run("after an edit, the edited text", func(t *testing.T) {
 		// "grid" becomes "block", which no feature of the data names.
-		c.send(map[string]any{"method": "textDocument/didChange", "params": map[string]any{
+		c.send(t, map[string]any{"method": "textDocument/didChange", "params": map[string]any{
 			"textDocument": map[string]any{"uri": sheetURI, "version": 2},
 			"contentChanges": []any{map[string]any{
 				"range": map[string]any{"start": map[string]int{"line": 0, "character": 14}, "end": map[string]int{"line": 0, "character": 18}},
@@ -350,8 +376,8 @@ func TestServe_DocumentHover(t *testing.T) {
 		assert.True(t, strings.HasPrefix(hover(t, sheetURI, 0, 7), "**display**"))
 	})
 	t.Run("no diagnostics for a style sheet", func(t *testing.T) {
-		id := c.request("textDocument/diagnostic", map[string]any{"textDocument": map[string]any{"uri": sheetURI}})
-		m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+		id := c.request(t, "textDocument/diagnostic", map[string]any{"textDocument": map[string]any{"uri": sheetURI}})
+		m := c.until(t, func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
 		assert.JSONEq(t, `{"kind":"full","items":[]}`, string(m.Result))
 	})
 }
@@ -364,15 +390,15 @@ func TestServe_BrowsersLens(t *testing.T) {
 		"index.html":    page,
 	})
 	c := serve(t, check.Config{AppDir: app, PkgDir: t.TempDir(), Features: features(t)})
-	lens := func(t *testing.T, file string) string {
-		t.Helper()
-		id := c.request("textDocument/codeLens", map[string]any{"textDocument": map[string]any{"uri": file}})
-		m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+	lens := func(tb testing.TB, file string) string {
+		tb.Helper()
+		id := c.request(tb, "textDocument/codeLens", map[string]any{"textDocument": map[string]any{"uri": file}})
+		m := c.until(tb, func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
 		return string(m.Result)
 	}
 	pageURI, sheetURI := uri(filepath.Join(app, "index.html")), uri(filepath.Join(app, "src", "style.css"))
-	c.open(pageURI, page)
-	c.open(sheetURI, ".a:has(img) {}\n")
+	c.open(t, pageURI, page)
+	c.open(t, sheetURI, ".a:has(img) {}\n")
 
 	t.Run("the page, the browsers the app needs", func(t *testing.T) {
 		var got []struct {

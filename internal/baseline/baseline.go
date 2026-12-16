@@ -31,13 +31,13 @@ var Package = func() npm.Package {
 	return p
 }()
 
-// Level is how widely a feature is available.
-type Level int
+// level is how widely a feature is available.
+type level int
 
 const (
-	Limited Level = iota // not in every browser of Baseline's set
-	Newly                // in each of them, since its LowDate
-	Widely               // in each of them for 30 months, since its HighDate
+	limited level = iota // not in every browser of Baseline's set
+	newly                // in each of them, since its LowDate
+	widely               // in each of them for 30 months, since its HighDate
 )
 
 // Status is the support of one key.
@@ -46,7 +46,7 @@ type Status struct {
 	// Features are the web features it belongs to, in the order of their
 	// IDs: one, or for some, such as "api.HTMLMediaElement.play", more.
 	Features []Feature
-	Level    Level
+	level    level
 	// LowDate and HighDate are when it became newly and widely available,
 	// as "2006-01-02", or empty. They may start with "≤": on or before.
 	LowDate, HighDate string
@@ -61,11 +61,11 @@ type Status struct {
 // the key alone where the features' names say the same, as for
 // "@starting-style".
 func (s Status) Title() string {
-	name, features := Name(s.Key), s.FeatureNames()
-	if features == "" || features == name {
-		return name
+	n, features := name(s.Key), s.featureNames()
+	if features == "" || features == n {
+		return n
 	}
-	return name + " (" + features + ")"
+	return n + " (" + features + ")"
 }
 
 // Feature is a web feature of web-features.
@@ -76,9 +76,9 @@ type Feature struct {
 	Caniuse     []string // its features on caniuse.com, by ID, if any
 }
 
-// FeatureNames are the names of s's features, such as "View transitions",
+// featureNames are the names of s's features, such as "View transitions",
 // or "Audio, Video" for a key in two.
-func (s Status) FeatureNames() string {
+func (s Status) featureNames() string {
 	var names []string
 	for _, f := range s.Features {
 		names = append(names, f.Name)
@@ -164,15 +164,15 @@ func Parse(content []byte) (*Data, error) {
 					return nil, fmt.Errorf("web-features: %s: %s: %w", key, browser, err)
 				}
 			}
-			level := Limited
+			lvl := limited
 			switch s.Baseline {
 			case "low":
-				level = Newly
+				lvl = newly
 			case "high":
-				level = Widely
+				lvl = widely
 			}
 			d.keys[key] = Status{
-				Key: key, Features: []Feature{feature}, Level: level,
+				Key: key, Features: []Feature{feature}, level: lvl,
 				LowDate: s.BaselineLowDate, HighDate: s.BaselineHighDate, Support: s.Support,
 			}
 		}
@@ -214,7 +214,7 @@ func (d *Data) Lookup(key string) (Status, bool) {
 // "css.properties.display.grid", "color-mix()" for
 // "css.types.color.color-mix", or <script type="importmap"> for
 // "html.elements.script.type.importmap".
-func Name(key string) string {
+func name(key string) string {
 	switch {
 	case strings.HasPrefix(key, "css."):
 		return cssName(key)
@@ -320,10 +320,10 @@ func unitName(name string) (string, bool) {
 // describe says how available s is, such as "Baseline 2025 (newly
 // available)" or "not Baseline (limited availability)".
 func (s Status) describe() string {
-	switch s.Level {
-	case Widely:
+	switch s.level {
+	case widely:
 		return s.baselineName() + " (widely available)"
-	case Newly:
+	case newly:
 		return s.baselineName() + " (newly available)"
 	}
 	return "not Baseline (limited availability)"
@@ -343,10 +343,10 @@ func (s Status) baselineName() string {
 // "Limited availability" when not in every browser of Baseline, and nothing
 // when widely available, as most of the web platform is.
 func (s Status) Brief() string {
-	switch s.Level {
-	case Newly:
+	switch s.level {
+	case newly:
 		return s.baselineName()
-	case Limited:
+	case limited:
 		return "Limited availability"
 	}
 	return ""
@@ -364,8 +364,8 @@ func year(date string) string {
 // Target is the availability asked of the features an app uses: udone check
 // -baseline names it, widely, newly or a year, such as 2024.
 type Target struct {
-	Level Level
-	Year  int // when Level is Newly and Year is not 0: newly available in that year or earlier
+	level level
+	year  int // when level is newly and year is not 0: newly available in that year or earlier
 }
 
 // ParseTarget reads a target as -baseline names it: "widely", "newly" or a
@@ -375,37 +375,38 @@ func ParseTarget(s string) (*Target, error) {
 	case "":
 		return nil, nil
 	case "widely":
-		return &Target{Level: Widely}, nil
+		return &Target{level: widely}, nil
 	case "newly":
-		return &Target{Level: Newly}, nil
+		return &Target{level: newly}, nil
 	}
 	y, err := strconv.Atoi(s)
 	if err != nil || y < 2015 || y > time.Now().Year()+1 {
 		return nil, fmt.Errorf("-baseline is widely, newly or a year, such as 2024, not %q", s)
 	}
-	return &Target{Level: Newly, Year: y}, nil
+	return &Target{level: newly, year: y}, nil
 }
 
+// String formats t as the -baseline flag names it.
 func (t Target) String() string {
 	switch {
-	case t.Level == Widely:
+	case t.level == widely:
 		return `"widely"`
-	case t.Year != 0:
-		return strconv.Itoa(t.Year)
+	case t.year != 0:
+		return strconv.Itoa(t.year)
 	}
 	return `"newly"`
 }
 
-// Allows reports whether a feature of status s meets t.
-func (t Target) Allows(s Status) bool {
-	if s.Level < t.Level {
+// allows reports whether a feature of status s meets t.
+func (t Target) allows(s Status) bool {
+	if s.level < t.level {
 		return false
 	}
-	if t.Year == 0 || s.LowDate == "" {
+	if t.year == 0 || s.LowDate == "" {
 		return true
 	}
 	y, err := strconv.Atoi(year(s.LowDate))
-	return err == nil && y <= t.Year
+	return err == nil && y <= t.year
 }
 
 // Use is where an app uses a key.
@@ -445,7 +446,7 @@ func (d *Data) Needs(by string, keys ...string) ([]Use, error) {
 func (d *Data) Violations(t Target, uses []Use) []string {
 	var lines []string
 	for _, u := range uses {
-		if t.Allows(u.Status) || finish(u.Key) {
+		if t.allows(u.Status) || finish(u.Key) {
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("%s: %s is %s, beyond the baseline of %s: %s",
@@ -544,12 +545,12 @@ func (d *Data) Requirements(uses []Use) ([]Requirement, error) {
 	return reqs, nil
 }
 
-// Summary is reqs in words: runs is the browsers that run the app, from
+// summary is reqs in words: runs is the browsers that run the app, from
 // the version each needs, such as "Chrome 111, Edge 111, Safari 16.4", and
 // not is the browsers that no version of runs it, such as "Firefox". A
 // mobile browser that needs what its desktop one does, such as Safari on
 // iOS, goes without saying, and so does a browser that any version runs.
-func Summary(reqs []Requirement) (runs, not string) {
+func summary(reqs []Requirement) (runs, not string) {
 	desktop := map[string]string{} // the version each desktop browser needs, by name
 	for _, r := range reqs {
 		desktop[r.Name] = r.Version
@@ -577,7 +578,7 @@ func Summary(reqs []Requirement) (runs, not string) {
 // "Runs in Chrome 111, Edge 111, Firefox 128, Safari 16.4", or "Runs in
 // Chrome 111; not in Firefox" when no version of Firefox runs it.
 func RunsIn(reqs []Requirement) string {
-	runs, not := Summary(reqs)
+	runs, not := summary(reqs)
 	switch {
 	case runs == "" && not == "":
 		return "Runs in any browser"
