@@ -73,6 +73,13 @@ export default function DevServer() {
           backends; while it is unset or empty, its prefix is not proxied.
         </li>
         <li>
+          A target may also be written as Vite writes it,{" "}
+          <code>{'{"target": "http://127.0.0.1:8080", "changeOrigin": true}'}</code>, with{" "}
+          <code>changeOrigin</code> and <code>ws</code>, which udone always does, true if at all. Any
+          other of Vite's options, such as <code>rewrite</code>, is an error that names it: the
+          backend gets the path as the page asked for it.
+        </li>
+        <li>
           A prefix may not take <code>/src/</code> or <code>/@udone/</code>, which dev serves itself.
           When the backend does not answer, the request gets a 502 that says so.
         </li>
