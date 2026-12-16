@@ -1,5 +1,5 @@
 import CodeBlock from "./components/CodeBlock.tsx";
-import { BarChart, GroupedBarChart, StackedBarChart } from "./components/BarChart.tsx";
+import { BarChart, GroupedBarChart, range, StackedBarChart } from "./components/BarChart.tsx";
 import { worktrees, type Single } from "./worktrees.data.ts";
 
 const reproduce = `go build -o udone ./cmd/udone
@@ -50,13 +50,14 @@ export default function Worktrees() {
           { label: "Cold cache", tone: "other" },
         ]}
         rows={tools.map((tool) => {
-          const warm = find("warm", tool).median.totalMs;
-          const cold = find("cold", tool).median.totalMs;
+          const warm = find("warm", tool).median;
+          const cold = find("cold", tool).median;
           return {
             label: names[tool] ?? tool,
             highlight: tool === "udone",
-            values: [warm, cold],
-            details: [seconds(warm), seconds(cold)],
+            values: [warm.totalMs, cold.totalMs],
+            details: [seconds(warm.totalMs), seconds(cold.totalMs)],
+            ranges: [range(warm.totalMsRange, seconds), range(cold.totalMsRange, seconds)],
           };
         })}
       />
@@ -103,6 +104,7 @@ export default function Worktrees() {
             value: m.totalMs,
             highlight: m.tool === "udone",
             detail: seconds(m.totalMs),
+            range: range(m.totalMsRange, seconds),
           }))}
         />
       </div>

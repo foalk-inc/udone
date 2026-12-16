@@ -1,5 +1,5 @@
 // Generated from the -json output of bench/large; see the Benchmarks page.
-import type { Stats } from "./build.data.ts";
+import type { Replica, Stats } from "./build.data.ts";
 
 export interface Start {
   readonly tool: string;
@@ -18,6 +18,7 @@ export interface LargeReport {
   readonly machine: string;
   readonly results: readonly Start[];
   readonly versions: readonly string[];
+  readonly replicas?: readonly Replica[];
 }
 
 export const large: LargeReport = {

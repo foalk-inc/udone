@@ -1,10 +1,13 @@
 // Generated from the -json output of bench/worktree; see the Benchmarks page.
+import type { Replica, Span } from "./build.data.ts";
+
 export interface Median {
   readonly checkoutMs: number;
   readonly installMs: number;
   readonly serverMs: number;
   readonly pageMs: number;
   readonly totalMs: number;
+  readonly totalMsRange?: Span;
   readonly files: number;
   readonly bytes: number;
 }
@@ -23,6 +26,7 @@ export interface AtOnce {
   readonly worktrees: number;
   readonly runs: number;
   readonly totalMs: number;
+  readonly totalMsRange?: Span;
   readonly totalCV: number;
   readonly totalMaxMs: number;
   readonly files: number;
@@ -38,6 +42,7 @@ export interface Worktrees {
   readonly single: readonly Single[];
   readonly atOnce: readonly AtOnce[];
   readonly versions: readonly string[];
+  readonly replicas?: readonly Replica[];
 }
 
 export const worktrees: Worktrees = {

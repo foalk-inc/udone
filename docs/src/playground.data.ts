@@ -1,6 +1,9 @@
 // Generated from the -json output of bench/playground; see the Benchmarks page.
+import type { Replica, Span } from "./build.data.ts";
+
 export interface PlaygroundStat {
   readonly median: number;
+  readonly medianRange?: Span;
   readonly min: number;
   readonly max: number;
 }
@@ -26,6 +29,7 @@ export interface PlaygroundReport {
   readonly timestamp: string;
   readonly runUrl: string;
   readonly engines: readonly PlaygroundEngine[];
+  readonly replicas?: readonly Replica[];
 }
 
 export const playground: PlaygroundReport = {

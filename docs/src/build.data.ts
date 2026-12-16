@@ -1,6 +1,23 @@
 // Generated from the -json output of bench/build; see the Benchmarks page.
+
+/** The lowest and highest of a number across the replicas it is the median of. */
+export type Span = readonly [number, number];
+
+/**
+ * One of the runners a report was combined from (bench/combine): each number
+ * is the median of theirs, and a key ending in Range holds their [min, max].
+ */
+export interface Replica {
+  readonly replica: number;
+  readonly run: number;
+  readonly attempt: number;
+  readonly runner?: string;
+  readonly cpu?: string;
+}
+
 export interface Stats {
   readonly median: number;
+  readonly medianRange?: Span;
   readonly p25: number;
   readonly p75: number;
   readonly cv: number;
@@ -13,6 +30,7 @@ export interface Metric {
   readonly a: Stats;
   readonly b: Stats;
   readonly change: number;
+  readonly changeRange?: Span;
   readonly low: number;
   readonly high: number;
 }
@@ -37,6 +55,7 @@ export interface Build {
   readonly tool: string;
   readonly runs: number;
   readonly medianMs: number;
+  readonly medianMsRange?: Span;
   readonly cv: number;
   readonly files: number;
   readonly bytes: number;
@@ -50,6 +69,7 @@ export interface BuildReport {
   readonly builds: readonly Build[];
   readonly pageLoads: readonly PageLoad[];
   readonly versions: readonly string[];
+  readonly replicas?: readonly Replica[];
 }
 
 export const build: BuildReport = {

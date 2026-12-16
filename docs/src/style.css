@@ -16,6 +16,7 @@
   --chart-other: #525252;
   --chart-track: #1b1b1b;
   --chart-grid: rgb(255 255 255 / 0.08);
+  --chart-range: rgb(255 255 255 / 0.75);
   --chart-seg-1: #8ab4f8;
   --chart-seg-2: #f28b82;
   --chart-seg-3: #c58af9;
@@ -49,6 +50,7 @@
     --chart-other: #b5b5b5;
     --chart-track: #efefef;
     --chart-grid: rgb(0 0 0 / 0.08);
+    --chart-range: rgb(0 0 0 / 0.7);
     --chart-seg-1: #2563eb;
     --chart-seg-2: #dc2626;
     --chart-seg-3: #7c3aed;
@@ -657,6 +659,19 @@ td:first-child {
     transparent calc(75% + 0.5px)
   ));
   overflow: hidden;
+  position: relative;
+}
+
+/* The lowest to the highest of a median's runs: a thin line with ends, over the bar. */
+.chart-range {
+  position: absolute;
+  top: 50%;
+  height: 60%;
+  min-width: 2px;
+  transform: translateY(-50%);
+  border-inline: 2px solid var(--chart-range);
+  background: linear-gradient(var(--chart-range), var(--chart-range)) center / 100% 1px no-repeat;
+  box-sizing: border-box;
 }
 
 .chart-bars-pair {

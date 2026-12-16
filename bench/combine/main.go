@@ -31,11 +31,7 @@ import (
 const replicaFile = "replica.json"
 
 func main() {
-	out := flag.String("out", "", "write the combined reports into this directory")
-	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "usage: combine -out dir replica-dir...")
-		flag.PrintDefaults()
-	}
+	out := flag.String("out", "", "write the combined reports into this directory; name the replicas' directories after the flags")
 	flag.Parse()
 	if *out == "" || flag.NArg() == 0 {
 		flag.Usage()

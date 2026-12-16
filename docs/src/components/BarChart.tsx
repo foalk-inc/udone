@@ -1,11 +1,37 @@
 import { createMemo, For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
+/**
+ * The lowest and highest of a value across the runs it is the median of,
+ * drawn as a thin mark over its bar.
+ */
+export interface Range {
+  readonly low: number;
+  readonly high: number;
+  /** The two as the value is printed: "0.21 s to 0.29 s". */
+  readonly text: string;
+}
+
+/** The range of a value from a report's [min, max], when the report has one. */
+export function range(
+  span: readonly [number, number] | undefined,
+  format: (n: number) => string,
+): Range | undefined {
+  if (span === undefined) return undefined;
+  return { low: span[0], high: span[1], text: `${format(span[0])} to ${format(span[1])}` };
+}
+
+/** A value's text for a tooltip, with its range when it has one. */
+function withRange(text: string, r: Range | undefined): string {
+  return r ? `${text} (range ${r.text} across runs)` : text;
+}
+
 export interface BarItem {
   readonly label: string;
   readonly value: number;
   readonly highlight?: boolean;
   readonly detail?: string;
+  readonly range?: Range;
 }
 
 export interface SeriesMeta {
@@ -18,6 +44,9 @@ export interface GroupedRow {
   readonly highlight?: boolean;
   readonly values: readonly [number, number];
   readonly details?: readonly [string, string];
+  readonly ranges?: readonly [Range | undefined, Range | undefined];
+  /** More for the tooltip, such as how the two compare. */
+  readonly note?: string;
 }
 
 export interface SegmentMeta {
@@ -54,6 +83,8 @@ interface Tick {
 interface LogScale {
   /** The bar's width for a value: "0%" for zero or less. */
   readonly width: (value: number) => string;
+  /** Where a range's mark starts along the track, and how wide it is. */
+  readonly span: (low: number, high: number) => { readonly left: string; readonly width: string };
   readonly ticks: readonly Tick[];
   /** The gridlines at the ticks, as a background image for the tracks. */
   readonly lines: string;
@@ -114,9 +145,23 @@ function logScale(values: readonly number[]): LogScale {
 
   return {
     width: (v) => (v > 0 ? `${at(v).toFixed(2)}%` : "0%"),
+    span: (low, high) => {
+      const from = low > 0 ? at(low) : 0;
+      const to = high > 0 ? at(high) : 0;
+      return { left: `${from.toFixed(2)}%`, width: `${(to - from).toFixed(2)}%` };
+    },
     ticks,
     lines: stops.length > 0 ? `linear-gradient(to right, ${stops.join(", ")})` : "none",
   };
+}
+
+/** The thin mark of a range over a bar's track. */
+function RangeMark(props: { readonly scale: LogScale; readonly range: Range | undefined }) {
+  return (
+    <Show when={props.range}>
+      {(r) => <div class="chart-range" style={props.scale.span(r().low, r().high)} />}
+    </Show>
+  );
 }
 
 /** Prints a value that has no detail text. */
@@ -174,14 +219,19 @@ export function BarChart(props: {
   readonly cue: string;
   readonly items: readonly BarItem[];
 }) {
-  const scale = createMemo(() => logScale(props.items.map((i) => i.value)));
+  const scale = createMemo(() =>
+    logScale(props.items.flatMap((i) => [i.value, i.range?.low ?? 0, i.range?.high ?? 0]))
+  );
 
   return (
     <ChartCard title={props.title} cue={props.cue} scale={scale()}>
       <div class="chart-rows chart-rows-valued">
         <For each={props.items}>
           {(item) => {
-            const label = item.detail ? `${item.label}: ${item.detail}` : item.label;
+            const label = withRange(
+              item.detail ? `${item.label}: ${item.detail}` : item.label,
+              item.range,
+            );
             return (
               <div
                 class={["chart-row", { "is-udone": Boolean(item.highlight) }]}
@@ -194,6 +244,7 @@ export function BarChart(props: {
                     class={["chart-bar", { "is-zero": item.value <= 0 }]}
                     style={{ width: scale().width(item.value) }}
                   />
+                  <RangeMark scale={scale()} range={item.range} />
                 </div>
                 <span class="chart-value">{item.detail ?? plain(item.value)}</span>
               </div>
@@ -213,7 +264,11 @@ export function GroupedBarChart(props: {
   readonly rows: readonly GroupedRow[];
 }) {
   const scale = createMemo(() =>
-    logScale(props.rows.flatMap((r) => [r.values[0], r.values[1]]))
+    logScale(props.rows.flatMap((r) => [
+      r.values[0],
+      r.values[1],
+      ...(r.ranges ?? []).flatMap((x) => (x ? [x.low, x.high] : [])),
+    ]))
   );
 
   const toneClass = (tone?: "udone" | "other") =>
@@ -234,9 +289,12 @@ export function GroupedBarChart(props: {
       <div class="chart-rows chart-rows-valued chart-rows-paired">
         <For each={props.rows}>
           {(row) => {
-            const summary = row.details
-              ? `${row.label} — ${props.series[0].label}: ${row.details[0]}, ${props.series[1].label}: ${row.details[1]}`
+            const side = (i: 0 | 1) =>
+              withRange(row.details?.[i] ?? plain(row.values[i]), row.ranges?.[i]);
+            const values = row.details || row.ranges
+              ? `${row.label} — ${props.series[0].label}: ${side(0)}, ${props.series[1].label}: ${side(1)}`
               : row.label;
+            const summary = row.note ? `${values}; ${row.note}` : values;
             return (
               <div
                 class={["chart-row", "chart-row-grouped", { "is-udone": Boolean(row.highlight) }]}
@@ -250,12 +308,14 @@ export function GroupedBarChart(props: {
                       class={["chart-bar", toneClass(props.series[0].tone), { "is-zero": row.values[0] <= 0 }]}
                       style={{ width: scale().width(row.values[0]) }}
                     />
+                    <RangeMark scale={scale()} range={row.ranges?.[0]} />
                   </div>
                   <div class="chart-track chart-track-thin">
                     <div
                       class={["chart-bar", toneClass(props.series[1].tone), { "is-zero": row.values[1] <= 0 }]}
                       style={{ width: scale().width(row.values[1]) }}
                     />
+                    <RangeMark scale={scale()} range={row.ranges?.[1]} />
                   </div>
                 </div>
                 <div class="chart-values-pair">
