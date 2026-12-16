@@ -45,9 +45,23 @@ function issues(milestone: number): Link {
   return { href: `${repo}/milestone/${milestone}`, label: "All issues" };
 }
 
-// released is the version people can install today: the "you are here" mark at
-// the start of the road. Change it with each release.
-const released = { title: "0.4.0", href: `${repo}/releases/tag/v0.4.0` };
+interface Release {
+  readonly version: string;
+  readonly date: string;
+}
+
+// releases are the versions out so far, newest first: a release adds a line at
+// the top. The newest is the "you are here" mark at the start of the road; the
+// others are listed under it, not drawn as stops.
+const releases: readonly [Release, ...Release[]] = [
+  { version: "0.4.0", date: "2026-12-11" },
+  { version: "0.3.0", date: "2026-12-10" },
+  { version: "0.2.0", date: "2026-12-10" },
+  { version: "0.1.1", date: "2026-12-10" },
+  { version: "0.1.0", date: "2026-12-10" },
+];
+
+const released = releases[0];
 
 // direction is what udone stands for: the lines the team holds while it plans.
 const direction: readonly Principle[] = [
@@ -270,16 +284,21 @@ export default function Milestones() {
           <li class="road-stop road-stop-now" aria-current="step">
             <span class="road-mark" aria-hidden="true" />
             <p class="road-stage">You are here</p>
-            <h3 class="road-version">{released.title}</h3>
+            <h3 class="road-version">{released.version}</h3>
             <p class="road-summary">Out now.</p>
-            <p class="road-links road-now-links">
-              <a class="road-link" href={released.href}>
-                Release notes
-              </a>
-              <a class="road-link" href={`${repo}/releases`}>
-                Earlier releases
-              </a>
-            </p>
+            <ul class="road-releases" aria-label="Releases">
+              <For each={releases}>
+                {(release) => (
+                  <li>
+                    <a href={`${repo}/releases/tag/v${release.version}`}>{release.version}</a>{" "}
+                    <time datetime={release.date}>{release.date}</time>
+                  </li>
+                )}
+              </For>
+            </ul>
+            <a class="road-link" href={`${repo}/releases`}>
+              All releases
+            </a>
           </li>
           <For each={milestones}>
             {(milestone) => (

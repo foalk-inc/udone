@@ -798,8 +798,31 @@ code {
   margin: 0.5rem 0 0;
 }
 
-.road-now-links {
-  margin: 0.35rem 0 0;
+/* Every release so far, newest first, under the mark for the one out now. */
+.road-releases {
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+  line-height: 1.8;
+  white-space: nowrap;
+}
+
+/* Versions as wide as each other, so the dates line up. */
+.road-releases a {
+  display: inline-block;
+  min-width: 2.6em;
+  color: var(--text);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-decoration: underline 2px var(--dashi);
+  text-underline-offset: 3px;
+}
+
+.road-releases time {
+  margin-left: 0.4rem;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
 }
 
 /* The release's milestone on GitHub, under its goal. */
@@ -876,11 +899,6 @@ code {
     background: linear-gradient(to right, var(--text), var(--line-strong));
   }
 
-
-  .road-now-links {
-    flex-direction: column;
-    white-space: nowrap;
-  }
 
   /* Six stops share the width: tighter cards. */
   .road-item {
