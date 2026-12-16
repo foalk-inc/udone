@@ -100,9 +100,9 @@ func TestParse(t *testing.T) {
 		},
 		"check with a bad baseline": {args: []string{"check", "-baseline", "wide", "app"}, wantErr: `not "wide"`},
 		"new without a directory":   {args: []string{"new"}, wantErr: "usage: udone new"},
-		"flag after the directory": {args: []string{"build", "my-app", "-out", "x"}, wantErr: "flags before it"},
-		"flag of another command":  {args: []string{"build", "-addr", ":1"}, wantErr: "-addr"},
-		"cdn, which only dev uses": {args: []string{"build", "-cdn", "https://cdn.test/"}, wantErr: "-cdn"},
+		"flag after the directory":  {args: []string{"build", "my-app", "-out", "x"}, wantErr: "flags before it"},
+		"flag of another command":   {args: []string{"build", "-addr", ":1"}, wantErr: "-addr"},
+		"cdn, which only dev uses":  {args: []string{"build", "-cdn", "https://cdn.test/"}, wantErr: "-cdn"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
