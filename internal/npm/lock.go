@@ -90,10 +90,16 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 		versionByName[name] = version
 	}
 	// What the resolver walks: dependencies and optional ones. An optional
-	// peer it writes is among the dependencies too.
+	// peer it writes is among the dependencies too; one that is not, it drops
+	// or fails on.
 	deps := map[string][]string{} // by id
 	for _, id := range ids {
 		p := file.NPM[id]
+		for _, peer := range p.OptionalPeers {
+			if !slices.Contains(p.Dependencies, peer) {
+				return nil, nil, false
+			}
+		}
 		for _, dep := range slices.Concat(p.Dependencies, p.OptionalDependencies) {
 			_, target, ok := readDep(dep, versionByName)
 			if !ok {
