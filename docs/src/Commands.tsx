@@ -67,7 +67,7 @@ const commands: readonly Command[] = [
   {
     name: "build",
     body:
-      "Writes the app as static files for any host and base path. TSX, TS and JSX under src are compiled to .js, and the app's own modules are bundled into one file per page. Packages stay imports of that file, so they run before any of the app's modules, and a package only an import() needs loads with the page. The other files are copied, except package.json, js.lock, js.importmap.json, tsconfig.json, node_modules, dist and dotfiles, and from 0.5.0 vite.config.*, other package managers' lockfiles such as package-lock.json, and the tests below src, such as a_test.ts, a.test.tsx and a.spec.ts. An -out inside the app, such as the default, is emptied first; one outside it is written over. The output is for production: no dev checks and no hot module code, with the compiled TSX and the CSS under src minified. index.html declares the modules the page always loads with modulepreload, so the browser need not find them one import at a time: the packages' with their hashes. Packages load through the recorded import map, using their production files, and are never bundled with the app: one file per package file, and from 0.5.0 one module for the files that only one entry of a package reaches (see What udone does). build writes them into the output below udone/npm/ (@udone/npm/ before 0.5.0), minified with their license comments kept, so the page loads them from its own host and nothing from a third party: each file must match its recorded hash before it is minified, and the page checks it against the hash of the file as written. With the commonjs plugin, build also makes each CommonJS file an ES module, so the page needs no loader, and leaves out the files that only pass on another file's exports once NODE_ENV is production, such as react/index.js. build fetches the package files into the cache if they are not there yet. Reads js.lock and js.importmap.json and fails if they are out of date; never rewrites them.",
+      "Writes the app as static files for any host and base path. TSX, TS and JSX under src are compiled to .js, and the app's own modules are bundled into one file per page. Packages stay imports of that file, so they run before any of the app's modules, and a package only an import() needs loads with the page. Before 0.5.0 the other files are copied, except package.json, js.lock, js.importmap.json, tsconfig.json, node_modules, dist and dotfiles; from 0.5.0 the output holds only what the page refers to and the files asked for by a fixed URL, as What goes into the output says, and never vite.config.*, other package managers' lockfiles such as package-lock.json, or the tests below src, such as a_test.ts, a.test.tsx and a.spec.ts. An -out inside the app, such as the default, is emptied first; one outside it is written over. The output is for production: no dev checks and no hot module code, with the compiled TSX and the CSS under src minified. index.html declares the modules the page always loads with modulepreload, so the browser need not find them one import at a time: the packages' with their hashes. Packages load through the recorded import map, using their production files, and are never bundled with the app: one file per package file, and from 0.5.0 one module for the files that only one entry of a package reaches (see What udone does). build writes them into the output below udone/npm/ (@udone/npm/ before 0.5.0), minified with their license comments kept, so the page loads them from its own host and nothing from a third party: each file must match its recorded hash before it is minified, and the page checks it against the hash of the file as written. With the commonjs plugin, build also makes each CommonJS file an ES module, so the page needs no loader, and leaves out the files that only pass on another file's exports once NODE_ENV is production, such as react/index.js. build fetches the package files into the cache if they are not there yet. Reads js.lock and js.importmap.json and fails if they are out of date; never rewrites them.",
   },
 ];
 
@@ -199,10 +199,71 @@ export default function Commands() {
           keep their names, since something may name them by URL: the style sheets under their own
           names too, the plain <code>.js</code> files copied from <code>src</code>, and the rest.
         </p>
+        <p data-since="0.5.0">
+          A style sheet is written under its own name only if something refers to it by that name,
+          as another sheet's <code>@import</code> does, and a plain <code>.js</code> under{" "}
+          <code>src</code> only if something names it by URL, as a worker's{" "}
+          <code>new URL()</code> does.
+        </p>
         <p>
           The output holds everything the page loads, packages included, so a host that serves from
           a CDN, as Cloudflare Pages, Netlify and Vercel do, serves the packages from near each
           visitor along with the app, and the page needs no other server.
+        </p>
+      </div>
+
+      <div data-since="0.5.0">
+        <h2>What goes into the output</h2>
+        <p>
+          <code>build</code> writes <code>index.html</code> and what the page refers to: the
+          scripts, style sheets and files that <code>index.html</code> names in{" "}
+          <code>src</code>, <code>href</code>, <code>srcset</code> and its styles'{" "}
+          <code>url()</code>; what the app's modules import, or name with{" "}
+          <code>new URL("./logo.svg", import.meta.url)</code> or <code>import.meta.resolve()</code>;
+          what the style sheets name with <code>url()</code> and <code>@import</code>; and the icons
+          of a web app manifest the page links. A template, as{" "}
+          <code>{"new URL(`./tags/${name}.svg`, import.meta.url)"}</code>, takes every file it
+          matches, each value matching within one directory. A <code>&lt;meta&gt;</code> image,
+          which must be an absolute URL, as <code>https://example.com/og.png</code>, names the file
+          at its path. The packages and udone's own files below <code>@udone</code> go in too.
+        </p>
+        <p>
+          So do these files beside <code>index.html</code>, which something asks for by a fixed URL
+          though the page need not name them: <code>favicon.ico</code>,{" "}
+          <code>apple-touch-icon.png</code> and <code>apple-touch-icon-precomposed.png</code>,
+          which browsers fetch when the page names no icon; <code>robots.txt</code>, with the
+          sitemaps it names, <code>ads.txt</code> and <code>app-ads.txt</code>, which crawlers
+          fetch; <code>_headers</code>, <code>_redirects</code>, <code>_routes.json</code>,{" "}
+          <code>_worker.js</code>, <code>404.html</code> and <code>CNAME</code>, which Cloudflare
+          Pages, Netlify and GitHub Pages read; and everything below <code>.well-known</code>, such as{" "}
+          <code>security.txt</code> and <code>assetlinks.json</code>.
+        </p>
+        <p>
+          Nothing else goes in: not <code>README.md</code>, the config of other tools, scripts or
+          test data. <code>build</code> lists what it left out at the top of the app. There is no{" "}
+          <code>public</code> directory: put an image beside the module that uses it, and import it
+          or name it with <code>new URL()</code>. <code>dev</code> serves the same files, and
+          answers the rest with a 404 that says why.
+        </p>
+        <p>
+          <code>build</code> checks what <code>index.html</code> loads, by a script's or an
+          image's <code>src</code> or a <code>&lt;link&gt;</code>'s <code>href</code>, such as a
+          style sheet, an icon or a web app manifest. It stops for a file that the app has where
+          the page will not find it, naming the link and where the file is: under Vite's{" "}
+          <code>public/</code>, as <code>public/manifest.webmanifest</code> for{" "}
+          <code>/manifest.webmanifest</code>, which goes beside <code>index.html</code>; or a file
+          udone reads, as <code>package.json</code>. It stops too for a link to a module under{" "}
+          <code>src</code> that is compiled but is not one of the page's module scripts, as{" "}
+          <code>&lt;link rel="modulepreload" href="/src/lazy.tsx"&gt;</code>: build bundles it and
+          writes no file of it. It warns of a file the app does not have, as your host may serve it.{" "}
+          <code>dev</code> warns of all of them, once each, saying which stop the build.
+        </p>
+        <p>
+          A URL in a string is not followed, as <code>register("/sw.js")</code>'s. To register a
+          service worker for the whole site, put <code>sw.js</code> beside{" "}
+          <code>index.html</code> and name it from a module under <code>src</code>, as{" "}
+          <code>{'register(new URL("../sw.js", import.meta.url))'}</code>, which resolves to{" "}
+          <code>/sw.js</code>, so that its scope is the root.
         </p>
       </div>
 

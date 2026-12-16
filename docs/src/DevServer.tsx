@@ -42,6 +42,13 @@ export default function DevServer() {
           <code>js.importmap.json</code>, <code>vite.config.*</code>, and what is in{" "}
           <code>node_modules</code> and <code>dist</code>.
         </li>
+        <li data-since="0.5.0">
+          A file that is not a module is served only if <code>build</code> writes it: if the page
+          refers to it, from <code>index.html</code>, a module dev served or a style sheet, or if it
+          is asked for by a fixed URL, as <code>favicon.ico</code> and <code>robots.txt</code> are.
+          The rest is a 404 that says why, so that what works in dev works built. When dev restarts,
+          the page reloads.
+        </li>
         <li>Nothing is bundled. The browser loads each module as its own file.</li>
       </ul>
 

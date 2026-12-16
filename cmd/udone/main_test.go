@@ -171,3 +171,24 @@ func TestMissingRuntime(t *testing.T) {
 		})
 	}
 }
+
+func TestLeftOutNote(t *testing.T) {
+	tests := map[string]struct {
+		leftOut []string
+		want    string
+	}{
+		"a few": {
+			leftOut: []string{"README.md", "deps/"},
+			want:    "left out, as the page does not refer to them: README.md, deps/",
+		},
+		"more than it prints": {
+			leftOut: []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"},
+			want:    "left out, as the page does not refer to them: a, b, c, d, e, f, g, h and 2 more",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, leftOutNote(tt.leftOut))
+		})
+	}
+}

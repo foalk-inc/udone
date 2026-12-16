@@ -24,6 +24,7 @@ import (
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/npm"
+	"github.com/foalk-inc/udone/internal/reach"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/viteenv"
 	"golang.org/x/sync/errgroup"
@@ -84,6 +85,13 @@ type server struct {
 	// cssClasses holds, by name, the classes each CSS module last gave
 	// the page.
 	cssClasses sync.Map
+	// named holds, by each module served, the files it names relative to
+	// itself and the patterns of files it names (reach.Module), as served
+	// last.
+	named sync.Map
+	// warnedLinks holds each link of index.html to a file the page will not
+	// have (reach.MissingLinks) that dev has warned of, by what it said.
+	warnedLinks sync.Map
 
 	envMu     sync.Mutex
 	envCached viteenv.Env
@@ -221,7 +229,11 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	})
 	page := s.page(prefix)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		if rel := strings.TrimPrefix(path.Clean(r.URL.Path), "/"); staticFile(s.app, rel) {
+		if rel := strings.TrimPrefix(path.Clean(r.URL.Path), "/"); staticFile(s.app, rel) && !reach.Hidden(rel) {
+			if !s.referred(rel) {
+				s.notServed(w, rel)
+				return
+			}
 			w.Header().Set("Cache-Control", "no-cache")
 			http.ServeFileFS(w, r, s.app, rel)
 			return
@@ -391,13 +403,20 @@ func staticFile(app fs.FS, rel string) bool {
 	dir := "."
 	for part := range strings.SplitSeq(rel, "/") {
 		name := path.Join(dir, part)
-		if compat.HiddenAppPath(name) || !listed(app, dir, part) {
+		if hidden(name) || !listed(app, dir, part) {
 			return false
 		}
 		dir = name
 	}
 	info, err := fs.Stat(app, rel)
 	return err == nil && !info.IsDir()
+}
+
+// hidden reports whether the path name of the app, or what is below it, is
+// never served: what udone and the tools before it read, but for
+// .well-known and the well-known files below it (reach.WellKnown).
+func hidden(name string) bool {
+	return compat.HiddenAppPath(name) && name != ".well-known" && !reach.WellKnown(name)
 }
 
 // listed reports whether the directory dir of app lists name, exactly.
@@ -419,6 +438,7 @@ func (s *server) page(prefix string) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.warnLinks(page)
 		head, err := s.imports.head(prefix, "/@udone/")
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -439,6 +459,21 @@ func (s *server) page(prefix string) http.HandlerFunc {
 	}
 }
 
+// warnLinks warns, once each, of the links by which page, index.html, loads
+// a file that the page will not have (reach.MissingLinks): build stops for
+// some of them, and warns of the others.
+func (s *server) warnLinks(page []byte) {
+	for _, m := range reach.MissingLinks(s.app, page) {
+		said := m.String()
+		if m.Misplaced {
+			said += "; build stops for this"
+		}
+		if _, warned := s.warnedLinks.LoadOrStore(said, true); !warned {
+			s.log.Warn(said)
+		}
+	}
+}
+
 // source serves files below src, compiling TSX, TS and JSX.
 func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
@@ -455,16 +490,24 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 		// A file of that name is served as it is.
 		_, own := fs.Stat(s.app, name)
 		if info, err := fs.Stat(s.app, sheet); err == nil && !info.IsDir() && errors.Is(own, fs.ErrNotExist) {
-			if !compat.IsCSSModule(sheet) {
-				module(w, compat.StyleModule("./"+path.Base(sheet), ""))
-				return
+			code := compat.StyleModule("./"+path.Base(sheet), "")
+			if compat.IsCSSModule(sheet) {
+				_, classes, err := s.cssModule(sheet)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				code = compat.CSSModuleScript(classes, path.Base(sheet))
 			}
-			_, classes, err := s.cssModule(sheet)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			module(w, compat.CSSModuleScript(classes, path.Base(sheet)))
+			s.note(name, code)
+			module(w, code)
+			return
+		}
+	}
+	plain := path.Ext(name) == ".js" || path.Ext(name) == ".mjs"
+	if !importmap.Compiled(path.Ext(name)) && !plain && !s.referred(name) {
+		if _, err := fs.Stat(s.app, name); err == nil {
+			s.notServed(w, name)
 			return
 		}
 	}
@@ -493,7 +536,6 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 		s.plainSheet(w, r, name)
 		return
 	}
-	plain := path.Ext(name) == ".js" || path.Ext(name) == ".mjs"
 	if !importmap.Compiled(path.Ext(name)) && !plain {
 		http.ServeFileFS(w, r, s.app, name)
 		return
@@ -515,8 +557,75 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	s.note(name, code)
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	_, _ = io.WriteString(w, withHotContext("/"+name, code)) // not actionable: the page has gone
+}
+
+// named is what a module names, as reach.Module finds it.
+type named struct {
+	files, patterns []string
+}
+
+// note notes what the module at name, served as code, names relative to
+// itself, which referred then finds.
+func (s *server) note(name, code string) {
+	files, patterns := reach.Module(name, code)
+	s.named.Store(name, named{files: files, patterns: patterns})
+}
+
+// referred reports whether the page refers to the app file at rel, so that
+// build writes it, and dev serves it: index.html, a well-known file, what
+// index.html or a module served names, and what those name in turn, as
+// reach.Walk finds them, as build does. It reads them as they are, as a style
+// sheet's @import of another, which build reads compiled.
+func (s *server) referred(rel string) bool {
+	if rel == "index.html" || reach.WellKnown(rel) {
+		return true
+	}
+	seeds := []string{"index.html"}
+	var patterns []string
+	s.named.Range(func(_, v any) bool {
+		n := v.(named) // not actionable: note stores only named
+		seeds, patterns = append(seeds, n.files...), append(patterns, n.patterns...)
+		return true
+	})
+	for _, pattern := range patterns {
+		files, err := reach.Glob(s.app, pattern)
+		if err != nil {
+			s.log.Warn("not served", "file", rel, "error", err)
+			return false
+		}
+		seeds = append(seeds, files...)
+	}
+	found := false
+	err := reach.Walk(s.app, seeds, func(file string, read bool) (reach.File, error) {
+		if file == rel {
+			found = true
+		}
+		if !read {
+			return reach.File{}, nil
+		}
+		content, err := fs.ReadFile(s.app, file)
+		if err != nil {
+			return reach.File{}, nil // what the page names that is not there is the browser's to report
+		}
+		return reach.File{Content: content}, nil
+	})
+	if err != nil {
+		s.log.Warn("not served", "file", rel, "error", err)
+		return false
+	}
+	return found
+}
+
+// notServed answers for an app file that the page does not refer to: build
+// leaves it out, so dev does not serve it either.
+func (s *server) notServed(w http.ResponseWriter, rel string) {
+	s.log.Warn("not served: the page does not refer to it, so build leaves it out", "file", rel)
+	http.Error(w, rel+" is not served: nothing the page loaded refers to it, so build leaves it out. "+
+		"Link it from index.html, import it, or name it with new URL("+quote("./"+path.Base(rel))+", import.meta.url) in the module that uses it. "+
+		"A string URL is not followed: register a service worker with new URL(\"../sw.js\", import.meta.url) from src, not \"/sw.js\"", http.StatusNotFound)
 }
 
 // cssModule compiles the CSS module named name, as compat.CSSModule does, and

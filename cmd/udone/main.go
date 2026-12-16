@@ -512,7 +512,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 			return err
 		}
-		warnings, err := build.Build(ctx, production, styles, appDir, outDir, pkgDir, cacheDir, lockID, declared.Udone.Plugins)
+		warnings, leftOut, err := build.Build(ctx, production, styles, appDir, outDir, pkgDir, cacheDir, lockID, declared.Udone.Plugins)
 		if err != nil {
 			return err
 		}
@@ -525,6 +525,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 		warn(record.Production.Slow)
 		fmt.Printf("built %s\n", outDir)
+		if len(leftOut) > 0 {
+			fmt.Println(leftOutNote(leftOut))
+		}
 		return nil
 	case "dev":
 		pkgDir := treeDir(cacheDir, lockID)
@@ -622,6 +625,19 @@ func tailwindPin(ctx context.Context, releases string, declared npm.Manifest, pa
 		return nil, err
 	}
 	return tailwind.PinFor(ctx, releases, packages, record.Tailwind)
+}
+
+// maxLeftOut is how many of the names build left out it prints.
+const maxLeftOut = 8
+
+// leftOutNote says what build left out at the top of the app: the page
+// refers to none of it, and none of it is a file asked for by a fixed URL.
+func leftOutNote(leftOut []string) string {
+	names := strings.Join(leftOut[:min(len(leftOut), maxLeftOut)], ", ")
+	if more := len(leftOut) - maxLeftOut; more > 0 {
+		names += fmt.Sprintf(" and %d more", more)
+	}
+	return "left out, as the page does not refer to them: " + names
 }
 
 // warn tells the user what in the app makes its page slow.

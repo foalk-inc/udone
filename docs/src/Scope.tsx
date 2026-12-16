@@ -109,6 +109,11 @@ const handled: readonly Handled[] = [
     body: 'import logo from "./logo.svg" gives the file\'s URL, written as new URL("./logo.svg", import.meta.url).href. No plugin needed.',
   },
   {
+    name: "What goes into a build",
+    body: "index.html, what the page refers to (from index.html, the modules and the style sheets), the packages, and the files asked for by a fixed URL beside index.html, such as favicon.ico, robots.txt, _headers and .well-known/. Nothing else; dev serves the same files. There is no public directory: an asset lives beside the module that uses it.",
+    since: "0.5.0",
+  },
+  {
     name: "Tests beside your modules",
     body:
       "Files below src named as a_test.ts, a.test.tsx or a.spec.ts are tests, which another tool runs, such as deno test: dev does not serve them, build leaves them out, and the app may not import them. tidy adds no package for what only they import; check checks their types with the rest.",
