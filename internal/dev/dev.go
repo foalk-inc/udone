@@ -4,6 +4,7 @@ package dev
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -104,9 +105,17 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 			_ = ln.Close()
 		}
 	}()
+	proxy, err := newProxy(o.Declared.Udone.Proxy, os.Getenv, o.Log) // before the import map, so a typo fails at once
+	if err != nil {
+		return err
+	}
+	for _, r := range proxy {
+		o.Log.Info("proxy", "prefix", r.prefix, "to", r.origin)
+	}
 	imports := &mapping{
 		c: o.Compiler, production: o.Production, fetcher: o.Fetcher, appDir: o.AppDir, cacheDir: o.CacheDir, pkgDir: o.PkgDir,
 		lockID: o.LockID, packages: o.Packages, declared: o.Declared, tailwind: o.Tailwind, log: o.Log,
+		nonce: rand.Text()[:8],
 	}
 	if err := imports.load(); err != nil {
 		return err
@@ -122,6 +131,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 			prefix, local = "/@udone/npm/", true
 		}
 	}
+	imports.local = local
 	specifiers, hashed := imports.size()
 	o.Log.Info("import map", "imports", specifiers, "hashed", hashed, "from", prefix)
 
@@ -179,12 +189,35 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	})
 	mux.HandleFunc("GET /@udone/cjs/", func(w http.ResponseWriter, r *http.Request) {
 		specifier := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/@udone/cjs/"), ".js")
-		code, ok := imports.wrapper(specifier)
+		code, ok, err := imports.wrapper(specifier)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
 		module(w, code)
+	})
+	mux.HandleFunc("GET /@udone/esm/", func(w http.ResponseWriter, r *http.Request) {
+		code, file, err := imports.module(strings.TrimPrefix(r.URL.Path, "/@udone/"))
+		switch {
+		case err != nil:
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		case file == "":
+			http.NotFound(w, r)
+			return
+		case code == "":
+			http.Redirect(w, r, "/@udone/npm/"+file, http.StatusFound)
+			return
+		}
+		// Its URL changes with each run of dev and each record, so the
+		// browser can keep it, and the code it compiled from it, for good.
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		_, _ = io.WriteString(w, code) // not actionable: the page has gone
 	})
 	page := s.page(prefix)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
@@ -223,6 +256,10 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 				// this server to read the app's source. The Origin check on the HMR
 				// socket does not stop it, as Origin and Host then agree.
 				http.Error(w, "udone dev answers only to localhost or an IP address, not "+r.Host, http.StatusForbidden)
+				return
+			}
+			if route, ok := proxy.match(r.URL.Path); ok {
+				route.proxy.ServeHTTP(w, r)
 				return
 			}
 			mux.ServeHTTP(w, r)
@@ -380,6 +417,10 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 	if path.Ext(name) == "" {
 		http.Error(w, "import "+quote("/"+name)+" with its file name, extension included", http.StatusNotFound)
+		return
+	}
+	if compat.IsTest(name) {
+		http.Error(w, quote("/"+name)+" is a test: tests are not part of the app", http.StatusNotFound)
 		return
 	}
 	if sheet, ok := strings.CutSuffix(name, ".js"); ok && path.Ext(sheet) == ".css" {

@@ -33,10 +33,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false # a release builds from nothing
-      - run: rustup toolchain install 1.95 --profile minimal --target wasm32-wasip1
+      - run: rustup toolchain install 1.100 --profile minimal --target wasm32-wasip1
       - name: Build the Solid compiler
         run: |
-          cargo +1.95 build --locked --release --target wasm32-wasip1
+          cargo +1.100 build --locked --release --target wasm32-wasip1
           cp target/wasm32-wasip1/release/udone-solid.wasm cmd/udone/embed/
       - name: Build udone for each system
         run: |

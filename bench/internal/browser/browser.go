@@ -330,17 +330,26 @@ func (p *Page) Wait(ctx context.Context, cond string) error {
 
 // Load loads url in a new context with an empty cache, and waits for content in #root.
 func (b *Browser) Load(ctx context.Context, url string, n Network) (Sample, error) {
-	return b.load(ctx, url, n, false)
+	return b.load(ctx, url, n, false, nil)
 }
 
 // Revisit loads url in a new context once, leaves it, and loads it again,
 // as a returning visitor would: the second load, which it measures, has the
 // cache the first one filled, kept as the server's headers allow.
 func (b *Browser) Revisit(ctx context.Context, url string, n Network) (Sample, error) {
-	return b.load(ctx, url, n, true)
+	return b.load(ctx, url, n, true, nil)
 }
 
-func (b *Browser) load(ctx context.Context, url string, n Network, revisit bool) (Sample, error) {
+// RevisitAfter is Revisit with change run while the page is left, such as a
+// deploy of a new build at url: the second load finds the first one's cache
+// and the server's new files.
+func (b *Browser) RevisitAfter(ctx context.Context, url string, n Network, change func()) (Sample, error) {
+	return b.load(ctx, url, n, true, change)
+}
+
+// load loads url, and with revisit loads it again after leaving it, calling
+// between, if not nil, in between.
+func (b *Browser) load(ctx context.Context, url string, n Network, revisit bool, between func()) (Sample, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	p, err := b.newPage(ctx)
@@ -371,15 +380,21 @@ func (b *Browser) load(ctx context.Context, url string, n Network, revisit bool)
 	}
 	if revisit {
 		// Away and back: a new document, so the timings are the second load's.
-		for _, step := range []struct{ url, cond string }{
-			{"about:blank", `location.href === 'about:blank'`},
-			{url, loaded},
+		for _, step := range []struct {
+			url, cond string
+			then      func()
+		}{
+			{"about:blank", `location.href === 'about:blank'`, between},
+			{url, loaded, nil},
 		} {
 			if err := b.call(ctx, p.session, "Page.navigate", map[string]any{"url": step.url}, nil); err != nil {
 				return Sample{}, err
 			}
 			if err := p.Wait(ctx, step.cond); err != nil {
 				return Sample{}, fmt.Errorf("%s never showed content again: %w", url, err)
+			}
+			if step.then != nil {
+				step.then()
 			}
 		}
 	}

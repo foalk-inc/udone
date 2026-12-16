@@ -434,8 +434,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		if body, err = os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(file))); err != nil {
 			return "", nil, err
 		}
-		sum := sha512.Sum384(body)
-		made.Integrity[name] = "sha384-" + base64.StdEncoding.EncodeToString(sum[:])
+		made.Integrity[name] = Integrity(body)
 		return name, body, nil
 	}
 	for specifier, f := range barrels {
@@ -625,7 +624,10 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 			if strings.HasPrefix(imp.Original, ".") {
 				// A browser loads the file as written, without trying
 				// extensions or index files as esbuild did.
-				if written := path.Join(path.Dir(file), imp.Original); inPackage && written != imp.Path {
+				if written := path.Join(path.Dir(file), imp.Original); inPackage && (written != imp.Path || strings.HasSuffix(imp.Original, "/")) {
+					if imp.Original == "." || imp.Original == ".." || strings.HasSuffix(imp.Original, "/") || strings.HasSuffix(imp.Original, "/.") || strings.HasSuffix(imp.Original, "/..") {
+						return nil, fmt.Errorf("%s imports %q, a directory URL ending in \"/\", which an import map cannot redirect to %s", shown, imp.Original, imp.Path)
+					}
 					from, err := versioned(written)
 					if err != nil {
 						return nil, err
@@ -868,6 +870,16 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 	for file := range meta.Inputs {
 		inputs[file] = true
 	}
+	for _, file := range slices.Sorted(maps.Keys(inputs)) {
+		if compat.IsTest(file) {
+			continue
+		}
+		for _, imp := range meta.Inputs[file].Imports {
+			if !imp.External && compat.IsTest(imp.Path) {
+				return nil, fmt.Errorf("%s imports %q, which is a test: tests are not part of the app", file, imp.Original)
+			}
+		}
+	}
 	app := &App{Imports: found, Files: inputs}
 	app.Names, app.Whole = importedNames(result.OutputFiles, inputs, found)
 	for specifier, names := range added {
@@ -1027,4 +1039,11 @@ func PackageName(specifier string) string {
 		return parts[0] + "/" + parts[1]
 	}
 	return parts[0]
+}
+
+// Integrity is the Subresource Integrity hash of content, as the record
+// writes it.
+func Integrity(content []byte) string {
+	sum := sha512.Sum384(content)
+	return "sha384-" + base64.StdEncoding.EncodeToString(sum[:])
 }

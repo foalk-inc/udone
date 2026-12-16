@@ -1,0 +1,3 @@
+go test fuzz v1
+string("@solidjs/web@^2.0.5\nsolid-js@^2.0.5")
+string("{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:@solidjs/web@^2.0.5\": \"2.0.5_solid-js@2.0.5\",\n    \"npm:solid-js@^2.0.5\": \"2.0.5\"\n  },\n  \"npm\": {\n    \"@solidjs/signals@0.0.0\": {},\n    \"@solidjs/web@2.0.5_solid-js@2.0.5\": {},\n    \"seroval-plugins@0.0.0\": {},\n    \"seroval@0.0.0\": {},\n    \"solid-js@2.0.5\": {\n      \"integrity\": \"\",\n      \"dependencies\": [\n        \"@solidjs/signals\",\n        \"seroval\",\n        \"seroval-plugins\"\n      ]\n    }\n  }\n}\n")

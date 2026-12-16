@@ -28,13 +28,25 @@ func WrapperPath(specifier string) string {
 }
 
 // Loader is the loader for the map, fetching package files below prefix. The
-// packages it runs see nodeEnv as process.env.NODE_ENV.
-func (r *Map) Loader(prefix, nodeEnv string) (string, error) {
+// packages it runs see nodeEnv as process.env.NODE_ENV. modules gives the
+// URL of each CommonJS file that runs as an ES module of its own, as Module
+// makes it, which the loader imports instead.
+func (r *Map) Loader(prefix, nodeEnv string, modules map[string]string) (string, error) {
 	integrity := map[string]string{}
-	for file := range r.Requires {
+	for file, deps := range r.Requires {
 		integrity[file] = r.Integrity[file]
+		for _, target := range deps {
+			if strings.HasSuffix(target, ".json") {
+				if sum, ok := r.Integrity[target]; ok {
+					integrity[target] = sum
+				}
+			}
+		}
 	}
-	config, err := json.Marshal(map[string]any{"prefix": prefix, "nodeEnv": nodeEnv, "requires": r.Requires, "integrity": integrity})
+	if modules == nil {
+		modules = map[string]string{}
+	}
+	config, err := json.Marshal(map[string]any{"prefix": prefix, "nodeEnv": nodeEnv, "requires": r.Requires, "integrity": integrity, "modules": modules})
 	if err != nil {
 		return "", err
 	}
@@ -151,17 +163,20 @@ func exportNames(pkgDir string, requires map[string]map[string]string, file stri
 }
 
 // splitTopLevelObjectFields extracts comma-separated top-level entries from an
-// object literal body starting just after '{', handling nested braces/brackets/parens.
+// object literal body starting just after '{', handling nested braces/brackets/parens
+// and skipping line/block comments.
 func splitTopLevelObjectFields(s string) []string {
 	var fields []string
+	var cur strings.Builder
 	depth := 1
-	start := 0
 	var quote byte
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if quote != 0 {
-			if c == '\\' {
+			cur.WriteByte(c)
+			if c == '\\' && i+1 < len(s) {
 				i++
+				cur.WriteByte(s[i])
 				continue
 			}
 			if c == quote {
@@ -169,22 +184,46 @@ func splitTopLevelObjectFields(s string) []string {
 			}
 			continue
 		}
+		if c == '/' && i+1 < len(s) {
+			if s[i+1] == '/' {
+				i += 2
+				for i < len(s) && s[i] != '\n' {
+					i++
+				}
+				continue
+			}
+			if s[i+1] == '*' {
+				i += 2
+				for i+1 < len(s) && (s[i] != '*' || s[i+1] != '/') {
+					i++
+				}
+				i++
+				continue
+			}
+		}
 		switch c {
 		case '"', '\'', '`':
 			quote = c
+			cur.WriteByte(c)
 		case '{', '[', '(':
 			depth++
+			cur.WriteByte(c)
 		case '}', ']', ')':
 			depth--
 			if depth == 0 {
-				fields = append(fields, s[start:i])
+				fields = append(fields, cur.String())
 				return fields
 			}
+			cur.WriteByte(c)
 		case ',':
 			if depth == 1 {
-				fields = append(fields, s[start:i])
-				start = i + 1
+				fields = append(fields, cur.String())
+				cur.Reset()
+				continue
 			}
+			cur.WriteByte(c)
+		default:
+			cur.WriteByte(c)
 		}
 	}
 	return fields

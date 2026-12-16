@@ -392,7 +392,7 @@ func buildExecutableImportMap(m *importmap.Map, nodeEnv string, compiled, files 
 	}
 
 	if len(m.CommonJS) > 0 {
-		loaderCode, err := m.Loader(defaultCDN, nodeEnv)
+		loaderCode, err := m.Loader(defaultCDN, nodeEnv, nil)
 		if err != nil {
 			return "", err
 		}

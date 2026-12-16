@@ -29,6 +29,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/foalk-inc/udone/bench/internal/browser"
@@ -57,6 +58,43 @@ func Serve(root, tree string, port int, http1 bool, cert tls.Certificate) (*http
 	if err != nil {
 		return nil, err
 	}
+	return listen(s, port, http1, cert)
+}
+
+// Deploy is two builds of the pages served at the same URLs, as a host serves
+// them before and after a deploy: before until Release, after from then on.
+type Deploy struct {
+	before, after site
+	live          atomic.Pointer[site]
+}
+
+// ServeDeploy serves the directories below before as Serve does, and those
+// below after in their place once the Deploy it returns is released.
+func ServeDeploy(before, after string, port int, http1 bool, cert tls.Certificate) (*http.Server, *Deploy, error) {
+	d := &Deploy{}
+	var err error
+	if d.before, err = load(before, ""); err != nil {
+		return nil, nil, err
+	}
+	if d.after, err = load(after, ""); err != nil {
+		return nil, nil, err
+	}
+	d.Rollback()
+	srv, err := listen(d, port, http1, cert)
+	return srv, d, err
+}
+
+// Release serves the later build.
+func (d *Deploy) Release() { d.live.Store(&d.after) }
+
+// Rollback serves the first build again.
+func (d *Deploy) Rollback() { d.live.Store(&d.before) }
+
+// ServeHTTP answers from the build that is live.
+func (d *Deploy) ServeHTTP(w http.ResponseWriter, r *http.Request) { d.live.Load().ServeHTTP(w, r) }
+
+// listen serves h over TLS on port until the server returned is closed.
+func listen(h http.Handler, port int, http1 bool, cert tls.Certificate) (*http.Server, error) {
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		return nil, err
@@ -65,7 +103,7 @@ func Serve(root, tree string, port int, http1 bool, cert tls.Certificate) (*http
 	protocols.SetHTTP1(true)
 	protocols.SetHTTP2(!http1)
 	srv := &http.Server{
-		Handler:           s,
+		Handler:           h,
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}},
 		Protocols:         &protocols,
 		HTTP2:             &http.HTTP2Config{MaxConcurrentStreams: maxStreams},
@@ -242,10 +280,11 @@ type Report struct {
 	Browser  string         `json:"browser"`
 	Protocol string         `json:"protocol"`
 	RTT      int            `json:"rttMs"`
-	Mbps     float64        `json:"mbps"`             // 0: unlimited
-	Repeat   bool           `json:"repeat,omitempty"` // a returning visit
-	Runs     int            `json:"runs"`             // per variant, stalled ones included
-	A        string         `json:"a"`                // the variant the changes are against
+	Mbps     float64        `json:"mbps"`              // 0: unlimited
+	Repeat   bool           `json:"repeat,omitempty"`  // a returning visit
+	Changed  bool           `json:"changed,omitempty"` // returning after the app changed and was deployed again
+	Runs     int            `json:"runs"`              // per variant, stalled ones included
+	A        string         `json:"a"`                 // the variant the changes are against
 	B        string         `json:"b"`
 	Stalled  map[string]int `json:"stalled"`
 	Metrics  []Metric       `json:"metrics"`
@@ -278,6 +317,9 @@ type Network struct {
 	Mbps   float64 // 0: unlimited
 	HTTP1  bool
 	Repeat bool // measure a returning visit, with the cache of a first one
+	// Deploy, if set, makes the returning visit come after a deploy: the
+	// first visit gets its first build, the second its later one.
+	Deploy *Deploy
 }
 
 // Compare loads a and b runs times each, in fresh contexts and in an order
@@ -289,7 +331,13 @@ func Compare(ctx context.Context, b *browser.Browser, a, other Variant, runs int
 		emulation.BytesPerSecond = -1 // the protocol's "no limit"
 	}
 	load := b.Load
-	if n.Repeat {
+	switch {
+	case n.Deploy != nil:
+		load = func(ctx context.Context, url string, e browser.Network) (browser.Sample, error) {
+			n.Deploy.Rollback()
+			return b.RevisitAfter(ctx, url, e, n.Deploy.Release)
+		}
+	case n.Repeat:
 		load = b.Revisit
 	}
 	variants := []Variant{a, other}
@@ -324,7 +372,7 @@ func Compare(ctx context.Context, b *browser.Browser, a, other Variant, runs int
 	}
 	r := Report{
 		Date: time.Now().UTC().Format(time.DateOnly), Browser: b.Version, Protocol: "h2",
-		RTT: n.RTT, Mbps: n.Mbps, Repeat: n.Repeat, Runs: runs, A: a.Name, B: other.Name, Stalled: stuck,
+		RTT: n.RTT, Mbps: n.Mbps, Repeat: n.Repeat || n.Deploy != nil, Changed: n.Deploy != nil, Runs: runs, A: a.Name, B: other.Name, Stalled: stuck,
 		Metrics: metrics(results[a.Name], results[other.Name]),
 	}
 	if n.HTTP1 {
@@ -373,6 +421,9 @@ func (r Report) String() string {
 	visit := "first visit"
 	if r.Repeat {
 		visit = "returning visit"
+	}
+	if r.Changed {
+		visit = "returning visit after a change"
 	}
 	fmt.Fprintf(&w, "%s, %s, rtt %d ms, %.0f Mbit/s, %s, %d runs per variant, stalled %v\n", r.Browser, r.Protocol, r.RTT, r.Mbps, visit, r.Runs, r.Stalled)
 	fmt.Fprintf(&w, "\n%-12s %36s %36s  %s\n", "", r.A+" (median [p25 p75] cv max)", r.B+" (median [p25 p75] cv max)", "change of the median, 95% interval")

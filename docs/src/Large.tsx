@@ -8,7 +8,7 @@ const reproduce = `go build -o udone ./cmd/udone
 go run ./bench/large -udone ./udone -wasm udone-solid.wasm -json dev.json
 go run ./bench/build -udone ./udone -wasm udone-solid.wasm -modules 1000 -json build.json`;
 
-const rawData = "https://github.com/foalk-inc/udone/blob/main/docs/src/large.data.ts";
+const rawData = "https://github.com/udone-dev/udone/blob/main/docs/src/large.data.ts";
 
 function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(2)} s`;
@@ -94,12 +94,12 @@ export default function Large() {
       </div>
       <BuildCache />
       <p>
-        At this size udone builds in about two-fifths of Vite's time with its cache cleared, and in
-        under a third rebuilding with it. Its output loads in as many requests as the counter's. It
-        shows its first content after Vite's over HTTP/2 at 50 ms, by under a tenth, and over
-        HTTP/1.1, by about a twentieth; at 100 ms and with no emulation the two are within the
-        noise. The load is tracked in{" "}
-        <a href="https://github.com/foalk-inc/udone/issues/83">#83</a>.
+        At this size udone builds in about half Vite's time with its cache cleared, and in under
+        half rebuilding with it. Its output loads in as many requests as the counter's and
+        transfers about a sixteenth more than Vite's. On every emulated network, with no emulation
+        and on a returning visit, the two show their first content within the noise. The load is
+        tracked in{" "}
+        <a href="https://github.com/udone-dev/udone/issues/83">#83</a>.
       </p>
       <LoadChart report={buildLarge} />
 

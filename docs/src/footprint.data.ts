@@ -18,13 +18,13 @@ export interface FootprintReport {
 }
 
 export const footprint: FootprintReport = {
-  "date": "2026-12-14",
-  "commit": "216d8ab",
+  "date": "2026-12-15",
+  "commit": "276e5df",
   "machine": "linux/amd64, 4 cpus",
   "tools": [
     {
       "name": "udone",
-      "toolBytes": 26769100,
+      "toolBytes": 26851683,
       "packages": 7,
       "installFiles": 99,
       "installBytes": 9734081,
