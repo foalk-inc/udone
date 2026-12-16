@@ -70,7 +70,7 @@ const direction: readonly Principle[] = [
     icon: "shield",
     name: "Your machine stays yours",
     body:
-      "Packages never run with your machine's rights: no install scripts, no config files that execute, no test runner with full access. Code runs where it belongs, in a browser's sandbox.",
+      "No install scripts, no config files that execute, no test runner with full access: package code runs only in a browser's sandbox.",
     links: [{ href: `${repo}/pull/382`, label: "The rule" }],
   },
   {
@@ -115,13 +115,13 @@ const milestones: readonly Milestone[] = [
       {
         name: "Move from Vite in minutes",
         body:
-          "Your folders, your @/ imports and your dev workflow keep working, with nothing new to configure. A step-by-step guide shows the way.",
+          "Your folders, your @/ imports and your dev workflow keep working. A step-by-step guide shows the way.",
         links: [{ href: "https://docs.udone.dev/from-vite", label: "Guide" }],
       },
       {
-        name: "Type errors without Node.js",
+        name: "Types everywhere, without Node.js",
         body:
-          "udone check finds your type errors and tells you which browsers support the web features you use.",
+          "Type errors in CI with udone check, as you edit in udone dev, and in your editor, plus which browsers support the features you use.",
       },
       {
         name: "CSS the way you write it",
@@ -129,11 +129,17 @@ const milestones: readonly Milestone[] = [
       },
       {
         name: "A dev server that fits your stack",
-        body: "Proxy to your backend, keep tests next to your code, serve your static files.",
+        body: "Proxy API calls to your backend, and keep working offline from the cache.",
       },
       {
         name: "Leaner builds",
         body: "Ship only what the page uses, and load only the parts of a package your app needs.",
+      },
+      {
+        name: "Upgrading from 0.4",
+        body:
+          "A few setups change: @/ replaces aliases, and the framework is a plugin you turn on. The release notes list each step.",
+        links: [{ href: `${repo}/blob/main/CHANGELOG.md`, label: "Release notes" }],
       },
     ],
   },
@@ -206,6 +212,11 @@ const milestones: readonly Milestone[] = [
           "Tag a version and udone makes the release, ready for other udone apps, and for npm and JSR if you want them.",
         links: [{ href: `${repo}/discussions/375`, label: "Discussion" }],
       },
+      {
+        name: "Check a package before it ships",
+        body: "Catch broken exports, missing types and files that won't ship, with any build tool.",
+        links: [{ href: `${repo}/issues/377`, label: "Issue" }],
+      },
     ],
   },
   {
@@ -217,7 +228,7 @@ const milestones: readonly Milestone[] = [
       {
         name: "A promise on formats and commands",
         body:
-          "package.json's udone field, js.lock, js.importmap.json and the documented commands keep working through 1.x. Any change comes with a migration that udone tidy performs.",
+          "Your settings, lock files and documented commands keep working through 1.x; any change comes with a migration udone tidy does for you.",
       },
       {
         name: "The whole loop without Node.js",
