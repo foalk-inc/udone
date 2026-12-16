@@ -201,7 +201,7 @@ func (j sheetJoiner) packageSheet(file string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("package file %s: %w", file, err)
 	}
-	if integrity(css) != j.made.Integrity[file] {
+	if importmap.Integrity(css) != j.made.Integrity[file] {
 		return nil, fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and build again", file, j.pkgDir)
 	}
 	return css, nil

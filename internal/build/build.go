@@ -508,8 +508,9 @@ func clearOut(appDir, outDir string) error {
 	return os.MkdirAll(outDir, 0o755)
 }
 
-// Root-relative URLs in src and href attributes.
-var rootURL = regexp.MustCompile(`\b(src|href)="/([^"/][^"]*)"`)
+// Root-relative URLs in src and href attributes, in double or single quotes
+// and in any case, as importmap.Entries reads them.
+var rootURL = regexp.MustCompile(`(?i)\b(src|href)\s*=\s*(?:"/([^"/][^"]*)"|'/([^'/][^']*)')`)
 
 // builtPage inserts head and makes the page's own URLs relative, pointing
 // those of hashed, the entries and style sheets, at the files named by their
@@ -520,11 +521,15 @@ func builtPage(page, head string, hashed map[string]string) (string, error) {
 	}
 	page = rootURL.ReplaceAllStringFunc(page, func(attr string) string {
 		m := rootURL.FindStringSubmatch(attr)
-		built, ok := hashed[m[2]]
-		if !ok {
-			built = builtName(m[2])
+		url, quote := m[2], `"`
+		if m[3] != "" {
+			url, quote = m[3], `'`
 		}
-		return m[1] + `="` + href(built) + `"`
+		built, ok := hashed[url]
+		if !ok {
+			built = builtName(url)
+		}
+		return m[1] + `=` + quote + href(built) + quote
 	})
 	return strings.Replace(page, "<!-- importmap -->", head, 1), nil
 }

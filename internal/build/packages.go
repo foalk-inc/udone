@@ -2,8 +2,6 @@ package build
 
 import (
 	"crypto/sha256"
-	"crypto/sha512"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -57,7 +55,7 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 		if err != nil {
 			return nil, fmt.Errorf("package file %s: %w", file, err)
 		}
-		if integrity(source) != made.Integrity[file] {
+		if importmap.Integrity(source) != made.Integrity[file] {
 			return nil, fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and build again", file, pkgDir)
 		}
 		_, commonJS := made.Requires[file]
@@ -118,7 +116,7 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 	}
 	dir := udone + "/npm/" + hex.EncodeToString(whole.Sum(nil)[:4]) + "/"
 	for file, code := range codes {
-		hosted.Integrity[file] = integrity(code)
+		hosted.Integrity[file] = importmap.Integrity(code)
 	}
 	if err := hostFiles(hosted, codes); err != nil {
 		return nil, err
@@ -640,11 +638,4 @@ func exported(made *importmap.Map, file string) bool {
 	return slices.Contains(made.Relative, file) || slices.ContainsFunc(made.CommonJS, func(specifier string) bool {
 		return made.Imports[specifier] == file
 	})
-}
-
-// integrity is the Subresource Integrity hash of content, as the record
-// writes it.
-func integrity(content []byte) string {
-	sum := sha512.Sum384(content)
-	return "sha384-" + base64.StdEncoding.EncodeToString(sum[:])
 }
