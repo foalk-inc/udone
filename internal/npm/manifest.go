@@ -91,7 +91,7 @@ func splitAlias(aliased string) (name, version string) {
 // jsrOwnName is the JSR name of a package npm.jsr.io publishes, such as
 // @qumo/moq for @jsr/qumo__moq, and whether published is one.
 func jsrOwnName(published string) (string, bool) {
-	rest, ok := strings.CutPrefix(published, JSRScope)
+	rest, ok := strings.CutPrefix(published, jsrScope)
 	scope, name, found := strings.Cut(rest, "__")
 	if !ok || !found || scope == "" || name == "" {
 		return "", false
@@ -127,7 +127,7 @@ func jsrNamed(name string) bool {
 // @qumo/moq, under: @jsr/qumo__moq. ParseManifest has checked name.
 func jsrName(name string) string {
 	scope, rest, _ := strings.Cut(strings.TrimPrefix(name, "@"), "/")
-	return JSRScope + scope + "__" + rest
+	return jsrScope + scope + "__" + rest
 }
 
 // JSR maps the name the app imports each JSR package by, as package.json

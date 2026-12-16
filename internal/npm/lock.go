@@ -138,7 +138,7 @@ func lockAnswer(reqs []string, lock []byte, jsrRegistry string) (packages []Pack
 		// The resolver writes a tarball only for a package of JSR's registry,
 		// and takes back only one on that registry; any other lock it
 		// rewrites, or refuses with what to do.
-		if strings.HasPrefix(name, JSRScope) {
+		if strings.HasPrefix(name, jsrScope) {
 			if p.Tarball == nil || !strings.HasPrefix(*p.Tarball, jsrRegistry) {
 				return nil, nil, false
 			}

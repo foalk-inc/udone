@@ -27,19 +27,19 @@ import (
 // ending in "/".
 type Registries struct {
 	NPM string // every package but JSR's
-	// JSR is JSR's npm-compatible registry, of the packages named JSRScope.
+	// JSR is JSR's npm-compatible registry, of the packages named jsrScope.
 	JSR string
 }
 
 // Public are the public registries.
 var Public = Registries{NPM: "https://registry.npmjs.org/", JSR: "https://npm.jsr.io/"}
 
-// JSRScope is the scope JSR's registry publishes its packages under.
-const JSRScope = "@jsr/"
+// jsrScope is the scope JSR's registry publishes its packages under.
+const jsrScope = "@jsr/"
 
 // of is the registry of the package name.
 func (r Registries) of(name string) string {
-	if strings.HasPrefix(name, JSRScope) {
+	if strings.HasPrefix(name, jsrScope) {
 		return r.JSR
 	}
 	return r.NPM
@@ -48,7 +48,7 @@ func (r Registries) of(name string) string {
 // OfJSR reports whether p is a package of JSR's registry, which CDNs such as
 // jsDelivr do not serve.
 func OfJSR(p Package) bool {
-	return strings.HasPrefix(p.Name, JSRScope)
+	return strings.HasPrefix(p.Name, jsrScope)
 }
 
 // Package is one resolved package version.
@@ -114,7 +114,7 @@ func (c *Client) Resolve(ctx context.Context, reqs []string, lock []byte, frozen
 	input := map[string]any{
 		"reqs": reqs, "frozen": frozen,
 		// js.lock records the tarball of each package of JSR's registry.
-		"registries": map[string]string{strings.TrimSuffix(JSRScope, "/"): c.registries.JSR},
+		"registries": map[string]string{strings.TrimSuffix(jsrScope, "/"): c.registries.JSR},
 	}
 	if lock != nil {
 		input["lock"] = string(lock)
@@ -173,7 +173,7 @@ func (c *Client) Resolve(ctx context.Context, reqs []string, lock []byte, frozen
 // to declare it if it is a package of JSR.
 func notOnNPM(name string, err error) error {
 	var status statusError
-	if !errors.As(err, &status) || status != http.StatusNotFound || !strings.HasPrefix(name, "@") || strings.HasPrefix(name, JSRScope) {
+	if !errors.As(err, &status) || status != http.StatusNotFound || !strings.HasPrefix(name, "@") || strings.HasPrefix(name, jsrScope) {
 		return err
 	}
 	return fmt.Errorf(`%w (if %s is a package of JSR, declare it in package.json as "%s": "jsr:<range>")`, err, name, name)
