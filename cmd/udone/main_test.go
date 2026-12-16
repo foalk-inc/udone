@@ -98,10 +98,11 @@ func TestParse(t *testing.T) {
 			args: []string{"check", "my-app"},
 			want: config{command: "check", app: "my-app", cache: "/cache", minAge: 24 * time.Hour},
 		},
-		"new without a directory":  {args: []string{"new"}, wantErr: "usage: udone new"},
-		"flag after the directory": {args: []string{"build", "my-app", "-out", "x"}, wantErr: "flags before it"},
-		"flag of another command":  {args: []string{"build", "-addr", ":1"}, wantErr: "-addr"},
-		"cdn, which only dev uses": {args: []string{"build", "-cdn", "https://cdn.test/"}, wantErr: "-cdn"},
+		"check with a bad baseline": {args: []string{"check", "-baseline", "wide", "app"}, wantErr: `not "wide"`},
+		"new without a directory":   {args: []string{"new"}, wantErr: "usage: udone new"},
+		"flag after the directory":  {args: []string{"build", "my-app", "-out", "x"}, wantErr: "flags before it"},
+		"flag of another command":   {args: []string{"build", "-addr", ":1"}, wantErr: "-addr"},
+		"cdn, which only dev uses":  {args: []string{"build", "-cdn", "https://cdn.test/"}, wantErr: "-cdn"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -115,6 +116,14 @@ func TestParse(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// A bad -baseline is a usage error, as a bad flag is: status 2, before the
+// app is read.
+func TestCLI_BadBaseline(t *testing.T) {
+	t.Setenv("UDONE_CACHE", t.TempDir())
+
+	assert.Equal(t, 2, cli([]string{"check", "-baseline", "wide", t.TempDir()}))
 }
 
 func TestSolidCompiler_Flag(t *testing.T) {
