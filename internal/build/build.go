@@ -58,6 +58,7 @@ type styleCompiler interface {
 // It returns what the user should know of the build that did not stop it,
 // and what it left out at the top of the app.
 func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir, pkgDir, cacheDir, lockID string, plugins []string) (warnings, leftOut []string, err error) {
+	appDir, outDir, pkgDir = compat.Real(appDir), compat.Real(outDir), compat.Real(pkgDir)
 	minifiedDir, pack := "", ""
 	if cacheDir != "" {
 		// The pack of one app, by its directory: builds of two apps at once

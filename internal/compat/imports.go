@@ -223,6 +223,7 @@ func IsTest(slashRel string) bool {
 // blank with nothing said. A module whose imports all name their files is
 // returned as it is.
 func Rewrite(appDir, file, code string, minify bool) (string, error) {
+	appDir = Real(appDir)
 	dir := filepath.Dir(filepath.Join(appDir, filepath.FromSlash(file)))
 	tsconfig := Tsconfig(appDir)
 	// Without a package.json that names itself, a bare specifier such as
