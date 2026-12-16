@@ -1,20 +1,32 @@
 package offline
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+type bodyTracker struct {
+	*strings.Reader
+	closed bool
+}
+
+func (b *bodyTracker) Close() error {
+	b.closed = true
+	return nil
+}
+
 func TestTransport_RoundTrip(t *testing.T) {
-	reached := false
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	var reached atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Store(true) }))
 	defer server.Close()
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL+"/react", nil)
+	body := &bodyTracker{Reader: strings.NewReader("payload")}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/react", body)
 	require.NoError(t, err)
 
 	res, err := (&http.Client{Transport: Transport{}}).Do(req)
@@ -24,5 +36,6 @@ func TestTransport_RoundTrip(t *testing.T) {
 
 	assert.ErrorIs(t, err, Err)
 	assert.ErrorContains(t, err, server.URL+"/react")
-	assert.False(t, reached)
+	assert.False(t, reached.Load())
+	assert.True(t, body.closed, "RoundTrip must close req.Body per http.RoundTripper contract")
 }
