@@ -175,11 +175,8 @@ func upgradeSelf(ctx context.Context, wanted string) error {
 	if version == "dev" {
 		return errors.New("this udone was built from source; upgrade replaces released binaries only")
 	}
-	exe, err := os.Executable()
+	exe, err := executable()
 	if err != nil {
-		return err
-	}
-	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return err
 	}
 	release := upgrade.Release(wanted)
