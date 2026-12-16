@@ -1,27 +1,29 @@
 // Generated from the -json output of bench/pageload; see the Benchmarks page.
-import type { Replica, Span } from "./build.data.ts";
+import type { Ranges, Replica } from "./build.data.ts";
 
-export interface Stats {
+interface StatsValues {
   readonly median: number;
-  readonly medianRange?: Span;
   readonly p25: number;
   readonly p75: number;
   readonly cv: number;
   readonly max: number;
 }
 
-export interface Metric {
+export type Stats = StatsValues & Ranges<StatsValues>;
+
+interface MetricValues {
   readonly name: string;
   readonly unit: string;
   readonly plain: Stats;
   readonly preload: Stats;
   readonly change: number;
-  readonly changeRange?: Span;
   readonly low: number;
   readonly high: number;
 }
 
-export interface Report {
+export type Metric = MetricValues & Ranges<MetricValues>;
+
+interface ReportValues {
   readonly date: string;
   readonly commit: string;
   readonly browser: string;
@@ -34,6 +36,8 @@ export interface Report {
   readonly metrics: readonly Metric[];
   readonly replicas?: readonly Replica[];
 }
+
+export type Report = ReportValues & Ranges<ReportValues>;
 
 export const results: readonly Report[] = [
   {

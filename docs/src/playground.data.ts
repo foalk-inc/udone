@@ -1,14 +1,15 @@
 // Generated from the -json output of bench/playground; see the Benchmarks page.
-import type { Replica, Span } from "./build.data.ts";
+import type { Ranges, Replica } from "./build.data.ts";
 
-export interface PlaygroundStat {
+interface PlaygroundStatValues {
   readonly median: number;
-  readonly medianRange?: Span;
   readonly min: number;
   readonly max: number;
 }
 
-export interface PlaygroundEngine {
+export type PlaygroundStat = PlaygroundStatValues & Ranges<PlaygroundStatValues>;
+
+interface PlaygroundEngineValues {
   readonly name: string;
   readonly coop_coep_required: boolean;
   readonly cold_ms: PlaygroundStat;
@@ -19,7 +20,9 @@ export interface PlaygroundEngine {
   readonly js_heap_mb: PlaygroundStat;
 }
 
-export interface PlaygroundReport {
+export type PlaygroundEngine = PlaygroundEngineValues & Ranges<PlaygroundEngineValues>;
+
+interface PlaygroundReportValues {
   readonly date: string;
   readonly commit: string;
   readonly browser: string;
@@ -31,6 +34,8 @@ export interface PlaygroundReport {
   readonly engines: readonly PlaygroundEngine[];
   readonly replicas?: readonly Replica[];
 }
+
+export type PlaygroundReport = PlaygroundReportValues & Ranges<PlaygroundReportValues>;
 
 export const playground: PlaygroundReport = {
   "date": "2026-12-16",

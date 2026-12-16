@@ -1,13 +1,15 @@
 // Generated from the -json output of bench/hmr; see the Benchmarks page.
-import type { Replica, Stats } from "./build.data.ts";
+import type { Ranges, Replica, Stats } from "./build.data.ts";
 
-export interface Edit {
+interface EditValues {
   readonly tool: string;
   readonly edit: string;
   readonly runs: number;
   readonly ms: Stats;
   readonly kept: number;
 }
+
+export type Edit = EditValues & Ranges<EditValues>;
 
 export interface HmrReport {
   readonly date: string;

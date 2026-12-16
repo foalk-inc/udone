@@ -1,7 +1,7 @@
 // Generated from the -json output of bench/large; see the Benchmarks page.
-import type { Replica, Stats } from "./build.data.ts";
+import type { Ranges, Replica, Stats } from "./build.data.ts";
 
-export interface Start {
+interface StartValues {
   readonly tool: string;
   readonly modules: number;
   readonly start: string;
@@ -10,6 +10,8 @@ export interface Start {
   readonly pageMs: Stats;
   readonly totalMs: Stats;
 }
+
+export type Start = StartValues & Ranges<StartValues>;
 
 export interface LargeReport {
   readonly date: string;

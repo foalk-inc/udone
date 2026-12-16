@@ -1,18 +1,19 @@
 // Generated from the -json output of bench/worktree; see the Benchmarks page.
-import type { Replica, Span } from "./build.data.ts";
+import type { Ranges, Replica } from "./build.data.ts";
 
-export interface Median {
+interface MedianValues {
   readonly checkoutMs: number;
   readonly installMs: number;
   readonly serverMs: number;
   readonly pageMs: number;
   readonly totalMs: number;
-  readonly totalMsRange?: Span;
   readonly files: number;
   readonly bytes: number;
 }
 
-export interface Single {
+export type Median = MedianValues & Ranges<MedianValues>;
+
+interface SingleValues {
   readonly tool: string;
   readonly cache: string;
   readonly runs: number;
@@ -21,18 +22,21 @@ export interface Single {
   readonly totalMaxMs: number;
 }
 
-export interface AtOnce {
+export type Single = SingleValues & Ranges<SingleValues>;
+
+interface AtOnceValues {
   readonly tool: string;
   readonly worktrees: number;
   readonly runs: number;
   readonly totalMs: number;
-  readonly totalMsRange?: Span;
   readonly totalCV: number;
   readonly totalMaxMs: number;
   readonly files: number;
   readonly bytes: number;
   readonly cacheBytes: number;
 }
+
+export type AtOnce = AtOnceValues & Ranges<AtOnceValues>;
 
 export interface Worktrees {
   readonly date: string;
