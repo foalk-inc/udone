@@ -194,7 +194,11 @@ jobs:
         with:
           pattern: bench-*
           path: ${{ runner.temp }}/replicas
-      - run: go run ./bench/combine -out "$RUNNER_TEMP/bench" "$RUNNER_TEMP"/replicas/bench-*
+      # One artifact is unpacked into the path itself, several each into a
+      # directory of its name: find the replicas by their replica.json.
+      - run: |
+          mapfile -t dirs < <(find "$RUNNER_TEMP/replicas" -name replica.json -printf '%h\n' | sort)
+          go run ./bench/combine -out "$RUNNER_TEMP/bench" "${dirs[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench
