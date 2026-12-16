@@ -140,7 +140,11 @@ func TestCSSUses(t *testing.T) {
 		},
 		"a conditional rule nested in a rule": {
 			css:  ".a { @media (prefers-color-scheme: dark) { color: red } }",
-			want: []string{"1:6 css.at-rules.media", "1:14 css.at-rules.media.prefers-color-scheme", "1:44 css.properties.color"},
+			want: []string{"1:6 css.at-rules.media", "1:6 css.selectors.nesting", "1:14 css.at-rules.media.prefers-color-scheme", "1:44 css.properties.color"},
+		},
+		"a conditional rule at the top is not nested": {
+			css:  "@media (prefers-color-scheme: dark) { .a { color: red } }",
+			want: []string{"1:1 css.at-rules.media", "1:9 css.at-rules.media.prefers-color-scheme", "1:44 css.properties.color"},
 		},
 		"keyframes are not nested rules": {
 			css:  "@keyframes fade { from { opacity: 0 } }",
