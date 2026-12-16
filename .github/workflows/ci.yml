@@ -180,6 +180,7 @@ jobs:
               return 1
             fi
           }
+          find "$RUNNER_TEMP/site" -name "*.js" -delete # TEMP: a site whose app never runs
           for app in react preact solid demo-react demo-preact demo-solid site docs play; do
             render "$RUNNER_TEMP/$app"
           done
