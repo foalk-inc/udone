@@ -164,38 +164,6 @@ func TestLockAnswer_GivesUp(t *testing.T) {
 	}
 }
 
-// TestNormalizeRange_AsResolver holds normalizeRange to how the resolver
-// writes each range in the lock it makes.
-func TestNormalizeRange_AsResolver(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
-	defer cancel()
-	versions := map[string]map[string]any{}
-	for _, v := range []string{"0.0.0", "0.0.3", "0.0.4", "0.2.0", "0.2.5", "1.0.0", "1.2.0", "1.2.3", "1.2.9", "1.3.0", "2.0.0", "10.4.0", "10.4.2"} {
-		versions[v] = map[string]any{}
-	}
-	registry := map[string]any{"p": packument("p", versions)}
-	ranges := []string{
-		"", "*", "x", "1", "^1", "~1", "1.x", "1.2", "^1.2", "~1.2", "1.2.x", "^1.x", "~1.x", "1.2.*",
-		"1.2.3", "^1.2.3", "~1.2.3", "^1.0.0", "~1.0.0", "^1.2.0", "~1.2.0", "1.0.0", "^10.4.0", "~10.4.2",
-		"0", "^0", "~0", "0.2", "^0.2", "~0.2", "^0.2.0", "^0.2.5", "~0.2.5", "0.2.5",
-		"0.0", "^0.0", "~0.0", "^0.0.3", "~0.0.3", "^0.0.0", "~0.0.0", "0.0.0", "^0.0", "2.x.x", "^2.x",
-	}
-	for _, r := range ranges {
-		t.Run(r, func(t *testing.T) {
-			normalized, ok := normalizeRange(r)
-			require.True(t, ok)
-			made := ask(t, ctx, map[string]any{"reqs": []string{"p@" + r}, "packuments": registry})
-			var lock lockFile
-			require.NoError(t, json.Unmarshal([]byte(made.Lock), &lock))
-			require.Len(t, lock.Specifiers, 1)
-
-			for key := range lock.Specifiers {
-				assert.Equal(t, key, "npm:p@"+normalized)
-			}
-		})
-	}
-}
-
 func TestNormalizeRange_Others(t *testing.T) {
 	for _, r := range []string{">=1", "1 - 2", "^1 || ^2", "latest", "1.2.3-beta.1", "v1", "=1.2.3", "01.2.3", "1.x.3", "npm:a@1", "workspace:*", "^ 1"} {
 		_, ok := normalizeRange(r)

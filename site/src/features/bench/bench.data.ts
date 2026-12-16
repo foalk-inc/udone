@@ -15,14 +15,14 @@ export interface Bench {
 }
 
 export const bench: Bench = {
-  date: "2026-12-14",
+  date: "2026-12-15",
   machine: "linux/amd64, 4 cpus",
   worktrees: 10,
   rows: [
-    { tool: "udone", warmMs: 230, bytes: 12533, atOnceMs: 1364 },
-    { tool: "Vite, npm", warmMs: 1415, bytes: 83122020, atOnceMs: 7776 },
-    { tool: "Vite, pnpm", warmMs: 1057, bytes: 2837558, atOnceMs: 6046 },
-    { tool: "Vite, Bun", warmMs: 606, bytes: 2805043, atOnceMs: 3411 },
-    { tool: "Vite, Deno", warmMs: 605, bytes: 2808578, atOnceMs: 3297 },
+    { tool: "udone", warmMs: 213, bytes: 12533, atOnceMs: 1293 },
+    { tool: "Vite, npm", warmMs: 1378, bytes: 83122020, atOnceMs: 7268 },
+    { tool: "Vite, pnpm", warmMs: 1014, bytes: 2837558, atOnceMs: 5630 },
+    { tool: "Vite, Bun", warmMs: 565, bytes: 2805043, atOnceMs: 3088 },
+    { tool: "Vite, Deno", warmMs: 584, bytes: 2808578, atOnceMs: 3219 },
   ],
 };
