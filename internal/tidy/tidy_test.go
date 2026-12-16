@@ -120,6 +120,25 @@ func TestTidy_Tests(t *testing.T) {
 	assert.Equal(t, map[string]string{"vitest": "2"}, m.DevDependencies)
 }
 
+// A declaration file is not a module of the app, but what it names is used:
+// check finds the types there.
+func TestTidy_DeclarationFile(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testApp(t, map[string]string{
+		"main.tsx":   `export const a = 1;`,
+		"env.d.ts":   `import type { Session } from "typed-in-dts"; declare global { var session: Session; }`,
+		"svg.d.ts":   `/// <reference types="referenced-in-dts/client" />`,
+		"other.d.ts": `declare module "*.svg";`,
+	})
+	content := []byte(`{"dependencies":{"typed-in-dts":"1","referenced-in-dts":"1","unused":"1"}}`)
+
+	got, err := Tidy(ctx, wasmtest.Helper(t), npmtest.Client(t, npmtest.Registry(t, nil, nil)), app, content, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"unused"}, got.Removed, "what a declaration file names is kept")
+}
+
 func TestTidy_AppImportsTest(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
