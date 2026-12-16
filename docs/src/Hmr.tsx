@@ -5,7 +5,7 @@ import { hmr } from "./hmr.data.ts";
 const reproduce = `go build -o udone ./cmd/udone
 go run ./bench/hmr -udone ./udone -wasm udone-solid.wasm -json report.json`;
 
-const rawData = "https://github.com/foalk-inc/udone/blob/main/docs/src/hmr.data.ts";
+const rawData = "https://github.com/udone-dev/udone/blob/main/docs/src/hmr.data.ts";
 
 export default function Hmr() {
   const find = (tool: string, edit: string) =>
@@ -66,7 +66,7 @@ export default function Hmr() {
         <a href="/plugins">react-refresh plugin</a>.
       </p>
       <p>
-        udone shows the component edit in about half Vite's time; the stylesheet edit takes both
+        udone shows the component edit in under a third of Vite's time; the stylesheet edit takes both
         about the same. Solid edits in udone keep their state too; this benchmark does not measure
         them yet.
       </p>

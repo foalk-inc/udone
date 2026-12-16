@@ -34,8 +34,14 @@ func TestMap_Head(t *testing.T) {
 			"old":        "old@1.0.0/index.js",
 			"old/client": "old@1.0.0/client.js",
 		},
-		Integrity: map[string]string{"greet@1.0.0/index.js": "sha384-x"},
-		CommonJS:  []string{"old", "old/client"},
+		Integrity: map[string]string{
+			"greet@1.0.0/index.js":    "sha384-x",
+			"greet@1.0.0/font.woff2":  "sha384-f",
+			"greet@1.0.0/style.css":   "sha384-s",
+			"greet@1.0.0/data.json":   "sha384-d",
+			"greet@1.0.0/icons/a.SVG": "sha384-a",
+		},
+		CommonJS: []string{"old", "old/client"},
 	}
 
 	got, err := made.Head(below("https://cdn.test/npm/"), below("/@udone/"), "development")
@@ -51,8 +57,12 @@ func TestMap_Head(t *testing.T) {
 			"old": "/@udone/cjs/old.js",
 			"old/client": "/@udone/cjs/old/client.js"
 		},
-		"integrity": {"https://cdn.test/npm/greet@1.0.0/index.js": "sha384-x"}
-	}`, mapJSON)
+		"integrity": {
+			"https://cdn.test/npm/greet@1.0.0/index.js": "sha384-x",
+			"https://cdn.test/npm/greet@1.0.0/style.css": "sha384-s",
+			"https://cdn.test/npm/greet@1.0.0/data.json": "sha384-d"
+		}
+	}`, mapJSON, "an asset, which loads as no module, has no integrity in the map")
 	assert.NotContains(t, got, "process", "no package needs the shim")
 }
 
@@ -62,7 +72,7 @@ func TestMap_Head_Process(t *testing.T) {
 	got, err := made.Head(below("https://cdn.test/npm/"), below("/@udone/"), "development")
 
 	require.NoError(t, err)
-	assert.Equal(t, `<script type="importmap">{"imports":{},"integrity":{}}</script>`+
+	assert.Equal(t, `<script type="importmap">{"imports":{}}</script>`+
 		`<script>globalThis.process = { env: { NODE_ENV: "development" } };</script>`, got)
 }
 
@@ -254,6 +264,12 @@ func TestMake_CommonJS(t *testing.T) {
 		_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, []string{"comonjs"})
 
 		assert.ErrorContains(t, err, `unknown plugin "comonjs"`)
+	})
+
+	t.Run("a plugin of 0.4.0 that udone has built in", func(t *testing.T) {
+		_, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, []string{importmap.CommonJSPlugin, "css-import"})
+
+		assert.EqualError(t, err, `package.json: udone does what the css-import plugin did with no plugin since 0.5.0 (a module imports a style sheet); take "css-import" out of udone.plugins`)
 	})
 
 	t.Run("with the plugin", func(t *testing.T) {
@@ -739,6 +755,9 @@ createRoot(document.body).render(<><App />{n}{all.x}</>);`,
 			got, err := importmap.WalkApp(t.Context(), c, app, entries)
 
 			require.NoError(t, err)
+			// NamedIn names a module that imports each name, any one; the two
+			// walks may meet the modules in another order.
+			want.NamedIn, got.NamedIn = nil, nil
 			assert.Equal(t, want, got, "the bundler reads the files as the compiler compiles them")
 		})
 	}
@@ -781,6 +800,19 @@ console.log(hello, "pkg", "whole", import("whole"));`
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string][]string{"pkg": {"hello"}, "whole": {"*", "other"}}, got.Names)
+}
+
+// esbuild keeps a comment in import() or require(), before the name.
+func TestReadModule_Comment(t *testing.T) {
+	app := apptest.App(t, map[string]string{"src/main.tsx": ``})
+	code := `import { hello } from "pkg";
+import { other } from "whole";
+console.log(hello, other, import(/* @vite-ignore */ "whole"), require(/* x */ "pkg"));`
+
+	got, err := importmap.ReadModule(app, "src/main.tsx", code)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]string{"pkg": {"*", "hello"}, "whole": {"*", "other"}}, got.Names)
 }
 
 func TestReadModule_Unresolved(t *testing.T) {

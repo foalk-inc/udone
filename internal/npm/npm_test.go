@@ -210,6 +210,31 @@ func TestClient_Resolve(t *testing.T) {
 	assert.Equal(t, string(lock), string(sameLock))
 }
 
+// A lock edited to fetch a package from elsewhere, with an integrity that
+// matches what is there, is refused, not fetched.
+func TestClient_Resolve_FrozenTarballElsewhere(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	lock := `{
+  "version": "5",
+  "specifiers": {
+    "npm:greet@1": "1.0.0"
+  },
+  "npm": {
+    "greet@1.0.0": {
+      "integrity": "sha512-z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg/SpIdNs6c5H0NE8XYXysP+DGNKHfuwvY7kxvUdBeoGlODJ6+SfaPg==",
+      "tarball": "https://evil.example/greet.tgz"
+    }
+  }
+}
+`
+
+	packages, _, err := npmtest.Client(t, npm.Registry).Resolve(ctx, []string{"greet@^1.0.0"}, []byte(lock), true)
+
+	assert.ErrorContains(t, err, "does not match the expected registry origin")
+	assert.Empty(t, packages)
+}
+
 func TestClient_Resolve_FrozenWithoutLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
@@ -265,6 +290,29 @@ func TestManifest_ViteTools(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{"@preact/preset-vite", "@tailwindcss/vite", "@vitejs/plugin-react", "vite", "vite-plugin-solid", "vite-tsconfig-paths"}, m.ViteTools())
+}
+
+func TestManifest_Gone(t *testing.T) {
+	tests := map[string]struct {
+		content string
+		want    []string
+	}{
+		"as 0.4.0 wrote it": {
+			content: `{"udone": {"plugins": ["react"], "tsconfig": true, "compilerOptions": {"paths": {"@/*": ["./src/*"]}}}}`,
+			want:    []string{"udone.compilerOptions", "udone.tsconfig"},
+		},
+		"tsconfig false": {content: `{"udone": {"tsconfig": false}}`, want: []string{"udone.tsconfig"}},
+		"neither":        {content: `{"udone": {"plugins": ["react"]}}`},
+		"no udone field": {content: `{}`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			m, err := npm.ParseManifest([]byte(tt.content))
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.want, m.Gone())
+		})
+	}
 }
 
 func TestManifest_Declares(t *testing.T) {

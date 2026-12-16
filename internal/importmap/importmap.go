@@ -191,9 +191,20 @@ func (r *Map) Head(url func(file string) string, udone func(path string) string,
 		imports[url(file)] = udone(WrapperPath(file))
 	}
 	for file, hash := range r.Integrity {
-		integrity[url(file)] = hash
+		// The browser checks an import map's integrity only when it fetches
+		// a module. An asset, such as a font a package's style sheet names,
+		// loads as no module: a package's import of one as a module is an
+		// error of Make. Its hash is for build, which checks the file
+		// against it before it writes it.
+		if !compat.IsAsset(file) {
+			integrity[url(file)] = hash
+		}
 	}
-	mapJSON, err := json.Marshal(map[string]any{"imports": imports, "integrity": integrity})
+	page := map[string]any{"imports": imports}
+	if len(integrity) > 0 {
+		page["integrity"] = integrity
+	}
+	mapJSON, err := json.Marshal(page)
 	if err != nil {
 		return "", err
 	}
@@ -275,6 +286,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	type found struct {
 		barrel *Barrel
 		entry  string
+		own    []string // the names the entry defines, when barrel is nil
 	}
 	var mu sync.Mutex
 	barrels := map[string]found{}       // by specifier; a nil barrel loads as it is
@@ -335,11 +347,11 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 				}
 				f, ok := barrels[args.Path]
 				if !ok {
-					b, entry, err := barrel(pkgDir, args.Path, app.Names[args.Path], conditions, define)
+					b, entry, own, err := barrel(pkgDir, args.Path, app.Names[args.Path], conditions, define)
 					if err != nil {
 						return api.OnResolveResult{}, err
 					}
-					f = found{b, entry}
+					f = found{b, entry, own}
 					barrels[args.Path] = f
 				}
 				if f.barrel == nil {
@@ -696,7 +708,11 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	slices.Sort(made.CommonJS)
 	slices.Sort(made.Relative)
 	slices.Sort(made.Styles)
-	if made.Slow, err = slow(pkgDir, app, fromPackages, slices.Collect(maps.Keys(meta.Inputs)), conditions, define); err != nil {
+	own := map[string][]string{} // by specifier
+	for specifier, f := range barrels {
+		own[specifier] = f.own
+	}
+	if made.Slow, err = slow(pkgDir, app, fromPackages, own, meta.sizes(), conditions, define); err != nil {
 		return nil, err
 	}
 	if production {
@@ -758,7 +774,17 @@ type metafile struct {
 			With map[string]string `json:"with"`
 		} `json:"imports"`
 		Format string `json:"format"`
+		Bytes  int    `json:"bytes"`
 	} `json:"inputs"`
+}
+
+// sizes are the bytes of each input file, by its name.
+func (m metafile) sizes() map[string]int {
+	sizes := make(map[string]int, len(m.Inputs))
+	for file, input := range m.Inputs {
+		sizes[file] = input.Bytes
+	}
+	return sizes
 }
 
 // metaName is the name esbuild's metafile gives file when it runs in dir:
@@ -804,6 +830,9 @@ type App struct {
 	Names map[string][]string
 	// Whole names, by specifier, a module that uses it as a whole.
 	Whole map[string]string
+	// NamedIn names, by specifier and then by name, a module that imports
+	// the name from it.
+	NamedIn map[string]map[string]string
 	// Files are the files of the app the walk read, relative to it: the
 	// entries and all they reach.
 	Files map[string]bool
@@ -881,7 +910,7 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 		}
 	}
 	app := &App{Imports: found, Files: inputs}
-	app.Names, app.Whole = importedNames(result.OutputFiles, inputs, found)
+	app.Names, app.Whole, app.NamedIn = importedNames(result.OutputFiles, meta, found)
 	for specifier, names := range added {
 		found[specifier] = true
 		app.Names[specifier] = slices.Compact(slices.Sorted(slices.Values(append(app.Names[specifier], names...))))
@@ -914,7 +943,7 @@ func ReadModule(appDir, file, code string) (*Module, error) {
 			ResolveDir: filepath.Dir(filepath.Join(appDir, filepath.FromSlash(file))),
 		},
 		AbsWorkingDir: appDir,
-		Bundle:        true, Write: false,
+		Bundle:        true, Write: false, Metafile: true,
 		Platform: api.PlatformBrowser, Format: api.FormatESModule,
 		LogLevel:    api.LogLevelSilent,
 		TsconfigRaw: compat.Tsconfig(appDir),
@@ -944,11 +973,13 @@ func ReadModule(appDir, file, code string) (*Module, error) {
 	if len(result.Errors) > 0 {
 		return nil, errors.New(result.Errors[0].Text)
 	}
-	read := fileNames(result.OutputFiles[0].Contents, found) // with the imports of files of the app
+	read, err := OutputNames(result.OutputFiles[0].Contents, result.Metafile, found) // with the imports of files of the app
+	if err != nil {
+		return nil, err
+	}
 	names := map[string][]string{}
 	for specifier := range found { // each package, even one the output leaves out
-		slices.Sort(read[specifier])
-		names[specifier] = slices.Compact(read[specifier])
+		names[specifier] = read[specifier]
 	}
 	return &Module{Names: names, Files: slices.Sorted(maps.Keys(files))}, nil
 }
@@ -1041,8 +1072,8 @@ func PackageName(specifier string) string {
 	return parts[0]
 }
 
-// Integrity is the Subresource Integrity hash of content, as the record
-// writes it.
+// Integrity is the Subresource Integrity hash that the record keeps for a
+// package file as published: a sha384 of content.
 func Integrity(content []byte) string {
 	sum := sha512.Sum384(content)
 	return "sha384-" + base64.StdEncoding.EncodeToString(sum[:])

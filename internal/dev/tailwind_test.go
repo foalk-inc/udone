@@ -17,6 +17,7 @@ import (
 
 func TestServer_Source_Tailwind(t *testing.T) {
 	app := fstest.MapFS{
+		"index.html":    {Data: []byte(`<link rel="stylesheet" href="/src/index.css"><link rel="stylesheet" href="/src/plain.css">`)},
 		"src/app.css":   {Data: []byte(`@import "tailwindcss";`)},
 		"src/index.css": {Data: []byte(`@import "./app.css";`)},
 		"src/plain.css": {Data: []byte(`p { color: red }`)},
