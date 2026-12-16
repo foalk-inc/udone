@@ -42,10 +42,10 @@ Read these before changing anything, and list what each says:
 | `define: { __X__: … }` | a `VITE_X` variable read as `import.meta.env.VITE_X`, set in the environment of `build` (CI) and `.env` files; or, for a value that never changes, an export of a module such as `src/config.ts` |
 | `server.proxy: { "/api": target }` or `{ target, changeOrigin }` | `"udone": { "proxy": { "/api": "http://127.0.0.1:8080" } }`; Vite's object form (`target`, `changeOrigin`, `ws`) can be pasted as it is. A value `"$NAME"` reads the origin from the environment, and leaves the prefix out while it is unset |
 | `server.proxy` with `rewrite`, or a target with a path | not supported: serve the backend at the same paths, or stop and report it |
-| `resolve.alias`, tsconfig `paths` | `@/` works as it is: it is always `src/`, with nothing to declare. Rewrite any other alias (`~/`, `#lib/`) as `@/…`, relative, or root-absolute (`/src/lib/utils`); `tidy` names each import that still uses one. udone reads no `tsconfig.json`. Code shared with another app becomes a `file:` local package |
+| `resolve.alias`, tsconfig `paths` | `@/` works as it is: it is always `src/`, with nothing to declare. Rewrite any other alias (`~/`, `#lib/`) as `@/…`, relative, or root-absolute (`/src/lib/utils`); `tidy` names each import that still uses one. udone reads no `tsconfig.json` |
 | `resolve.dedupe` | nothing: udone allows one version of each package |
 | `public/` | none. Move each file beside the module that uses it, and import it (`import logo from "./logo.svg"`) or name it with `new URL("./logo.svg", import.meta.url)`. Only files a browser or crawler asks for by a fixed URL (`favicon.ico`, `robots.txt`, `.well-known/`) go beside `index.html`; any other file there, such as `manifest.webmanifest` or a sitemap, must be named by `index.html` (`<link rel="manifest">`) or by `robots.txt` (`Sitemap:`) |
-| tests beside modules | stay: udone leaves them out of `dist` and `dev`, and `tidy` does not read their imports. Run them as before; declare the packages only tests import in `devDependencies` (`"@std/assert": "jsr:^1"`), so `udone check` finds their types |
+| tests beside modules | stay: udone leaves them out of `dist` and `dev`, and `tidy` does not read their imports. Run them as before; declare the npm packages only tests import in `devDependencies` (`"@testing-library/react": "^16"`), so `udone check` finds their types |
 | `base` | nothing: `build` writes relative URLs, for any base path |
 | `build.rollupOptions`, `manualChunks`, `build.target` | nothing to move; `udone check -browsers` says which browsers the app needs |
 | a Vite plugin of the app's own | see step 3 |
@@ -55,13 +55,10 @@ Read these before changing anything, and list what each says:
 | `deno.json` | `package.json` `dependencies` |
 |---|---|
 | `"x": "npm:x@^1.2"` | `"x": "^1.2"` |
-| `"@s/n": "jsr:@s/n@^0.3"` | `"@s/n": "jsr:^0.3"` |
-| `"@app/lib": "../packages/lib/mod.ts"` | `"@app/lib": "file:../packages/lib"`, and in `packages/lib/package.json` a `name` and `"exports": "./mod.ts"` |
-| test-only imports (`@std/assert`) | `devDependencies` too, as above; keep them in `deno.json` while the tests run under Deno |
+| test-only `npm:` imports | `devDependencies`, as above; keep them in `deno.json` while the tests run under Deno |
 
-A local package (`file:`) is compiled like `src`. Its own npm and JSR
-dependencies resolve with the app's, one version per name; declare them in
-its `package.json`, and `tidy` adds them to the app's.
+udone takes packages from npm only. A `jsr:` import, or a path to code outside
+the app's directory, does not move: report it (step 5).
 
 ## 3. Plugins of the app's own
 
@@ -116,7 +113,8 @@ them:
 - Two versions of one package.
 - A package that must run its install script.
 - Node's built-in modules imported by browser code.
-- Style sheets, CSS modules or assets inside a local package.
+- A package from JSR (`jsr:`), and code the app imports from outside its own
+  directory, such as a relative path in `deno.json`'s `imports`.
 - `Deno.*` in tests: `udone check` does not know Deno's types, so it reports
   them; the tests still run under `deno test`.
 
