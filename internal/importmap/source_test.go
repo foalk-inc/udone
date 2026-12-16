@@ -25,6 +25,7 @@ func TestEntries(t *testing.T) {
 		"none":    {page: `<p>hi</p>`, wantErr: "no <script"},
 		"outside": {page: `<script type="module" src="/../x.ts"></script>`, wantErr: "not a file of the app"},
 		"no file": {page: `<script type="module" src="/src"></script>`, wantErr: "not a file of the app"},
+		"a test":  {page: `<script type="module" src="/src/a_test.ts"></script>`, wantErr: "which is a test"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
