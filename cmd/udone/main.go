@@ -630,7 +630,6 @@ func tailwindPin(ctx context.Context, releases string, declared npm.Manifest, pa
 	return tailwind.PinFor(ctx, releases, packages, record.Tailwind)
 }
 
-// warn tells the user what in the app makes its page slow.
 // maxLeftOut is how many of the names build left out it prints.
 const maxLeftOut = 8
 
@@ -644,6 +643,7 @@ func leftOutNote(leftOut []string) string {
 	return "left out, as the page does not refer to them: " + names
 }
 
+// warn tells the user what in the app makes its page slow.
 func warn(slow []importmap.Slow) {
 	for _, s := range slow {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", s)
