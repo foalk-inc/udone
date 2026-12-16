@@ -1,14 +1,21 @@
 package dev
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -52,7 +59,7 @@ func TestServe_Tests(t *testing.T) {
 		"index.html":         `<html><!-- importmap --><script type="module" src="/src/main.ts"></script></html>`,
 		"src/main.ts":        `export const main = 1;`,
 		"src/a_test.ts":      `import { test } from "udone:test"; import { hello } from "greet"; import "./fake_test.ts"; test("hi", () => { hello(); });`,
-		"src/fake_test.ts":   `export const fake = 1;`,
+		"src/fake_test.ts":   `export const fake = 1; export const hot = import.meta.hot;`,
 		"src/broken_test.ts": `import "missing";`,
 	})
 	files := []string{"src/a_test.ts", "src/broken_test.ts", "src/fake_test.ts"}
@@ -62,9 +69,10 @@ func TestServe_Tests(t *testing.T) {
 	require.NoError(t, err)
 	cache := t.TempDir()
 	served := make(chan error, 1)
+	c := &fakeCompiler{c: jsx.Compiler{}}
 	go func() {
 		served <- Serve(ctx, ln, Options{
-			Compiler: jsx.Compiler{}, Fetcher: npmtest.Client(t, ""), AppDir: app, CacheDir: cache, PkgDir: filepath.Join(cache, "tree"),
+			Compiler: c, Fetcher: npmtest.Client(t, ""), AppDir: app, CacheDir: cache, PkgDir: filepath.Join(cache, "tree"),
 			LockID: "lock-1", Packages: []npm.Package{greet}, Declared: npm.Manifest{DevDependencies: map[string]string{"greet": "^1.0.0"}},
 			Log:   slog.New(slog.DiscardHandler),
 			Tests: &Tests{Files: files, Report: got.add, Ready: func() { close(ready) }},
@@ -76,6 +84,7 @@ func TestServe_Tests(t *testing.T) {
 		require.NoError(t, err)
 	}
 	base := "http://" + ln.Addr().String()
+	walked := c.compiled.Load()
 
 	status, _, page := testGet(t, ctx, base+PagePath+"?file=src/a_test.ts&run=hi")
 	assert.Equal(t, 200, status)
@@ -91,6 +100,12 @@ func TestServe_Tests(t *testing.T) {
 	status, _, code := testGet(t, ctx, base+"/src/a_test.ts")
 	assert.Equal(t, 200, status, code)
 	assert.Contains(t, code, `"./fake_test.ts"`, "a test may import a helper named as a test")
+	status, _, code = testGet(t, ctx, base+"/src/fake_test.ts")
+	assert.Equal(t, 200, status, code)
+	assert.NotContains(t, code, "/@udone/client", "a test is not hot: its page needs no HMR client")
+	status, _, _ = testGet(t, ctx, base+"/src/a_test.ts")
+	assert.Equal(t, 200, status)
+	assert.Equal(t, walked, c.compiled.Load(), "the pages get the walk's compiles")
 
 	status, _, _ = testGet(t, ctx, base+PagePath+"?file=src/main.ts")
 	assert.Equal(t, 404, status, "only a test has a page")
@@ -150,4 +165,118 @@ func TestServe_Tests_NotServedByDev(t *testing.T) {
 	assert.True(t, s.servesTest("src/a_test.ts"))
 	assert.False(t, s.servesTest("src/b_test.ts"), "not one udone test found")
 	assert.False(t, s.servesTest("src/a.ts"))
+}
+
+// blockingCompiler compiles once release is closed, under the context it
+// was given, and counts the files it was given.
+type blockingCompiler struct {
+	release  chan struct{}
+	compiled atomic.Int32
+	ctxErr   atomic.Value // what the last compile's context said when it ended
+}
+
+func (b *blockingCompiler) Compile(ctx context.Context, name string, source []byte) (string, error) {
+	b.compiled.Add(1)
+	<-b.release
+	b.ctxErr.Store(fmt.Sprint(ctx.Err()))
+	return name + ":" + string(source), nil
+}
+
+func TestCompileOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := &blockingCompiler{release: make(chan struct{})}
+		o := newCompileOnce(t.Context(), b)
+		gaveUp, giveUp := context.WithCancel(t.Context())
+		first := make(chan error, 1)
+		go func() {
+			_, err := o.Compile(gaveUp, "a.ts", []byte("a"))
+			first <- err
+		}()
+		synctest.Wait() // the page that gives up asked first
+		second := make(chan string, 1)
+		go func() {
+			code, err := o.Compile(t.Context(), "a.ts", []byte("a"))
+			assert.NoError(t, err)
+			second <- code
+		}()
+		synctest.Wait()
+
+		giveUp()
+		assert.ErrorIs(t, <-first, context.Canceled, "a page that gives up stops waiting")
+		close(b.release)
+		assert.Equal(t, "a.ts:a", <-second, "and the page that waits gets the compile")
+		assert.Equal(t, "<nil>", b.ctxErr.Load(), "which the page that gave up did not cancel")
+		assert.Equal(t, int32(1), b.compiled.Load(), "both asked for one compile")
+
+		code, err := o.Compile(t.Context(), "a.ts", []byte("a"))
+		require.NoError(t, err)
+		assert.Equal(t, "a.ts:a", code)
+		assert.Equal(t, int32(1), b.compiled.Load(), "a file compiled is not compiled again")
+
+		code, err = o.Compile(t.Context(), "a.ts", []byte("b"))
+		require.NoError(t, err)
+		assert.Equal(t, "a.ts:b", code)
+		code, err = o.Compile(t.Context(), "b.ts", []byte("b"))
+		require.NoError(t, err)
+		assert.Equal(t, "b.ts:b", code)
+		assert.Equal(t, int32(3), b.compiled.Load(), "another content, or another name, is another compile")
+	})
+}
+
+func TestFailures_Abandoned(t *testing.T) {
+	deadline, cancelDeadline := context.WithDeadline(t.Context(), time.Now())
+	defer cancelDeadline()
+	closed, closeConn := context.WithCancel(t.Context())
+	closeConn()
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	tests := map[string]struct {
+		reqCtx    context.Context
+		serverCtx context.Context
+		answer    bool
+		want      string
+	}{
+		"browser closed the connection": {reqCtx: closed, serverCtx: t.Context(), want: "why=\"the browser closed the connection\""},
+		"timed out":                     {reqCtx: deadline, serverCtx: t.Context(), want: "why=\"timed out\""},
+		"answered before":               {reqCtx: closed, serverCtx: t.Context(), answer: true},
+		"waiting":                       {reqCtx: t.Context(), serverCtx: t.Context()},
+		"server stopping":               {reqCtx: closed, serverCtx: stopped},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var logged bytes.Buffer
+			f := &failures{ResponseWriter: httptest.NewRecorder(), log: slog.New(slog.NewTextHandler(&logged, nil)), path: "/src/a.ts"}
+			r := httptest.NewRequestWithContext(tt.reqCtx, http.MethodGet, "/src/a.ts", nil)
+			if tt.answer {
+				_, err := f.Write([]byte("ok"))
+				require.NoError(t, err)
+			}
+
+			f.abandoned(tt.serverCtx, r, time.Now())
+
+			if tt.want == "" {
+				assert.Empty(t, logged.String())
+				return
+			}
+			assert.Contains(t, logged.String(), `msg="request abandoned" path=/src/a.ts`)
+			assert.Contains(t, logged.String(), tt.want)
+		})
+	}
+}
+
+// brokenWriter is a response whose connection has gone.
+type brokenWriter struct{ *httptest.ResponseRecorder }
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("connection reset") }
+
+func TestFailures_CutShort(t *testing.T) {
+	var logged bytes.Buffer
+	f := &failures{ResponseWriter: brokenWriter{httptest.NewRecorder()}, log: slog.New(slog.NewTextHandler(&logged, nil)), path: "/src/a.ts"}
+
+	_, err := f.Write([]byte("export"))
+	assert.Error(t, err)
+	_, err = f.Write([]byte(" const a = 1;"))
+	assert.Error(t, err)
+
+	assert.Equal(t, 1, strings.Count(logged.String(), `msg="answer cut short" path=/src/a.ts err="connection reset"`), logged.String())
 }
