@@ -66,12 +66,10 @@ func (j sheetJoiner) join(name string) (css []byte, hoisted string, err error) {
 // written at name: minified, with the package's sheets it @imports joined in
 // and each url() rebased to name the package's file as before. Each sheet is
 // read from the package tree and checked against the hash the record gives
-// it, as join checks them; hoisted is as join gives it.
+// it, as join checks them; hoisted is as join gives it. The record must list
+// the sheet, as copyApp checks before it links one.
 func (j sheetJoiner) joinPackage(specifier, name string) (css []byte, hoisted string, err error) {
-	file, _, ok := j.made.Style(specifier)
-	if !ok {
-		return nil, "", fmt.Errorf("the app imports %q, which js.importmap.json does not list as a style sheet; run udone tidy", specifier)
-	}
+	file, _, _ := j.made.Style(specifier)
 	return j.joined(file, hostedSheetNamespace, name)
 }
 
