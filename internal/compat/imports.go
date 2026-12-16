@@ -193,6 +193,25 @@ var compiledExts = []string{".tsx", ".ts", ".jsx"}
 // not.
 var moduleExts = append([]string{".js", ".mjs"}, compiledExts...)
 
+// testSuffixes end the name of a test module before its extension: a_test.ts
+// as Deno names tests, a.test.tsx and a.spec.ts as Vitest and Jest do.
+var testSuffixes = []string{"_test", ".test", ".spec"}
+
+// IsTest reports whether a slash-separated path relative to the app directory
+// is a test module below src. Another tool runs it; it is not the app, so it
+// is neither built nor served, and the app may not import it.
+func IsTest(slashRel string) bool {
+	if !strings.HasPrefix(slashRel, "src/") {
+		return false
+	}
+	ext := path.Ext(slashRel)
+	if !slices.Contains(moduleExts, ext) {
+		return false
+	}
+	stem := strings.TrimSuffix(path.Base(slashRel), ext)
+	return slices.ContainsFunc(testSuffixes, func(suffix string) bool { return strings.HasSuffix(stem, suffix) })
+}
+
 // Rewrite points the imports in code, the compiled module of the app file
 // named file, at the files they mean, a style sheet's at the module
 // StyleModule writes beside it; minify says to print the result minified. An
@@ -248,6 +267,9 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 				if !strings.HasPrefix(filepath.ToSlash(inApp), "src/") {
 					return asWritten, fmt.Errorf("imports %q, which is outside src: only what is under src is served", args.Path)
 				}
+				if IsTest(filepath.ToSlash(inApp)) {
+					return asWritten, fmt.Errorf("imports %q, which is a test: tests are not part of the app", args.Path)
+				}
 				specifier := filepath.ToSlash(rel)
 				if !strings.HasPrefix(specifier, "../") {
 					specifier = "./" + specifier
@@ -294,11 +316,11 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 	return string(result.OutputFiles[0].Contents), nil
 }
 
-// bare reports whether specifier names a package, as it does unless an alias
-// or a package's own name maps it: not a path, a URL, or one of the "imports"
-// of package.json (#name).
+// bare reports whether specifier names a package, as it does unless a
+// package's own name maps it: not a path, an import from src (@/), a URL, or
+// one of the "imports" of package.json (#name).
 func bare(specifier string) bool {
-	return specifier != "" && !strings.ContainsAny(specifier[:1], "./#") && !strings.Contains(specifier, ":")
+	return specifier != "" && !strings.HasPrefix(specifier, "@/") && !strings.ContainsAny(specifier[:1], "./#") && !strings.Contains(specifier, ":")
 }
 
 // selfReferencing reports whether the package.json nearest dir, up to the app

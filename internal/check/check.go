@@ -183,9 +183,8 @@ func envTypes(plugins []string) string {
 // tsconfigFor is the tsconfig.json for the app at app, as udone compiles it.
 func tsconfigFor(c Config, app string) (string, error) {
 	options := compilerOptions(c.JSXImportSource)
-	// An import that starts with / starts at the app's root, as dev and
-	// build take it.
-	paths := map[string][]string{"/*": {filepath.ToSlash(app) + "/*"}}
+	// The app's imports lead where dev and build take them.
+	paths := compat.Paths(app)
 	if slices.Contains(c.Plugins, importmap.PreactCompatPlugin) {
 		maps.Copy(paths, compatPaths(c, app))
 	}

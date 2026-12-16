@@ -116,7 +116,7 @@ func (b *bundled) covers(made *importmap.Map) bool {
 // writes.
 //
 // One entry is written where its own module would be: src/main.tsx as
-// src/main.js. Several entries are joined in @udone/app.js, and each one's
+// src/main.js. Several entries are joined in udone/app.js, and each one's
 // own file only imports it: modules run once, in the order of the entries.
 // The join starts each entry with import(), so that, as with separate
 // scripts, one that awaits at the top or throws does not hold up the next.
@@ -181,7 +181,11 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		return nil, err
 	}
 	made.styles = styles
-	code := dynamicStyleImport.ReplaceAllString(string(result.OutputFiles[0].Contents), "Promise.resolve({})")
+	code, err := shareImports(string(result.OutputFiles[0].Contents), options)
+	if err != nil {
+		return nil, err
+	}
+	code = dynamicStyleImport.ReplaceAllString(code, "Promise.resolve({})")
 	code = relativePaths(code, path.Dir(script))
 	made.script = contentName(script, code)
 	made.files[made.script] = code
@@ -217,7 +221,7 @@ func appModules(ctx context.Context, c compiler, loads bool, env viteenv.Env, ap
 		b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: joinNamespace}, func(api.OnLoadArgs) (api.OnLoadResult, error) {
 			var code strings.Builder
 			for _, entry := range entries {
-				quoted, _ := json.Marshal("./" + entry)
+				quoted, _ := json.Marshal(href(entry))
 				code.WriteString(`import(` + string(quoted) + `).catch(reportError);` + "\n")
 			}
 			joined := code.String()
@@ -247,6 +251,8 @@ func appModules(ctx context.Context, c compiler, loads bool, env viteenv.Env, ap
 					mu.Lock()
 					made.imports[args.Path] = true
 					mu.Unlock()
+					// Marked, for shareImports to find.
+					return api.OnResolveResult{Path: packageMark + args.Path, External: true}, nil
 				}
 				return api.OnResolveResult{Path: args.Path, External: true}, nil
 			}
@@ -258,6 +264,9 @@ func appModules(ctx context.Context, c compiler, loads bool, env viteenv.Env, ap
 			rel, with := filepath.ToSlash(rel), len(args.With) > 0
 			if !strings.HasPrefix(rel, "src/") {
 				return api.OnResolveResult{}, fmt.Errorf("%s imports %q, which is outside src: only what is under src is served", importer, args.Path)
+			}
+			if compat.IsTest(rel) {
+				return api.OnResolveResult{}, fmt.Errorf("%s imports %q, which is a test: tests are not part of the app", importer, args.Path)
 			}
 			switch {
 			case with:

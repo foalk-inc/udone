@@ -14,6 +14,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +24,7 @@ import (
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/experimental"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 )
 
@@ -104,7 +107,7 @@ func (h *Helper) compileModule() error {
 	h.log.Debug("wasm loaded", "took", time.Since(start).Round(time.Millisecond))
 	h.runtime, h.cache, h.module = runtime, cache, module
 	if cache != nil {
-		// not actionable: without it, a quick Resolve uses the interpreter
+		// not actionable: without it, only a cache with another module's marker falls back to the interpreter
 		_ = os.WriteFile(h.cachedMark(), nil, 0o644)
 	}
 	return nil
@@ -117,13 +120,67 @@ func (h *Helper) cachedMark() string {
 }
 
 // machineCodeCached tells whether the machine code of the module has been
-// cached, and so loads soon.
+// cached for this wazero version and platform, and so loads soon.
+//
+// A cache directory without any .cached marker (for example, a copied cache
+// directory) still counts as cached when wazero's directory already holds a
+// compiled entry; loading it then writes this module's marker. A marker for
+// another module ID without this module's marker means this binary has not
+// been compiled yet.
 func (h *Helper) machineCodeCached() bool {
-	if h.cacheDir == "" {
+	if h.cacheDir == "" || !h.hasWazeroCacheEntry() {
 		return false
 	}
-	_, err := os.Stat(h.cachedMark())
-	return err == nil
+	entries, err := os.ReadDir(h.cacheDir)
+	if err != nil {
+		return false
+	}
+	want := h.id + ".cached"
+	hasOther := false
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".cached") {
+			continue
+		}
+		if e.Name() == want {
+			return true
+		}
+		hasOther = true
+	}
+	return !hasOther
+}
+
+// wazeroCacheDir is the version- and platform-specific directory wazero writes
+// compiled modules into.
+func (h *Helper) wazeroCacheDir() string {
+	ver := "dev"
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, dep := range info.Deps {
+			if dep.Path == "github.com/tetratelabs/wazero" && dep.Version != "" && dep.Version != "(devel)" {
+				ver = dep.Version
+				break
+			}
+		}
+	}
+	return filepath.Join(h.cacheDir, "wazero-"+ver+"-"+goruntime.GOARCH+"-"+goruntime.GOOS)
+}
+
+// hasWazeroCacheEntry reports whether wazero's compilation cache directory
+// holds at least one completed cache file (a 64-character hex filename,
+// ignoring in-progress .tmp files).
+func (h *Helper) hasWazeroCacheEntry() bool {
+	entries, err := os.ReadDir(h.wazeroCacheDir())
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() || len(e.Name()) != sha256.Size*2 {
+			continue
+		}
+		if _, err := hex.DecodeString(e.Name()); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // loadQuick readies the module for the interpreter, once.
@@ -168,7 +225,9 @@ func compile(ctx context.Context, runtime wazero.Runtime, binary []byte) (wazero
 	if _, err := wasi_snapshot_preview1.Instantiate(ctx, runtime); err != nil {
 		return nil, err
 	}
-	return runtime.CompileModule(ctx, binary)
+	// wazero lowers each function on its own, so the machine code is made on
+	// every CPU; the interpreter takes no notice.
+	return runtime.CompileModule(experimental.WithCompilationWorkers(ctx, goruntime.GOMAXPROCS(0)), binary)
 }
 
 // Close stops the compile instance and releases the runtime, if they were

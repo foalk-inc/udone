@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -141,6 +142,41 @@ func TestHelper_Resolve(t *testing.T) {
 
 	assert.Contains(t, string(interpreted), `"react@19.`)
 	assert.Equal(t, string(compiled), string(interpreted), "the interpreter answers as the machine code does")
+}
+
+func TestHelper_Resolve_MissingMarker(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	path, _ := wasmtest.Paths(t)
+	binary, err := os.ReadFile(path)
+	require.NoError(t, err)
+	lock, err := os.ReadFile("../../examples/react/js.lock")
+	require.NoError(t, err)
+	request, err := json.Marshal(map[string]any{
+		"reqs":       []string{"react@^19.3.1", "react-dom@^19.3.1", "react-refresh@^0.19.0", "@types/react@^19", "@types/react-dom@^19"},
+		"frozen":     true,
+		"lock":       string(lock),
+		"packuments": map[string]any{},
+	})
+	require.NoError(t, err)
+
+	cacheDir := t.TempDir()
+	h1 := wasm.New(ctx, binary, cacheDir, slog.New(slog.DiscardHandler))
+	_, err = h1.Resolve(ctx, request, false)
+	require.NoError(t, err)
+	require.NoError(t, h1.Close(ctx))
+
+	marker := filepath.Join(cacheDir, h1.ID()+".cached")
+	require.FileExists(t, marker)
+	require.NoError(t, os.Remove(marker))
+
+	h2 := wasm.New(ctx, binary, cacheDir, slog.New(slog.DiscardHandler))
+	defer func() { assert.NoError(t, h2.Close(ctx)) }()
+
+	out, err := h2.Resolve(ctx, request, true)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), `"react@19.`)
+	assert.FileExists(t, marker)
 }
 
 func TestHelper_Resolve_NotWasm(t *testing.T) {

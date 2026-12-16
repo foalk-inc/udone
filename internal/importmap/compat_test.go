@@ -95,7 +95,7 @@ func TestMake_PackageStyleSheet(t *testing.T) {
 	}
 	assert.NotContains(t, made.Integrity, "greet@1.0.0/missing.png", "the browser does not find it either")
 	assert.NotContains(t, made.Production.Preload, "greet@1.0.0/style.css", "a style sheet is not a module")
-	head, err := made.Head("/npm/", func(path string) string { return "/@udone/" + path }, "development")
+	head, err := made.Head(func(file string) string { return "/npm/" + file }, func(path string) string { return "/@udone/" + path }, "development")
 	require.NoError(t, err)
 	assert.Contains(t, head, `"greet/style.css":"/@udone/css/greet/style.css.js"`)
 	file, integrity, ok := made.Style("greet/style.css")
@@ -139,6 +139,123 @@ func TestMake_PackageStyleSheet_Unsupported(t *testing.T) {
 			assert.ErrorContains(t, err, tt.want)
 		})
 	}
+}
+
+// A style sheet of the app that @imports a package's sheet by its specifier,
+// as bundlers let it, has the record hold that sheet as a style sheet of the
+// package, and the files it pulls in, wherever the app's sheet is reached
+// from.
+func TestMake_SheetImportsPackageSheet(t *testing.T) {
+	tests := map[string]struct {
+		files map[string]string // of the app
+	}{
+		"linked by the page": {files: map[string]string{
+			"src/main.ts":   `console.log(1);`,
+			"src/style.css": `@import "greet/style.css"; p { color: red }`,
+		}},
+		"imported by a module": {files: map[string]string{
+			"src/main.ts":   `import "./style.css";`,
+			"src/style.css": `@import url("greet/style.css") layer(base);`,
+		}},
+		"nested in a sheet a module imports": {files: map[string]string{
+			"src/main.ts":        `import "./style.css";`,
+			"src/style.css":      `@import "./base/fonts.css";`,
+			"src/base/fonts.css": `@import url(greet/style.css);`,
+		}},
+		"in a CSS module": {files: map[string]string{
+			"src/main.ts":         `import card from "./card.module.css"; console.log(card);`,
+			"src/card.module.css": `@import "greet/style.css"; .card {}`,
+		}},
+		"in a plain sheet a CSS module imports": {files: map[string]string{
+			"src/main.ts":         `import card from "./card.module.css"; console.log(card);`,
+			"src/card.module.css": `@import "./fonts.css"; .card {}`,
+			"src/fonts.css":       `@import "greet/style.css";`,
+		}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app, pkgDir := sheetApp(t, tt.files)
+			c := jsx.Compiler{ImportSource: "react"}
+
+			made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
+
+			require.NoError(t, err)
+			for _, m := range []Map{made.Map, made.Production} {
+				assert.Equal(t, []string{"greet/style.css"}, m.Styles)
+				assert.Equal(t, "greet@1.0.0/style.css", m.Imports["greet/style.css"])
+				assert.Contains(t, m.Integrity, "greet@1.0.0/style.css")
+				assert.Contains(t, m.Integrity, "greet@1.0.0/font.woff2", "the font the sheet refers to")
+			}
+		})
+	}
+}
+
+// What the browser or Tailwind loads itself is left out: a sheet beside the
+// app's of the name it @imports, and all a sheet Tailwind compiles @imports.
+func TestMake_SheetImportsPackageSheet_LeftAlone(t *testing.T) {
+	tests := map[string]struct {
+		files map[string]string // of the app
+	}{
+		"a sheet beside it": {files: map[string]string{
+			"src/main.ts":         `import "./style.css";`,
+			"src/style.css":       `@import "greet/style.css";`,
+			"src/greet/style.css": `p {}`,
+		}},
+		"in a sheet Tailwind compiles": {files: map[string]string{
+			"src/main.ts":   `import "./style.css";`,
+			"src/style.css": `@import "tailwindcss"; @import "greet/style.css";`,
+		}},
+		"in a comment": {files: map[string]string{
+			"src/main.ts":   `import "./style.css";`,
+			"src/style.css": `/* @import "greet/style.css"; */ p {}`,
+		}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app, pkgDir := sheetApp(t, tt.files)
+			c := jsx.Compiler{ImportSource: "react"}
+
+			made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
+
+			require.NoError(t, err)
+			assert.Empty(t, made.Styles)
+			assert.NotContains(t, made.Integrity, "greet@1.0.0/style.css")
+		})
+	}
+}
+
+// A sheet of a package that no locked package provides is an error, as a
+// module's import of one is.
+func TestMake_SheetImportsPackageSheet_Unlocked(t *testing.T) {
+	app, pkgDir := sheetApp(t, map[string]string{
+		"src/main.ts":   `console.log(1);`,
+		"src/style.css": `@import "other/style.css";`,
+	})
+	c := jsx.Compiler{ImportSource: "react"}
+
+	_, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
+
+	assert.EqualError(t, err, `src/style.css imports "other/style.css", which no locked package provides`)
+}
+
+// sheetApp is an app of files, besides index.html, and a package, greet,
+// with a style sheet that refers to a font.
+func sheetApp(t *testing.T, files map[string]string) (app, pkgDir string) {
+	t.Helper()
+	app, pkgDir = t.TempDir(), t.TempDir()
+	write := func(dir, name, content string) {
+		file := filepath.Join(dir, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+		require.NoError(t, os.WriteFile(file, []byte(content), 0o644))
+	}
+	write(app, "index.html", `<link rel="stylesheet" href="/src/style.css"><script type="module" src="/src/main.ts"></script>`)
+	for name, content := range files {
+		write(app, name, content)
+	}
+	write(pkgDir, "greet/package.json", `{"name": "greet", "version": "1.0.0"}`)
+	write(pkgDir, "greet/style.css", `@font-face { font-family: Greet; src: url(./font.woff2) }`)
+	write(pkgDir, "greet/font.woff2", "font")
+	return app, pkgDir
 }
 
 // A style sheet the page links is not among what the modules import, and
