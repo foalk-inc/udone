@@ -755,6 +755,9 @@ createRoot(document.body).render(<><App />{n}{all.x}</>);`,
 			got, err := importmap.WalkApp(t.Context(), c, app, entries)
 
 			require.NoError(t, err)
+			// NamedIn names a module that imports each name, any one; the two
+			// walks may meet the modules in another order.
+			want.NamedIn, got.NamedIn = nil, nil
 			assert.Equal(t, want, got, "the bundler reads the files as the compiler compiles them")
 		})
 	}
@@ -797,6 +800,19 @@ console.log(hello, "pkg", "whole", import("whole"));`
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string][]string{"pkg": {"hello"}, "whole": {"*", "other"}}, got.Names)
+}
+
+// esbuild keeps a comment in import() or require(), before the name.
+func TestReadModule_Comment(t *testing.T) {
+	app := apptest.App(t, map[string]string{"src/main.tsx": ``})
+	code := `import { hello } from "pkg";
+import { other } from "whole";
+console.log(hello, other, import(/* @vite-ignore */ "whole"), require(/* x */ "pkg"));`
+
+	got, err := importmap.ReadModule(app, "src/main.tsx", code)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]string{"pkg": {"*", "hello"}, "whole": {"*", "other"}}, got.Names)
 }
 
 func TestReadModule_Unresolved(t *testing.T) {

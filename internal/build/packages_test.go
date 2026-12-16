@@ -1,6 +1,7 @@
 package build
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -177,6 +178,68 @@ func TestJoinESModules(t *testing.T) {
 				assert.NotContains(t, codes, f)
 			}
 			assert.Contains(t, string(codes["a@1.0.0/index.js"]), tt.entry)
+		})
+	}
+}
+
+// A barrel's wrapper holds the files only it reaches, so the page loads one
+// module for the names it imports. The entry it replaces is not loaded.
+func TestJoinESModules_Barrel(t *testing.T) {
+	codes := map[string]string{
+		"icons@1.0.0/a.js":      `import{make}from"./make.js";export default make("a");`,
+		"icons@1.0.0/b.js":      `import{make}from"./make.js";export default make("b");`,
+		"icons@1.0.0/make.js":   `import{shared}from"./shared.js";export const make=n=>n+shared;`,
+		"icons@1.0.0/shared.js": `export const shared=1;`,
+		"icons@1.0.0/other.js":  `import{shared}from"./shared.js";export const other=shared;`,
+	}
+	tests := map[string]struct {
+		module  string
+		imports map[string]string
+		want    []string // the files joined to the wrapper
+		holds   []string // what the wrapper holds
+		names   map[string]string
+	}{
+		"the files only it reaches": {
+			module:  `export{default as A}from"udone:icons/a.js";`,
+			imports: map[string]string{"icons": "icons@1.0.0/index.js", "udone:icons/a.js": "icons@1.0.0/a.js"},
+			want:    []string{"icons@1.0.0/a.js", "icons@1.0.0/make.js", "icons@1.0.0/shared.js"},
+			holds:   []string{`"a"`},
+			names:   map[string]string{"icons": "icons@1.0.0/index.js"},
+		},
+		"a file another module reaches by a specifier": {
+			module: `export{default as A}from"udone:icons/a.js";`,
+			imports: map[string]string{
+				"icons": "icons@1.0.0/index.js", "udone:icons/a.js": "icons@1.0.0/a.js", "icons/other": "icons@1.0.0/other.js",
+			},
+			want:  []string{"icons@1.0.0/a.js", "icons@1.0.0/make.js"},
+			holds: []string{`"a"`, `from"udone:icons/shared.js"`},
+			names: map[string]string{
+				"icons": "icons@1.0.0/index.js", "icons/other": "icons@1.0.0/other.js", "udone:icons/shared.js": "icons@1.0.0/shared.js",
+			},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			files := map[string][]byte{}
+			made := &importmap.Map{
+				Imports:   maps.Clone(tt.imports),
+				Integrity: map[string]string{},
+				Barrels:   map[string]importmap.Barrel{"icons": {Names: []string{"A"}, Module: tt.module}},
+			}
+			for file, code := range codes {
+				files[file] = []byte(code)
+				made.Integrity[file] = ""
+			}
+
+			removed, err := joinESModules(files, made)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, removed)
+			for _, want := range tt.holds {
+				assert.Contains(t, made.Barrels["icons"].Module, want)
+			}
+			assert.NotContains(t, made.Barrels["icons"].Module, `"b"`, "the app does not import B")
+			assert.Equal(t, tt.names, made.Imports)
 		})
 	}
 }
