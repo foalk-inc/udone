@@ -51,8 +51,9 @@ func barrelBytes(count int, own string) int {
 }
 
 func TestMake_Slow(t *testing.T) {
-	widget := func(t *testing.T) npm.Package {
-		p, _ := npmtest.Package(t, "widget", "1.0.0", map[string]string{
+	widget := func(tb testing.TB) npm.Package {
+		tb.Helper()
+		p, _ := npmtest.Package(tb, "widget", "1.0.0", map[string]string{
 			"package.json": `{"name":"widget","version":"1.0.0","type":"module","main":"index.js"}`,
 			"index.js":     `import { I1 } from "icons"; export const widget = I1;`,
 		})

@@ -4,12 +4,17 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
+	"os"
 	"path/filepath"
 
 	"github.com/foalk-inc/udone/internal/baseline"
+	"github.com/foalk-inc/udone/internal/tailwind"
 
 	"github.com/foalk-inc/udone/internal/tsgo/bundled"
+	"github.com/foalk-inc/udone/internal/tsgo/compiler"
 	"github.com/foalk-inc/udone/internal/tsgo/ls"
+	"github.com/foalk-inc/udone/internal/tsgo/ls/lsconv"
 	"github.com/foalk-inc/udone/internal/tsgo/lsp"
 	"github.com/foalk-inc/udone/internal/tsgo/lsp/lsproto"
 )
@@ -20,8 +25,9 @@ import (
 // and udone's options in place of the app's tsconfig.json, so the app needs
 // no file for it. With c.Features, a hover over a feature of the web platform
 // also shows its Baseline, as caniuse.com does, and a completion of one notes
-// it when the feature is not yet widely available. logs gets the server's own
-// log.
+// it when the feature is not yet widely available. The app's style sheets and
+// index.html, which TypeScript does not read, get the same hover over their
+// CSS and HTML. logs gets the server's own log.
 func Serve(ctx context.Context, c Config, in io.Reader, out, logs io.Writer) error {
 	app := filepath.ToSlash(c.AppDir)
 	// The server looks for tsconfig.json; udone's stands in for the app's,
@@ -29,6 +35,15 @@ func Serve(ctx context.Context, c Config, in io.Reader, out, logs io.Writer) err
 	fs, err := appFS(c, app, "tsconfig.json")
 	if err != nil {
 		return err
+	}
+	docs := &documents{
+		app:      app,
+		features: c.Features,
+		tailwind: func(name string) bool {
+			tracked, err := tailwind.TrackedSheets(os.DirFS(c.AppDir))
+			return err == nil && tracked[name] // unreadable: read as plain CSS, for a hover alone
+		},
+		text: map[lsproto.DocumentUri]string{},
 	}
 	s := lsp.NewServer(&lsp.ServerOptions{
 		In:                 lsp.ToReader(in),
@@ -50,7 +65,26 @@ func Serve(ctx context.Context, c Config, in io.Reader, out, logs io.Writer) err
 				FeatureCompletions(ctx, languageService.GetProgram(), file, pos, items, c.Features)
 			}
 		},
+		Document: docs.handle,
 	})
+	docs.requirements = func(ctx context.Context) ([]baseline.Requirement, error) {
+		// The server's own program, with what the editor has not saved.
+		var program *compiler.Program
+		if file, ok, err := sourceFile(c.AppDir); err != nil {
+			return nil, err
+		} else if ok {
+			languageService, err := s.Session().GetLanguageService(ctx, lsconv.FileNameToDocumentURI(file))
+			if err != nil {
+				return nil, err
+			}
+			program = languageService.GetProgram()
+		}
+		uses, needed, err := appUses(ctx, program, c)
+		if err != nil {
+			return nil, err
+		}
+		return c.Features.Requirements(append(uses, needed...))
+	}
 	err = s.Run(ctx)
 	// At the editor's exit the server stops its own work, as a cancellation;
 	// so does the end of the editor's input. Neither is a failure.
@@ -75,4 +109,28 @@ func featureHover(ctx context.Context, languageService *ls.LanguageService, para
 		return ""
 	}
 	return d.Hover(s)
+}
+
+// sourceFile is a module of the app's source under src, as a path with
+// slashes, if it has one: any, for the program the language server holds
+// for the app.
+func sourceFile(appDir string) (string, bool, error) {
+	var found string
+	err := filepath.WalkDir(filepath.Join(appDir, "src"), func(path string, entry fs.DirEntry, err error) error {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return fs.SkipAll
+		case err != nil:
+			return err
+		case entry.IsDir():
+			return nil
+		}
+		switch filepath.Ext(path) {
+		case ".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs":
+			found = filepath.ToSlash(path)
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return found, found != "", err
 }

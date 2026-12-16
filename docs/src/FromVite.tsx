@@ -10,7 +10,7 @@ export default function FromVite() {
     <>
       <p>
         udone runs a Vite app's <code>index.html</code> and <code>src</code> as they are: TSX, CSS
-        imports, CSS modules, aliases in <code>tsconfig.json</code>, and{" "}
+        imports, CSS modules, and{" "}
         <code>import.meta.env</code> with the <code>vite-env</code> plugin. Moving one takes a few
         steps, and udone says each one when it is missing.
       </p>
@@ -29,6 +29,13 @@ export default function FromVite() {
         <code>vite-plugin-solid</code>, are not fetched: udone does their work. <code>tidy</code>{" "}
         names them, for you to take out of <code>package.json</code> when the app is done with Vite.
       </p>
+      <p>
+        <code>@/</code> is <code>src/</code>, as shadcn/ui writes it, with nothing to declare:{" "}
+        <code>@/lib/utils</code> works as it is. udone reads no other alias; <code>tidy</code>{" "}
+        names each import through one, such as <code>~/lib/utils</code>, to write as{" "}
+        <code>@/lib/utils</code>. udone reads no <code>tsconfig.json</code>, so its{" "}
+        <code>paths</code> change nothing; keep the file for other tools if you like.
+      </p>
 
       <h2>2. Mark where the import map goes</h2>
       <p>
@@ -39,15 +46,19 @@ export default function FromVite() {
 
       <h2>3. Move what is in public</h2>
       <p>
-        Vite serves <code>public/vite.svg</code> at <code>/vite.svg</code>. udone serves the app's
-        directory as it is, so move such files beside <code>index.html</code>, or change the URLs to
-        name <code>/public/</code>.
+        udone has no <code>public</code> directory. Move an image beside the module that uses it
+        and import it, or into a folder named for what it holds, such as <code>src/brand/</code>,
+        that exports it: <code>new URL("./logo.svg", import.meta.url).href</code>. Files asked for
+        by a fixed URL, such as <code>favicon.ico</code> and <code>robots.txt</code>, go beside{" "}
+        <code>index.html</code>.
       </p>
 
       <h2>What stays behind</h2>
       <p>
         <code>vite.config.*</code> is not read, and neither it nor another package manager's
-        lockfile goes into the build or to the browser. A Vite plugin with no udone plugin that does
+        lockfile goes into the build or to the browser. A <code>server.proxy</code> moves to{" "}
+        <code>udone.proxy</code> in <code>package.json</code>, in the same form: see{" "}
+        <a href="/dev-server">Dev server</a>. A Vite plugin with no udone plugin that does
         its work does not move; <a href="/plugins">Plugins</a> lists what udone has, and{" "}
         <a href="/scope">What udone does</a> what it does not do.
       </p>

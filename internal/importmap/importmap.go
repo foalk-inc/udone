@@ -33,6 +33,15 @@ type compiler interface {
 	Compile(ctx context.Context, name string, source []byte) (string, error)
 }
 
+// esbuildCompiler is a compiler that is esbuild's own transform, as
+// jsx.Compiler is: WalkApp lets the bundler read the files with what Walk
+// sets, rather than compile each and parse what comes out, which parses it
+// twice. Walk returns, by specifier, the names the compiled code may import
+// beyond what the bundler's does.
+type esbuildCompiler interface {
+	Walk(o *api.BuildOptions) map[string][]string
+}
+
 // Record is js.importmap.json. Files are written as "name@version/path", which
 // is the same below the local prefix and below the CDN. dev and the dev
 // server use the embedded Map; build uses Production.
@@ -82,8 +91,9 @@ type Map struct {
 	Relative []string `json:"relative,omitempty"`
 	// Styles lists, sorted, the specifiers in Imports whose file is a style
 	// sheet, as "react-day-picker/style.css", which the app imports as
-	// bundlers let it. The import map sends each to a module that adds the
-	// sheet to the page, at StylePath.
+	// bundlers let it, or a style sheet of the app @imports. The import map
+	// sends each to a module that adds the sheet to the page, at StylePath;
+	// Sheet points the app's @import at the file.
 	Styles []string `json:"styles,omitempty"`
 	// Preload, in the production map only, lists, sorted, the ES module files
 	// its entries reach through static imports. A page can declare them up
@@ -148,15 +158,15 @@ func processShim(nodeEnv string) string {
 	return `<script>globalThis.process = { env: { NODE_ENV: "` + nodeEnv + `" } };</script>`
 }
 
-// Head is what index.html gets in place of <!-- importmap -->: the import map
-// with every package file below prefix and the process shim if a package needs
-// it, with nodeEnv as its NODE_ENV. The CommonJS specifiers point at their
-// Wrapper, and the barrels at theirs: udone gives the URL of each of udone's
-// own files from its path below them, such as WrapperPath.
-func (r *Map) Head(prefix string, udone func(path string) string, nodeEnv string) (string, error) {
+// Head is what index.html gets in place of <!-- importmap -->: the import map,
+// with the URL url gives each package file, and the process shim if a package
+// needs it, with nodeEnv as its NODE_ENV. The CommonJS specifiers point at
+// their Wrapper, and the barrels at theirs: udone gives the URL of each of
+// udone's own files from its path below them, such as WrapperPath.
+func (r *Map) Head(url func(file string) string, udone func(path string) string, nodeEnv string) (string, error) {
 	imports, integrity := map[string]string{}, map[string]string{}
 	for specifier, file := range r.Imports {
-		imports[specifier] = prefix + file
+		imports[specifier] = url(file)
 	}
 	for _, specifier := range r.CommonJS {
 		imports[specifier] = udone(WrapperPath(specifier))
@@ -168,22 +178,33 @@ func (r *Map) Head(prefix string, udone func(path string) string, nodeEnv string
 		imports[specifier] = udone(StylePath(specifier))
 	}
 	for written, file := range r.Redirects {
-		imports[prefix+written] = prefix + file
+		imports[url(written)] = url(file)
 	}
 	// After the redirects: an import map does not map the URL it maps to
 	// again, so one that names a relative CommonJS file goes to its wrapper.
 	for _, file := range r.Relative {
 		for written, to := range r.Redirects {
 			if to == file {
-				imports[prefix+written] = udone(WrapperPath(file))
+				imports[url(written)] = udone(WrapperPath(file))
 			}
 		}
-		imports[prefix+file] = udone(WrapperPath(file))
+		imports[url(file)] = udone(WrapperPath(file))
 	}
 	for file, hash := range r.Integrity {
-		integrity[prefix+file] = hash
+		// The browser checks an import map's integrity only when it fetches
+		// a module. An asset, such as a font a package's style sheet names,
+		// loads as no module: a package's import of one as a module is an
+		// error of Make. Its hash is for build, which checks the file
+		// against it before it writes it.
+		if !compat.IsAsset(file) {
+			integrity[url(file)] = hash
+		}
 	}
-	mapJSON, err := json.Marshal(map[string]any{"imports": imports, "integrity": integrity})
+	page := map[string]any{"imports": imports}
+	if len(integrity) > 0 {
+		page["integrity"] = integrity
+	}
+	mapJSON, err := json.Marshal(page)
 	if err != nil {
 		return "", err
 	}
@@ -258,6 +279,10 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	if err != nil {
 		return nil, err
 	}
+	sheets, err := sheetEntries(appDir)
+	if err != nil {
+		return nil, err
+	}
 	type found struct {
 		barrel *Barrel
 		entry  string
@@ -267,17 +292,18 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	barrels := map[string]found{}       // by specifier; a nil barrel loads as it is
 	fromPackages := map[string]string{} // by specifier, a package that imports it
 	result := api.Build(api.BuildOptions{
-		EntryPoints:   starts,
-		AbsWorkingDir: pkgDir,
-		NodePaths:     []string{pkgDir},
-		Bundle:        true, Write: false, Metafile: true, Outdir: "unused",
+		EntryPoints:         starts,
+		EntryPointsAdvanced: sheets,
+		AbsWorkingDir:       pkgDir,
+		NodePaths:           []string{pkgDir},
+		Bundle:              true, Write: false, Metafile: true, Outdir: "unused",
 		Platform: api.PlatformBrowser, Format: api.FormatESModule,
 		Conditions: conditions, Define: define,
 		Loader:      assetLoaders(),
 		TsconfigRaw: compat.Tsconfig(appDir),
 		Plugins: []api.Plugin{{Name: "compiled", Setup: func(b api.PluginBuild) {
 			resolveApp := compat.Resolver(b, appDir)
-			styleSheetsAlone(b, pkgDir)
+			styleSheetsAlone(b, appDir, pkgDir)
 			if slices.Contains(plugins, PreactCompatPlugin) {
 				b.OnResolve(api.OnResolveOptions{Filter: compatFilter}, toPreactCompat(b))
 			}
@@ -285,7 +311,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 				if compat.Probing(args) {
 					return api.OnResolveResult{}, nil
 				}
-				// An alias of tsconfig.json names a file of the app, not a package.
+				// A package.json that names itself makes a bare specifier a file of the app.
 				if relPkg, err := filepath.Rel(pkgDir, args.Importer); err != nil || !filepath.IsLocal(relPkg) {
 					if rel, err := filepath.Rel(appDir, args.Importer); err == nil && filepath.IsLocal(rel) && args.Namespace == "file" {
 						if target, ok := resolveApp(args); ok {
@@ -420,8 +446,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		if body, err = os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(file))); err != nil {
 			return "", nil, err
 		}
-		sum := sha512.Sum384(body)
-		made.Integrity[name] = "sha384-" + base64.StdEncoding.EncodeToString(sum[:])
+		made.Integrity[name] = Integrity(body)
 		return name, body, nil
 	}
 	for specifier, f := range barrels {
@@ -489,7 +514,26 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 			shown = importer
 		}
 		if ofApp && path.Ext(file) == ".css" {
-			continue // the browser, or Tailwind, loads what it refers to
+			// The browser, or Tailwind, loads what it refers to; but for the
+			// packages' sheets it @imports, dev and build point it at their
+			// files, which the record has in Styles.
+			for _, imp := range input.Imports {
+				if imp.Kind != "import-rule" || imp.External || !filepath.IsLocal(imp.Path) {
+					continue // not a package's
+				}
+				target, err := versioned(imp.Path)
+				if err != nil {
+					return nil, err
+				}
+				if old, ok := made.Imports[imp.Original]; ok && old != target {
+					return nil, fmt.Errorf("%q resolves to both %s and %s", imp.Original, old, target)
+				}
+				made.Imports[imp.Original] = target
+				if !slices.Contains(made.Styles, imp.Original) {
+					made.Styles = append(made.Styles, imp.Original)
+				}
+			}
+			continue
 		}
 		if compat.IsAsset(file) {
 			if !ofApp {
@@ -592,7 +636,10 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 			if strings.HasPrefix(imp.Original, ".") {
 				// A browser loads the file as written, without trying
 				// extensions or index files as esbuild did.
-				if written := path.Join(path.Dir(file), imp.Original); inPackage && written != imp.Path {
+				if written := path.Join(path.Dir(file), imp.Original); inPackage && (written != imp.Path || strings.HasSuffix(imp.Original, "/")) {
+					if imp.Original == "." || imp.Original == ".." || strings.HasSuffix(imp.Original, "/") || strings.HasSuffix(imp.Original, "/.") || strings.HasSuffix(imp.Original, "/..") {
+						return nil, fmt.Errorf("%s imports %q, a directory URL ending in \"/\", which an import map cannot redirect to %s", shown, imp.Original, imp.Path)
+					}
 					from, err := versioned(written)
 					if err != nil {
 						return nil, err
@@ -794,12 +841,18 @@ type App struct {
 // WalkApp finds what the app's own modules import, starting from entries. It
 // needs no package files.
 func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (*App, error) {
+	sheets, err := sheetEntries(appDir)
+	if err != nil {
+		return nil, err
+	}
 	var mu sync.Mutex
 	found := map[string]bool{}
-	result := api.Build(api.BuildOptions{
-		EntryPoints:   entries,
-		AbsWorkingDir: appDir,
-		Bundle:        true, Write: false, Metafile: true, Outdir: "unused",
+	native, isNative := c.(esbuildCompiler)
+	options := api.BuildOptions{
+		EntryPoints:         entries,
+		EntryPointsAdvanced: sheets,
+		AbsWorkingDir:       appDir,
+		Bundle:              true, Write: false, Metafile: true, Outdir: "unused",
 		EntryNames: "[dir]/[name]-[hash]", // a.ts and a.tsx must not collide
 		Platform:   api.PlatformBrowser, Format: api.FormatESModule,
 		Loader:      assetLoaders(),
@@ -807,7 +860,7 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 		TsconfigRaw: compat.Tsconfig(appDir),
 		Plugins: []api.Plugin{{Name: "imports", Setup: func(b api.PluginBuild) {
 			resolveApp := compat.Resolver(b, appDir)
-			styleSheetsAlone(b, "")
+			styleSheetsAlone(b, appDir, "")
 			b.OnResolve(api.OnResolveOptions{Filter: `^[^./]`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				switch args.Kind {
 				case api.ResolveEntryPoint:
@@ -816,7 +869,7 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 				if strings.Contains(args.Path, "://") || compat.Probing(args) {
 					return api.OnResolveResult{}, nil
 				}
-				// An alias of tsconfig.json names a file of the app, not a package.
+				// A package.json that names itself makes a bare specifier a file of the app.
 				if target, ok := resolveApp(args); ok {
 					return api.OnResolveResult{Path: target}, nil
 				}
@@ -825,9 +878,16 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 				found[args.Path] = true
 				return api.OnResolveResult{Path: args.Path, External: true}, nil
 			})
-			b.OnLoad(api.OnLoadOptions{Filter: compiledFilter}, loader(ctx, c))
+			if !isNative {
+				b.OnLoad(api.OnLoadOptions{Filter: compiledFilter}, loader(ctx, c))
+			}
 		}}},
-	})
+	}
+	var added map[string][]string
+	if isNative {
+		added = native.Walk(&options)
+	}
+	result := api.Build(options)
 	if len(result.Errors) > 0 {
 		return nil, errors.New(result.Errors[0].Text)
 	}
@@ -839,8 +899,22 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 	for file := range meta.Inputs {
 		inputs[file] = true
 	}
+	for _, file := range slices.Sorted(maps.Keys(inputs)) {
+		if compat.IsTest(file) {
+			continue
+		}
+		for _, imp := range meta.Inputs[file].Imports {
+			if !imp.External && compat.IsTest(imp.Path) {
+				return nil, fmt.Errorf("%s imports %q, which is a test: tests are not part of the app", file, imp.Original)
+			}
+		}
+	}
 	app := &App{Imports: found, Files: inputs}
 	app.Names, app.Whole, app.NamedIn = importedNames(result.OutputFiles, meta, found)
+	for specifier, names := range added {
+		found[specifier] = true
+		app.Names[specifier] = slices.Compact(slices.Sorted(slices.Values(append(app.Names[specifier], names...))))
+	}
 	return app, nil
 }
 
@@ -943,15 +1017,21 @@ func referenced(file, url string) (string, bool) {
 }
 
 // styleSheetsAlone keeps the walk from following what a style sheet refers to:
-// the browser, or Tailwind, loads that, not the import map. But a style
-// sheet of a package below pkgDir, unless it is "", is walked through its
-// relative @import rules, so that the record has each sheet it pulls in.
-func styleSheetsAlone(b api.PluginBuild, pkgDir string) {
+// the browser, or Tailwind, loads that, not the import map. But a plain
+// style sheet of the app below appDir is walked through its @import rules of
+// packages' sheets, as sheetImport resolves them, and a style sheet of a
+// package below pkgDir, unless it is "", through its relative ones, so that
+// the record has each sheet the app's sheets pull in.
+func styleSheetsAlone(b api.PluginBuild, appDir, pkgDir string) {
 	b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 		switch args.Kind {
 		case api.ResolveCSSImportRule:
-			if rel, err := filepath.Rel(pkgDir, args.Importer); pkgDir != "" && err == nil && filepath.IsLocal(rel) && strings.HasPrefix(args.Path, ".") {
-				return api.OnResolveResult{}, nil
+			if rel, err := filepath.Rel(pkgDir, args.Importer); pkgDir != "" && err == nil && filepath.IsLocal(rel) {
+				if strings.HasPrefix(args.Path, ".") {
+					return api.OnResolveResult{}, nil
+				}
+			} else if result, ok, err := sheetImport(appDir, pkgDir, args); ok {
+				return result, err
 			}
 			return api.OnResolveResult{Path: args.Path, External: true}, nil
 		case api.ResolveCSSURLToken, api.ResolveCSSComposesFrom:
@@ -990,4 +1070,11 @@ func PackageName(specifier string) string {
 		return parts[0] + "/" + parts[1]
 	}
 	return parts[0]
+}
+
+// Integrity is the Subresource Integrity hash that the record keeps for a
+// package file as published: a sha384 of content.
+func Integrity(content []byte) string {
+	sum := sha512.Sum384(content)
+	return "sha384-" + base64.StdEncoding.EncodeToString(sum[:])
 }

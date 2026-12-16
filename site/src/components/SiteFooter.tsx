@@ -13,8 +13,7 @@ const columns = [
   {
     title: "Resources",
     links: [
-      { label: "Design decisions", href: "https://docs.udone.dev/decisions" },
-      { label: "Roadmap", href: "https://github.com/foalk-inc/udone/discussions/31" },
+      { label: "Roadmap", href: "https://github.com/udone-dev/udone/discussions/31" },
       { label: "Playground", href: "https://play.udone.dev/" },
       { label: "Demos", href: "/#demo" },
     ],
@@ -22,9 +21,9 @@ const columns = [
   {
     title: "Community",
     links: [
-      { label: "GitHub", href: "https://github.com/foalk-inc/udone" },
-      { label: "Discussions", href: "https://github.com/foalk-inc/udone/discussions" },
-      { label: "Issues", href: "https://github.com/foalk-inc/udone/issues" },
+      { label: "GitHub", href: "https://github.com/udone-dev/udone" },
+      { label: "Discussions", href: "https://github.com/udone-dev/udone/discussions" },
+      { label: "Issues", href: "https://github.com/udone-dev/udone/issues" },
     ],
   },
 ] as const;
@@ -36,10 +35,7 @@ export default function SiteFooter() {
         <span class="logo">
           <Logo />
         </span>
-        <p>
-          Open source under the MIT license. This site, the docs, the playground and the demos
-          are built with udone.
-        </p>
+        <p>MIT licensed. This site is built with udone.</p>
       </div>
       <For each={columns}>
         {(column) => (

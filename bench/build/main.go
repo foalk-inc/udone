@@ -2,6 +2,10 @@
 // and by Vite: how long the build takes, what it writes, and how fast the
 // result loads in headless Chrome over an emulated network.
 //
+// One more returning visit comes after a deploy: one component's text is
+// changed, each tool builds the app again, and the server swaps the new output
+// in at the same URLs between the first visit and the second.
+//
 // The udone app is examples/react, the Vite app bench/worktree/vite-react,
 // installed with npm before anything is timed. Both outputs hold everything
 // the page loads, served by the same server.
@@ -22,6 +26,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -156,6 +161,26 @@ func run(ctx context.Context, cfg config) (report, error) {
 		rep.Builds = append(rep.Builds, build{Tool: t.name, Runs: len(times), MedianMs: st.Median, CV: st.CV, Files: files, Bytes: bytes})
 	}
 
+	// The app changed in one component, built again by vite and udone into
+	// next, as a deploy would: for the returning visit after a change.
+	next := filepath.Join(work, "next")
+	// A host revalidates the page by its date, which counts seconds: the new
+	// page must be at least a second newer than the one it replaces.
+	time.Sleep(time.Second)
+	for _, a := range []string{viteApp, udoneApp} {
+		if err := app.Change(a, cfg.modules); err != nil {
+			return rep, err
+		}
+	}
+	for _, t := range tools {
+		if t.name == "udone-cached" {
+			continue // the same output as udone's
+		}
+		if b, err := t.cmd(filepath.Join(next, t.name)).CombinedOutput(); err != nil {
+			return rep, fmt.Errorf("%s build after a change: %w\n%s", t.name, err, b)
+		}
+	}
+
 	cert, trust, err := lab.Certificate()
 	if err != nil {
 		return rep, err
@@ -176,18 +201,33 @@ func run(ctx context.Context, cfg config) (report, error) {
 		{RTT: 0, Mbps: 0},
 		{RTT: 50, Mbps: 20, Repeat: true},
 	}
+	compare := func(srv *http.Server, n lab.Network) error {
+		r, err := lab.Compare(ctx, b, url("vite"), url("udone"), cfg.loads, n)
+		_ = srv.Close() // not actionable: the next network starts its own server
+		if err != nil {
+			return err
+		}
+		rep.PageLoads = append(rep.PageLoads, r)
+		return nil
+	}
 	for _, n := range networks {
 		// The protocol is the server's, so each network has its own.
 		srv, err := lab.Serve(site, "", cfg.port, n.HTTP1, cert)
 		if err != nil {
 			return rep, err
 		}
-		r, err := lab.Compare(ctx, b, url("vite"), url("udone"), cfg.loads, n)
-		_ = srv.Close() // not actionable: the next network starts its own server
-		if err != nil {
+		if err := compare(srv, n); err != nil {
 			return rep, err
 		}
-		rep.PageLoads = append(rep.PageLoads, r)
+	}
+	// The returning visit again, but the second load comes after the deploy
+	// of the changed app, at the same URLs and with the same headers.
+	srv, deploy, err := lab.ServeDeploy(site, next, cfg.port, false, cert)
+	if err != nil {
+		return rep, err
+	}
+	if err := compare(srv, lab.Network{RTT: 50, Mbps: 20, Repeat: true, Deploy: deploy}); err != nil {
+		return rep, err
 	}
 	rep.Versions = lab.Versions(ctx, viteApp)
 	return rep, nil

@@ -3,7 +3,7 @@ import type { JSX } from "@solidjs/web";
 import Tabs from "../../components/Tabs.tsx";
 import Window from "../../components/Window.tsx";
 
-const source = "https://github.com/foalk-inc/udone/tree/main/demos";
+const source = "https://github.com/udone-dev/udone/tree/main/demos";
 
 type Demo = { id: string; name: string; note: string };
 

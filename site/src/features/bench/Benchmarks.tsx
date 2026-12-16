@@ -2,7 +2,7 @@ import { createMemo, For } from "solid-js";
 import { bench, type Row } from "./bench.data.ts";
 
 const page = "https://docs.udone.dev/benchmarks";
-const workflow = "https://github.com/foalk-inc/udone/blob/main/.github/workflows/bench.yml";
+const workflow = "https://github.com/udone-dev/udone/blob/main/.github/workflows/bench.yml";
 
 function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(2)} s`;
@@ -178,9 +178,9 @@ export default function Benchmarks() {
         />
       </div>
       <p class="bench-note">
-        Medians on a GitHub Actions runner ({bench.machine}), {bench.date}.{" "}
-        <a href={page}>All benchmark graphs, including browser playgrounds</a> ·{" "}
-        <a href={workflow}>Raw numbers and workflow on GitHub</a>
+        Medians from <code>git worktree add</code> to the first page, on a GitHub Actions runner
+        ({bench.machine}), {bench.date}. <a href={page}>All benchmarks</a> ·{" "}
+        <a href={workflow}>Raw numbers</a>
       </p>
     </>
   );

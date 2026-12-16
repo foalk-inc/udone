@@ -98,10 +98,11 @@ func TestParse(t *testing.T) {
 			args: []string{"check", "my-app"},
 			want: config{command: "check", app: "my-app", cache: "/cache", minAge: 24 * time.Hour},
 		},
-		"new without a directory":  {args: []string{"new"}, wantErr: "usage: udone new"},
-		"flag after the directory": {args: []string{"build", "my-app", "-out", "x"}, wantErr: "flags before it"},
-		"flag of another command":  {args: []string{"build", "-addr", ":1"}, wantErr: "-addr"},
-		"cdn, which only dev uses": {args: []string{"build", "-cdn", "https://cdn.test/"}, wantErr: "-cdn"},
+		"check with a bad baseline": {args: []string{"check", "-baseline", "wide", "app"}, wantErr: `not "wide"`},
+		"new without a directory":   {args: []string{"new"}, wantErr: "usage: udone new"},
+		"flag after the directory":  {args: []string{"build", "my-app", "-out", "x"}, wantErr: "flags before it"},
+		"flag of another command":   {args: []string{"build", "-addr", ":1"}, wantErr: "-addr"},
+		"cdn, which only dev uses":  {args: []string{"build", "-cdn", "https://cdn.test/"}, wantErr: "-cdn"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -115,6 +116,14 @@ func TestParse(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// A bad -baseline is a usage error, as a bad flag is: status 2, before the
+// app is read.
+func TestCLI_BadBaseline(t *testing.T) {
+	t.Setenv("UDONE_CACHE", t.TempDir())
+
+	assert.Equal(t, 2, cli([]string{"check", "-baseline", "wide", t.TempDir()}))
 }
 
 func TestSolidCompiler_Flag(t *testing.T) {
@@ -159,6 +168,27 @@ func TestMissingRuntime(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tt.want, missingRuntime(tt.runtime, npm.Manifest{Dependencies: tt.dependencies}))
+		})
+	}
+}
+
+func TestLeftOutNote(t *testing.T) {
+	tests := map[string]struct {
+		leftOut []string
+		want    string
+	}{
+		"a few": {
+			leftOut: []string{"README.md", "deps/"},
+			want:    "left out, as the page does not refer to them: README.md, deps/",
+		},
+		"more than it prints": {
+			leftOut: []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"},
+			want:    "left out, as the page does not refer to them: a, b, c, d, e, f, g, h and 2 more",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, leftOutNote(tt.leftOut))
 		})
 	}
 }

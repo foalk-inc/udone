@@ -11,7 +11,7 @@ import DemoFrame from "../features/demo/DemoFrame.tsx";
 import Benchmarks from "../features/bench/Benchmarks.tsx";
 import Footprint from "../features/bench/Footprint.tsx";
 
-const repo = "https://github.com/foalk-inc/udone";
+const repo = "https://github.com/udone-dev/udone";
 const docs = "https://docs.udone.dev";
 
 const session: readonly Line[] = [
@@ -29,6 +29,7 @@ const frameworks = [
   { name: "React", note: "as npm publishes it", class: "fw-react" },
   { name: "Preact", note: "with preact-compat", class: "fw-preact" },
   { name: "Solid", note: "official compiler", class: "fw-solid" },
+  { name: "Hono", note: "hono/jsx/dom", class: "fw-hono" },
 ] as const;
 
 const features: readonly Feature[] = [
@@ -36,19 +37,19 @@ const features: readonly Feature[] = [
     icon: "bolt",
     title: "Instant start",
     body:
-      "No install step and nothing to pre-bundle. dev serves your files over native ESM the moment it starts, compiling each module as the browser asks for it.",
+      "Nothing to pre-bundle. Each module compiles when the browser asks for it.",
   },
   {
     icon: "layers",
     title: "Edits that keep state",
     body:
-      "Saving applies the change in place. In Solid, components you did not touch keep their state; CSS swaps without a reload; errors show in the page.",
+      "Changes apply in place, and Solid components keep their state.",
   },
   {
     icon: "globe",
     title: "Static, optimized output",
     body:
-      "build writes plain files for any host and path: your code bundled and minified, and each package file minified beside it with its hash, declared up front with modulepreload.",
+      "Plain files for any host: your code bundled, each package minified and hashed.",
   },
 ];
 
@@ -56,17 +57,17 @@ const steps = [
   {
     title: "Write JS or TS, nothing else",
     body:
-      "udone new writes the app and declares what it imports. package.json and js.lock are the whole setup.",
+      "package.json and js.lock are the whole setup.",
   },
   {
     title: "Compiled when the browser asks",
     body:
-      "The dev server compiles each module when the browser asks for it, with Solid's own compiler or esbuild, inside one binary.",
+      "Solid's own compiler or esbuild, inside one binary.",
   },
   {
     title: "Packages served as published",
     body:
-      "Packages go to the browser as the npm package holds them, through an import map with a hash for every file. Packages are never bundled.",
+      "Never bundled with your code: an import map points to each, with its hash.",
   },
 ] as const;
 
@@ -75,19 +76,19 @@ const safety: readonly Feature[] = [
     icon: "shield",
     title: "No install scripts, ever",
     body:
-      "There is no postinstall, and no package code is evaluated on your machine to resolve, install or build.",
+      "No postinstall. No package code runs on your machine.",
   },
   {
     icon: "box",
     title: "Every file checked",
     body:
-      "Packages are verified against npm's sha512 integrity, and the browser checks each file against a sha384 hash before it runs it.",
+      "npm's sha512 on download, and a hash the browser checks before running it.",
   },
   {
     icon: "globe",
     title: "No telemetry",
     body:
-      "udone talks to the npm registry and the CDN, and to nothing else. The dev server answers only to your own machine.",
+      "udone talks to the npm registry, the CDN and GitHub's releases of udone and Tailwind, and nothing else.",
   },
 ];
 
@@ -104,11 +105,7 @@ export default function Home() {
             <br />
             <span class="accent-text">Just add code.</span>
           </h1>
-          <p class="hero-lead">
-            No Node.js. <strong class="name">udone</strong> builds React, Preact and Solid
-            apps with native ES modules and import maps: no node_modules, no install scripts, and the
-            browser does the rest.
-          </p>
+          <p class="hero-lead">No Node.js. No node_modules. The browser does the rest.</p>
           <div class="hero-actions">
             <ButtonLink variant="primary" href={docs}>
               Get started
@@ -153,11 +150,7 @@ export default function Home() {
         <DemoFrame>
           <p class="kicker">Live</p>
           <h2 id="demo-title" class="section-title">One app, three frameworks</h2>
-          <p class="section-lead">
-            The same task app, built by <strong class="name">udone</strong> with React, Solid and
-            Preact. Each one here is the real thing, loaded from this site as you watch.
-            Add a task.
-          </p>
+          <p class="section-lead">The same task app, live from this site. Add a task.</p>
         </DemoFrame>
       </section>
 
@@ -165,14 +158,8 @@ export default function Home() {
         <p class="kicker">Measured</p>
         <h2 id="bench-title" class="section-title">Ten agents, ten copies of your app, no waiting</h2>
         <p class="section-lead">
-          Coding agents work side by side, each in its own git worktree. With npm, every new
-          worktree installs node_modules again before anything runs. With{" "}
-          <strong class="name">udone</strong>, a worktree is just its files.
-        </p>
-        <p class="section-lead">
-          Measured from <code>git worktree add</code> to the app's first page in a browser: the
-          checkout, the install, the dev server and the page. The same React app, in{" "}
-          <strong class="name">udone</strong> and in Vite 8 with each package manager.
+          Each coding agent works in its own git worktree. With npm, each one installs
+          node_modules again.
         </p>
         <Benchmarks />
       </section>
@@ -225,11 +212,7 @@ export default function Home() {
       <section class="section" aria-labelledby="safe-title">
         <p class="kicker">Safe by default</p>
         <h2 id="safe-title" class="section-title">Nothing runs that you did not write</h2>
-        <p class="section-lead">
-          npm packages can run code the moment you install them. With{" "}
-          <strong class="name">udone</strong> they never get the chance: package code only ever runs in
-          the browser, after the browser has checked it.
-        </p>
+        <p class="section-lead">Package code runs only in the browser, after the browser checks it.</p>
         <FeatureGrid items={safety} />
       </section>
 
@@ -238,9 +221,7 @@ export default function Home() {
           <p class="kicker">Free to use</p>
           <h2 id="oss-title" class="section-title">Open source, built in the open</h2>
           <p class="section-lead">
-            <strong class="name">udone</strong> is MIT licensed. Every design decision is written
-            down as an ADR in GitHub Discussions, with what we measured and what is still undecided.
-            Come and argue with them.
+            MIT licensed. Every design decision is an ADR in GitHub Discussions. Come and argue.
           </p>
         </div>
         <div class="oss-links">
@@ -249,9 +230,6 @@ export default function Home() {
           </ButtonLink>
           <ButtonLink variant="ghost" href={`${repo}/discussions`}>
             Discussions
-          </ButtonLink>
-          <ButtonLink variant="ghost" href={`${docs}/decisions`}>
-            Design decisions
           </ButtonLink>
         </div>
       </section>
