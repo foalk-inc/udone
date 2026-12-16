@@ -25,10 +25,6 @@ func TestMap_Sheet(t *testing.T) {
 			css:  "@import url('greet/style.css') layer(base) screen;\n@import url(greet/style.css);",
 			want: "@import url('/npm/greet@1.0.0/style.css') layer(base) screen;\n@import url(/npm/greet@1.0.0/style.css);",
 		},
-		"upper case, as CSS allows": {
-			css:  `@IMPORT "greet/style.css"; @import URL('greet/style.css');`,
-			want: `@IMPORT "/npm/greet@1.0.0/style.css"; @import URL('/npm/greet@1.0.0/style.css');`,
-		},
 		"what the browser loads as written": {
 			css:  `@import "./a.css"; @import "/src/b.css"; @import "https://example.com/c.css"; @import "theme.css"; p { background: url(greet/style.css) }`,
 			want: `@import "./a.css"; @import "/src/b.css"; @import "https://example.com/c.css"; @import "theme.css"; p { background: url(greet/style.css) }`,

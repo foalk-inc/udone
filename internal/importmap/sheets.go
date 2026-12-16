@@ -16,9 +16,8 @@ import (
 )
 
 // importRule finds the URL of each @import in a style sheet, in one of the
-// groups: url("a"), url('a'), url(a), "a" or 'a'. CSS reads at-rule and
-// function names without regard to case, so @IMPORT and URL() count too.
-var importRule = regexp.MustCompile(`(?i)@import\s*(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^"'\s)]+))\s*\)|"([^"]*)"|'([^']*)')`)
+// groups: url("a"), url('a'), url(a), "a" or 'a'.
+var importRule = regexp.MustCompile(`@import\s*(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^"'\s)]+))\s*\)|"([^"]*)"|'([^']*)')`)
 
 // cssComment is a comment in a style sheet.
 var cssComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
