@@ -284,6 +284,26 @@ var (
 	urlReference = regexp.MustCompile(`new\s+URL\(\s*("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')\s*,\s*import\.meta\.url\s*\)`)
 )
 
+// urlSpecifiers are the specifiers of the modules code loads by their URL,
+// as new URL("./w.js", import.meta.url) makes it for a worker. ok is false if
+// one is not a string urlSpecifiers can read.
+func urlSpecifiers(code string) (specifiers []string, ok bool) {
+	ok = true
+	for _, m := range urlReference.FindAllStringSubmatch(code, -1) {
+		quoted := m[1]
+		if strings.HasPrefix(quoted, "'") {
+			quoted = importmap.Quote(strings.Trim(quoted, "'"))
+		}
+		var specifier string
+		if json.Unmarshal([]byte(quoted), &specifier) != nil {
+			ok = false
+			continue
+		}
+		specifiers = append(specifiers, specifier)
+	}
+	return specifiers, ok
+}
+
 // importsOf reads what code, a module, takes from each module it imports, by
 // the module, as target names it for each specifier; it ignores a specifier
 // target names none for. A name the module only reads members of, as
@@ -361,12 +381,9 @@ func importsOf(code []byte, target func(specifier string) (string, bool)) map[st
 		}
 	}
 	// A module loaded by its URL, as a worker is, runs whole.
-	for _, m := range urlReference.FindAllStringSubmatch(text, -1) {
-		quoted := m[1]
-		if strings.HasPrefix(quoted, "'") {
-			quoted = quoteJS(strings.Trim(quoted, "'"))
-		}
-		if module, ok := note(quoted); ok {
+	urls, _ := urlSpecifiers(text)
+	for _, specifier := range urls {
+		if module, ok := note(importmap.Quote(specifier)); ok {
 			whole[module] = true
 		}
 	}
@@ -415,7 +432,7 @@ func importsOf(code []byte, target func(specifier string) (string, bool)) map[st
 					imported = append(imported, exportName(name)+" as "+local)
 					exported = append(exported, local+" as "+exportName(name))
 				}
-				contents := "import{" + strings.Join(imported, ",") + "}from" + quoteJS(probeExternal+args.Path) + ";\n" +
+				contents := "import{" + strings.Join(imported, ",") + "}from" + importmap.Quote(probeExternal+args.Path) + ";\n" +
 					"export{" + strings.Join(exported, ",") + "};\n"
 				return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS}, nil
 			})
@@ -472,7 +489,7 @@ func probeName(i, j int) string {
 func exportName(name string) string {
 	for i := 0; i < len(name); i++ {
 		if !identifierByte(name[i]) || i == 0 && '0' <= name[i] && name[i] <= '9' {
-			return quoteJS(name)
+			return importmap.Quote(name)
 		}
 	}
 	return name
@@ -511,20 +528,27 @@ func reads(code, prefix string) map[string]nameReads {
 		if r.value {
 			continue
 		}
-		rest := strings.TrimPrefix(code[end:], "?")
-		if member, ok := strings.CutPrefix(rest, "."); ok {
-			n := 0
-			for n < len(member) && identifierByte(member[n]) && (n > 0 || member[n] < '0' || member[n] > '9') {
-				n++
-			}
-			if n > 0 {
-				r.members = append(r.members, member[:n])
-				found[name] = r
-				continue
-			}
+		if member, ok := memberAfter(code[end:]); ok {
+			r.members = append(r.members, member)
+			found[name] = r
+			continue
 		}
 		found[name] = nameReads{value: true}
 	}
+}
+
+// memberAfter is the member read of a name by the code after it, rest: string
+// of .string or ?.string.
+func memberAfter(rest string) (string, bool) {
+	member, ok := strings.CutPrefix(strings.TrimPrefix(rest, "?"), ".")
+	if !ok {
+		return "", false
+	}
+	n := 0
+	for n < len(member) && identifierByte(member[n]) && (n > 0 || member[n] < '0' || member[n] > '9') {
+		n++
+	}
+	return member[:n], n > 0
 }
 
 // identifierByte reports whether c can be part of a JavaScript name.
@@ -716,7 +740,7 @@ func (s *shaker) importsShaken(module string, m *shakeable, imports map[string][
 		}
 		for other, specifiers := range s.specifiers {
 			if other != module && slices.ContainsFunc(specifiers, func(specifier string) bool {
-				return bytes.Contains(code, []byte(quoteJS(specifier)))
+				return bytes.Contains(code, []byte(importmap.Quote(specifier)))
 			}) {
 				return true
 			}
@@ -744,11 +768,11 @@ func (s *shaker) read(importer string, code []byte) {
 		if module == importer {
 			return false
 		}
-		if packageDir(module) == packageDir(importer) || bytes.Contains(code, []byte(quoteJS(relativeURL(path.Dir(importer), module)))) {
+		if packageDir(module) == packageDir(importer) || bytes.Contains(code, []byte(importmap.Quote(relativeURL(path.Dir(importer), module)))) {
 			return true
 		}
 		return slices.ContainsFunc(s.specifiers[module], func(specifier string) bool {
-			return bytes.Contains(code, []byte(quoteJS(specifier)))
+			return bytes.Contains(code, []byte(importmap.Quote(specifier)))
 		})
 	}
 	target := func(specifier string) (string, bool) {
@@ -913,7 +937,7 @@ func (s *shaker) shake(module string, m *shakeable, taken *uses) ([]byte, error)
 		s.decide(module, shakeDecision{Everything: keptWhole})
 		return nil, nil
 	}
-	quotedModule := quoteJS(module)
+	quotedModule := importmap.Quote(module)
 	var b strings.Builder
 	b.WriteString("import" + quotedModule + ";\n")
 	sh := &shape{namespaces: map[string]string{}, free: s.effects.free}
@@ -930,8 +954,8 @@ func (s *shaker) shake(module string, m *shakeable, taken *uses) ([]byte, error)
 			if file != "" {
 				kept := slices.Sorted(maps.Keys(members))
 				decided.Members[name] = kept
-				sh.namespaces[name] = "export{" + strings.Join(kept, ",") + "}from" + quoteJS(file) + ";"
-				b.WriteString("export*as " + exportName(name) + " from" + quoteJS(namespacePrefix+name) + ";\n")
+				sh.namespaces[name] = "export{" + strings.Join(kept, ",") + "}from" + importmap.Quote(file) + ";"
+				b.WriteString("export*as " + exportName(name) + " from" + importmap.Quote(namespacePrefix+name) + ";\n")
 				continue
 			}
 		}
@@ -1034,9 +1058,6 @@ func (s *shaker) namespaceOf(module string, m *shakeable, name string) (string, 
 	ns, _, err := find(module, name)
 	return ns, err
 }
-
-// quoteJS is s as a JavaScript string literal.
-var quoteJS = importmap.Quote
 
 // shakeables are the modules of modules, as joinESModules groups them, that
 // a shaker may shake: the ES modules and wrappers of packages that declare

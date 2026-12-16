@@ -73,15 +73,11 @@ func minifiedImports(code []byte, target func(specifier string) (string, bool)) 
 		return nil, false
 	}
 	// A module loaded by its URL runs whole, as importsOf reads it.
-	for _, m := range urlReference.FindAllStringSubmatch(string(code), -1) {
-		quoted := m[1]
-		if strings.HasPrefix(quoted, "'") {
-			quoted = quoteJS(strings.Trim(quoted, "'"))
-		}
-		var specifier string
-		if json.Unmarshal([]byte(quoted), &specifier) != nil {
-			return nil, false
-		}
+	urls, ok := urlSpecifiers(string(code))
+	if !ok {
+		return nil, false
+	}
+	for _, specifier := range urls {
 		if module, ok := target(specifier); ok {
 			if taken[module] == nil {
 				taken[module] = &uses{}
@@ -117,15 +113,9 @@ func (r *wordReads) note(w word) {
 	if w.property || w.before == "break" || w.before == "continue" || w.before == "as" && w.in == objectBrace {
 		return // a property, a label, or the name an export clause gives a binding
 	}
-	if member, ok := strings.CutPrefix(strings.TrimPrefix(w.after, "?"), "."); ok {
-		n := 0
-		for n < len(member) && identifierByte(member[n]) && (n > 0 || member[n] < '0' || member[n] > '9') {
-			n++
-		}
-		if n > 0 {
-			r.members = append(r.members, member[:n])
-			return
-		}
+	if member, ok := memberAfter(w.after); ok {
+		r.members = append(r.members, member)
+		return
 	}
 	r.value = true
 	r.sure = r.sure || !w.other()
