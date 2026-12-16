@@ -88,7 +88,7 @@ var (
 //go:embed embed
 var embedded embed.FS
 
-const usage = `udone builds React, Preact and Solid apps without Node.js.
+const usage = `udone builds React, Preact, Solid and Hono apps without Node.js.
 
 Usage:
   udone new [flags] DIR      write a new app into DIR (-template react, preact or solid)

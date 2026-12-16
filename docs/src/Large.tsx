@@ -8,7 +8,7 @@ const reproduce = `go build -o udone ./cmd/udone
 go run ./bench/large -udone ./udone -wasm udone-solid.wasm -json dev.json
 go run ./bench/build -udone ./udone -wasm udone-solid.wasm -modules 1000 -json build.json`;
 
-const rawData = "https://github.com/foalk-inc/udone/blob/main/docs/src/large.data.ts";
+const rawData = "https://github.com/udone-dev/udone/blob/main/docs/src/large.data.ts";
 
 function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(2)} s`;
@@ -99,7 +99,7 @@ export default function Large() {
         transfers about a sixteenth more than Vite's. On every emulated network, with no emulation
         and on a returning visit, the two show their first content within the noise. The load is
         tracked in{" "}
-        <a href="https://github.com/foalk-inc/udone/issues/83">#83</a>.
+        <a href="https://github.com/udone-dev/udone/issues/83">#83</a>.
       </p>
       <LoadChart report={buildLarge} />
 

@@ -608,7 +608,7 @@ export default function App() {
           </Show>
           <a class="nav-link" href="https://udone.dev/">udone.dev</a>
           <a class="nav-link" href="https://docs.udone.dev/">Docs</a>
-          <a class="nav-link" href="https://github.com/foalk-inc/udone">GitHub</a>
+          <a class="nav-link" href="https://github.com/udone-dev/udone">GitHub</a>
         </div>
       </header>
 

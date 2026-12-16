@@ -5,7 +5,7 @@ import { hmr } from "./hmr.data.ts";
 const reproduce = `go build -o udone ./cmd/udone
 go run ./bench/hmr -udone ./udone -wasm udone-solid.wasm -json report.json`;
 
-const rawData = "https://github.com/foalk-inc/udone/blob/main/docs/src/hmr.data.ts";
+const rawData = "https://github.com/udone-dev/udone/blob/main/docs/src/hmr.data.ts";
 
 export default function Hmr() {
   const find = (tool: string, edit: string) =>
