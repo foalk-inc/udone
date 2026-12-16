@@ -51,7 +51,7 @@ func connectBrowser(ctx context.Context, u *url.URL) (*browser, error) {
 	if err != nil {
 		return nil, fmt.Errorf("UDONE_BROWSER=%s: %w", u, err)
 	}
-	return &browser{cdp: c, exited: make(chan struct{})}, nil
+	return &browser{cdp: c}, nil
 }
 
 // versionEndpoint is the WebSocket URL that the browser at u names at

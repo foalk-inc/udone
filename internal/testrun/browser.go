@@ -246,7 +246,7 @@ func (b *browser) stop() error {
 		}
 		return nil
 	}
-	if b.cmd != nil && b.cmd.Process != nil {
+	if b.cmd.Process != nil {
 		if b.cdp != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			_ = b.cdp.call(ctx, "Browser.close", nil, nil) // the connection may end before the reply

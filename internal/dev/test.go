@@ -8,14 +8,12 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"path"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
-	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/testapi"
 )
@@ -118,7 +116,7 @@ func testPage(head, file, run string) string {
 // servesTest reports whether the server serves name, a test, as udone
 // test's does.
 func (s *server) servesTest(name string) bool {
-	return s.tests != nil && compat.IsTest(name) && slices.Contains(s.tests.Files, path.Clean(name))
+	return s.tests != nil && slices.Contains(s.tests.Files, name)
 }
 
 // failures logs the requests answered with an error, and those abandoned.

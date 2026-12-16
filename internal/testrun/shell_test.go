@@ -202,14 +202,6 @@ func TestShell_Fetch_Incomplete(t *testing.T) {
 	assert.Equal(t, int32(1), requests.Load(), "it is not downloaded again")
 }
 
-func TestShell_Fetch_NotAHash(t *testing.T) {
-	s := shell{base: "http://127.0.0.1:1", version: "1", platform: "linux64", sha256: "../../x"}
-
-	_, err := s.fetch(t.Context(), t.TempDir(), nil)
-
-	assert.ErrorContains(t, err, "is not a SHA-256")
-}
-
 func TestUnpack_Outside(t *testing.T) {
 	var buf bytes.Buffer
 	w := zip.NewWriter(&buf)

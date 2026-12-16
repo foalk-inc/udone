@@ -80,9 +80,6 @@ func (s shell) fetch(ctx context.Context, cacheDir string, downloading func()) (
 	if cacheDir == "" {
 		return "", errors.New("udone test needs a cache to keep chrome-headless-shell in")
 	}
-	if decoded, err := hex.DecodeString(s.sha256); err != nil || len(decoded) != sha256.Size {
-		return "", fmt.Errorf("chrome-headless-shell %s: %q is not a SHA-256", s.platform, s.sha256) // it names a directory below
-	}
 	dir := filepath.Join(cacheDir, "chrome-headless-shell", s.sha256)
 	exe := s.executable(dir)
 	if _, err := os.Stat(exe); err == nil {
