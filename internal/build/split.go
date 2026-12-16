@@ -115,11 +115,12 @@ func (m *metaInputs) order(root string, skip map[string]bool) []string {
 	return order
 }
 
-// isPackage reports whether path, of an external import in the metafile,
-// names a package, for the import map: not a URL, nor a file of the app's
-// that bundle marks.
-func isPackage(path string) bool {
-	return !strings.HasPrefix(path, ".") && !strings.HasPrefix(path, "/") && !strings.Contains(path, ":")
+// runsOutside reports whether imp is a static import of a module the bundle
+// leaves out, which runs where the import is: a package, by the import map,
+// or a URL, such as a polyfill's. Not a file of the app's that bundle marks
+// with pathMark, imported with a type, which runs no code.
+func (imp metaImport) runsOutside() bool {
+	return imp.Kind == "import-statement" && imp.External && !strings.HasPrefix(imp.Path, pathMark)
 }
 
 // starTarget is the app's module that key's `export * from specifier` names,
@@ -144,10 +145,11 @@ type chunk struct {
 	// before are the chunks it imports first, in this order, so that their
 	// modules run before its own, as they would unbundled.
 	before []int
-	// ahead holds, for each chunk of before, the packages it imports just
-	// before that chunk: those that run, unbundled, before that chunk's
-	// modules and after the modules of the chunks before it. A package its
-	// own modules import would otherwise run only after all of before.
+	// ahead holds, for each chunk of before, the packages and URLs (see
+	// runsOutside) it imports just before that chunk: those that run,
+	// unbundled, before that chunk's modules and after the modules of the
+	// chunks before it. One its own modules import would otherwise run only
+	// after all of before.
 	ahead [][]string
 	// exports are the modules whose exports it gives to other chunks, by
 	// mangled names.
@@ -334,12 +336,12 @@ func plan(meta *metaInputs, entry string, awaits, quiet map[string]bool) (*split
 	return made, true
 }
 
-// ahead is, for each chunk of before, the packages that root, which runs the
-// chunks of before in that order, runs before a module of that chunk that is
-// not quiet and after the modules of the chunks before it that are not: see
-// chunk.ahead. It does not enter the modules in skip, which have run. A quiet
-// module imports no package that has not run, so where it runs does not
-// matter to the packages.
+// ahead is, for each chunk of before, the packages and URLs, as runsOutside
+// counts them, that root, which runs the chunks of before in that order, runs
+// before a module of that chunk that is not quiet and after the modules of
+// the chunks before it that are not: see chunk.ahead. It does not enter the
+// modules in skip, which have run. A quiet module imports none that has not
+// run, so where it runs does not matter to them.
 func (p *splitPlan) ahead(meta *metaInputs, root string, skip map[string]bool, before []int, quiet map[string]bool) [][]string {
 	var packages []string
 	at := map[string]int{} // where each package and module runs
@@ -352,7 +354,7 @@ func (p *splitPlan) ahead(meta *metaInputs, root string, skip map[string]bool, b
 		for _, imp := range meta.Inputs[key].Imports {
 			switch {
 			case imp.Kind != "import-statement":
-			case imp.External && isPackage(imp.Path):
+			case imp.runsOutside():
 				if _, ok := at[imp.Path]; !ok {
 					at[imp.Path] = len(at)
 					packages = append(packages, imp.Path)

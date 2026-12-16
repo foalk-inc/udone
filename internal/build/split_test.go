@@ -392,6 +392,17 @@ func TestBuild_Split_PackageOrder(t *testing.T) {
 			lazy:     "A.ts",
 			expected: []string{"main", "m", "pkg-greet", "A"},
 		},
+		"a route's URL import, as a polyfill's, before a module it shares": {
+			files: map[string]string{
+				"src/main.ts": `console.log("run:main", () => import("./A.ts"), () => import("./B.ts"));`,
+				"src/A.ts":    `import "https://cdn.example/polyfill.js"; import "./m.ts"; console.log("run:A");`,
+				"src/B.ts":    `import "./x.ts"; import "./m.ts"; console.log("run:B");`,
+				"src/x.ts":    `console.log("run:x");`,
+				"src/m.ts":    `console.log("run:m");`,
+			},
+			lazy:     "A.ts",
+			expected: []string{"main", "pkg-https---cdn-example-polyfill-js", "m", "A"},
+		},
 		"the package of a route that other routes start too": {
 			files: map[string]string{
 				"src/main.ts": `console.log("run:main", () => import("./A.ts"), () => import("./B.ts"), () => import("./C.ts"));`,

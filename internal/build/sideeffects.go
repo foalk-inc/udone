@@ -45,14 +45,14 @@ var (
 // fine: they run later. See quietCode for what Solid's compiler adds.
 //
 // A module that imports a style sheet is not quiet: where its sheet comes in
-// the cascade depends on when it runs. Nor is one that imports a package the
-// page's modules do not: the first import of a package runs it.
+// the cascade depends on when it runs. Nor is one that imports a package or a
+// URL (see runsOutside) the page's modules do not: the first import runs it.
 func quietModules(meta *metaInputs, entry string, entryAwaits bool, compiled map[string]compiledModule) map[string]bool {
 	page := meta.order(entry, nil)
 	ran := map[string]bool{} // the packages that have run before any import()
 	for _, key := range page {
 		for _, imp := range meta.Inputs[key].Imports {
-			if imp.Kind == "import-statement" && imp.External && isPackage(imp.Path) {
+			if imp.runsOutside() {
 				ran[imp.Path] = true
 			}
 		}
@@ -63,7 +63,7 @@ func quietModules(meta *metaInputs, entry string, entryAwaits bool, compiled map
 			return strings.HasPrefix(imp.Path, styleNamespace+":") || strings.HasPrefix(imp.Path, cssModuleNamespace+":")
 		})
 		runs := slices.ContainsFunc(meta.Inputs[key].Imports, func(imp metaImport) bool {
-			return imp.Kind == "import-statement" && imp.External && isPackage(imp.Path) && !ran[imp.Path]
+			return imp.runsOutside() && !ran[imp.Path]
 		})
 		if appModule(key) && !slices.Contains(page, key) && !sheet && !runs {
 			lazy = append(lazy, key)
