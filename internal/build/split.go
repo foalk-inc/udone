@@ -36,16 +36,13 @@ const (
 	// lazyMark starts an import() of a module of another chunk, which split
 	// replaces with an import() of the chunk that has it.
 	lazyMark = "udone-lazy:"
-	// packageSheetMark starts a string that name replaces with the URL and
-	// the integrity of a package's style sheet that a chunk links, by the
-	// specifier the app imports it by: known once the packages are hosted.
-	packageSheetMark = "udone-package-sheet:"
 	// sheetsMark starts the import of a lazy chunk's sheets module, by the
 	// chunk's index.
 	sheetsMark = "udone-sheets:"
-	// sheetMark starts a string that name replaces with the URL of an app's
-	// style sheet a lazy chunk loads, by its name relative to the app: the
-	// sheet's file named by its content, known once the sheets are built.
+	// sheetMark starts a string that name replaces with what a lazy chunk
+	// gives sheetLink for a style sheet it loads, by its name relative to the
+	// app, or after packageSheet, a package's by its specifier: known once the
+	// sheets are built and the packages hosted (see sheetURL).
 	sheetMark = "udone-sheet:"
 	// loadMark starts a string that name replaces with what an import() of
 	// a lazy module, by its name relative to the app, starts loading at
@@ -57,7 +54,6 @@ var (
 	lazyImport         = regexp.MustCompile(`import\("` + regexp.QuoteMeta(lazyMark) + `([^"]*)"\)`)
 	starExport         = regexp.MustCompile(`(?m)^export \* from ("(?:[^"\\]|\\.)*");$`)
 	sheetMarked        = regexp.MustCompile(`"` + regexp.QuoteMeta(sheetMark) + `([^"]*)"`)
-	packageSheetMarked = regexp.MustCompile(`"` + regexp.QuoteMeta(packageSheetMark) + `([^"]*)"`)
 	loadMarked         = regexp.MustCompile(`"` + regexp.QuoteMeta(loadMark) + `([^"]*)"`)
 )
 
@@ -199,12 +195,13 @@ type splitPlan struct {
 // The page's chunk has every module the entry reaches through static
 // imports: they all run before any import() can, so they stay one file, and
 // it runs them as it did before; if the entry awaits at the top, all but the
-// entry are a second file, which the entry imports first. Each module only an import() reaches, a lazy
-// one, belongs to the import()s whose modules reach it, its users. Lazy
-// modules make chunks as lazyChunks divides them, mostly of the same users,
-// with sizes, the size of each module's code: each import() runs its chunks
-// whole, one after another, which runs the modules that are not quiet in the
-// order they would run unbundled, and every module after those it imports. The chunk of a module an import() starts imports,
+// entry are a second file, which the entry imports first. Each module only
+// an import() reaches, a lazy one, belongs to the import()s whose modules
+// reach it, its users. Lazy modules make chunks as lazyChunks divides them,
+// mostly of the same users, with sizes, the size of each module's code: each
+// import() runs its chunks whole, one after another, which runs the modules
+// that are not quiet in the order they would run unbundled, and every module
+// after those it imports. The chunk of a module an import() starts imports,
 // first, the chunks that run before its own; one with other users too is
 // started by a chunk of its own that imports them all.
 func plan(meta *metaInputs, entry string, awaits, quiet map[string]bool, sizes map[string]int) (*splitPlan, bool) {
@@ -485,6 +482,12 @@ func exportNames(compiled map[string]compiledModule, keys []string) (map[string]
 	return names, stars, nil
 }
 
+// jsString is v as a JavaScript string literal.
+func jsString(v string) string {
+	quoted, _ := json.Marshal(v) // not actionable: a string always marshals
+	return string(quoted)
+}
+
 // mangled is the name chunks give to the name at index i of what the module
 // with id exports.
 func mangled(id string, i int) string {
@@ -507,40 +510,36 @@ type splitter struct {
 func (s *splitter) entryCode(k int) string {
 	c := s.plan.chunks[k]
 	var b strings.Builder
-	quote := func(v string) string {
-		quoted, _ := json.Marshal(v) // not actionable: a string always marshals
-		return string(quoted)
-	}
 	for i, before := range c.before {
 		for _, specifier := range c.ahead[i] {
-			b.WriteString("import " + quote(specifier) + ";\n")
+			b.WriteString("import " + jsString(specifier) + ";\n")
 		}
-		b.WriteString("import " + quote(s.specifier(before)) + ";\n")
+		b.WriteString("import " + jsString(s.specifier(before)) + ";\n")
 	}
 	if c.reexport >= 0 {
 		for _, start := range s.plan.chunks[c.reexport].namespaces {
 			if s.plan.started[start] == k {
 				id := "$" + s.plan.ids[start]
-				b.WriteString("export { " + id + " } from " + quote(s.specifier(c.reexport)) + ";\n")
+				b.WriteString("export { " + id + " } from " + jsString(s.specifier(c.reexport)) + ";\n")
 			}
 		}
 		return b.String()
 	}
 	if len(c.sheets) > 0 {
-		b.WriteString("import " + quote(sheetsMark+strconv.Itoa(k)) + ";\n")
+		b.WriteString("import " + jsString(sheetsMark+strconv.Itoa(k)) + ";\n")
 	}
 	for _, key := range c.modules {
-		b.WriteString("import " + quote("./"+key) + ";\n")
+		b.WriteString("import " + jsString("./"+key) + ";\n")
 	}
 	for _, key := range c.exports {
 		var names []string
 		for i, name := range s.names[key] {
-			names = append(names, quote(name)+" as "+mangled(s.plan.ids[key], i))
+			names = append(names, jsString(name)+" as "+mangled(s.plan.ids[key], i))
 		}
-		b.WriteString("export { " + strings.Join(names, ", ") + " } from " + quote("./"+key) + ";\n")
+		b.WriteString("export { " + strings.Join(names, ", ") + " } from " + jsString("./"+key) + ";\n")
 	}
 	for _, key := range c.namespaces {
-		b.WriteString("export * as $" + s.plan.ids[key] + " from " + quote("./"+key) + ";\n")
+		b.WriteString("export * as $" + s.plan.ids[key] + " from " + jsString("./"+key) + ";\n")
 	}
 	return b.String()
 }
@@ -550,31 +549,22 @@ func (s *splitter) entryCode(k int) string {
 func (s *splitter) refCode(key string) string {
 	var names []string
 	for i, name := range s.names[key] {
-		quoted, _ := json.Marshal(name) // not actionable: a string always marshals
-		names = append(names, mangled(s.plan.ids[key], i)+" as "+string(quoted))
+		names = append(names, mangled(s.plan.ids[key], i)+" as "+jsString(name))
 	}
-	from, _ := json.Marshal(s.specifier(s.plan.chunkOf[key])) // not actionable: a string always marshals
-	code := "export { " + strings.Join(names, ", ") + " } from " + string(from) + ";\n"
+	code := "export { " + strings.Join(names, ", ") + " } from " + jsString(s.specifier(s.plan.chunkOf[key])) + ";\n"
 	for _, star := range s.stars[key] {
-		quoted, _ := json.Marshal(star) // not actionable: a string always marshals
-		code += "export * from " + string(quoted) + ";\n"
+		code += "export * from " + jsString(star) + ";\n"
 	}
 	return code
 }
 
 // sheetURLs is the style sheets, the app's relative to the app or, after
-// packageSheet, a package's by its specifier, as the strings of a JS array
-// that the chunk's code gives sheetLink: each the URL of an app's sheet, or a
-// mark that split replaces with the URL and the integrity of a package's.
+// packageSheet, a package's by its specifier, as the marks name replaces with
+// what the chunk's code gives sheetLink for each.
 func sheetURLs(sheets []string) []string {
 	var urls []string
 	for _, sheet := range sheets {
-		mark := sheetMark + sheet
-		if specifier, ok := strings.CutPrefix(sheet, packageSheet); ok {
-			mark = packageSheetMark + specifier
-		}
-		quoted, _ := json.Marshal(mark) // not actionable: a string always marshals
-		urls = append(urls, string(quoted))
+		urls = append(urls, jsString(sheetMark+sheet))
 	}
 	return urls
 }
@@ -645,11 +635,7 @@ func (s *splitter) notePackage(appDir string, args api.OnResolveArgs) {
 // loading, at once, what lazyLoad lists, which the browser would find only
 // one chunk, or one package file, after another, then imports the module.
 func (s *splitter) loadCall(key string) string {
-	quote := func(v string) string {
-		quoted, _ := json.Marshal(v) // not actionable: a string always marshals
-		return string(quoted)
-	}
-	return `(` + loadHelper + `(` + quote(loadMark+key) + `),import(` + quote(s.specifier(s.plan.started[key])) + `)).then(m=>m.$` + s.plan.ids[key] + `)`
+	return `(` + loadHelper + `(` + jsString(loadMark+key) + `),import(` + jsString(s.specifier(s.plan.started[key])) + `)).then(m=>m.$` + s.plan.ids[key] + `)`
 }
 
 // lazyLoad is what an import() of a lazy module starts loading at once.
@@ -686,10 +672,6 @@ func (s *splitter) toLoad(key string) lazyLoad {
 // declared with their hashes, as the page declares its own. A specifier that
 // names one of them, or one the page declares, is left out.
 func loadArgs(load lazyLoad, sheets map[string]string, packages *importmap.Map, prefix, dir string, files []string) (string, error) {
-	quote := func(v string) string {
-		quoted, _ := json.Marshal(v) // not actionable: a string always marshals
-		return string(quoted)
-	}
 	var urls, modules, preloads []string
 	for _, sheet := range load.sheets {
 		url, err := sheetURL(sheets, packages, prefix, dir, sheet)
@@ -702,10 +684,10 @@ func loadArgs(load lazyLoad, sheets map[string]string, packages *importmap.Map, 
 		if file, ok := packages.Imports[specifier]; ok && (slices.Contains(files, file) || slices.Contains(packages.Preload, file)) {
 			continue
 		}
-		modules = append(modules, quote(specifier))
+		modules = append(modules, jsString(specifier))
 	}
 	for _, file := range files {
-		preloads = append(preloads, `[`+quote(relativeURL(dir, prefix+file))+`,`+quote(packages.Integrity[file])+`]`)
+		preloads = append(preloads, `[`+jsString(relativeURL(dir, prefix+file))+`,`+jsString(packages.Integrity[file])+`]`)
 	}
 	return `[` + strings.Join(urls, ",") + `],[` + strings.Join(modules, ",") + `],[` + strings.Join(preloads, ",") + `]`, nil
 }
@@ -727,8 +709,7 @@ func sheetURL(sheets map[string]string, packages *importmap.Map, prefix, dir, sh
 	if !ok {
 		return "", fmt.Errorf("%s: no file was written for this style sheet", sheet)
 	}
-	quoted, _ := json.Marshal(relativeURL(dir, built)) // not actionable: a string always marshals
-	return string(quoted), nil
+	return jsString(relativeURL(dir, built)), nil
 }
 
 // loadHelper names, in a chunk, the function that loadCall calls; loadCode
@@ -961,11 +942,6 @@ func (b *bundled) name(sheets map[string]string, packages *importmap.Map, prefix
 		var err error
 		code := sheetMarked.ReplaceAllStringFunc(ch.code, func(found string) string {
 			url, e := sheetURL(sheets, packages, prefix, dir, sheetMarked.FindStringSubmatch(found)[1])
-			err = cmp.Or(err, e)
-			return url
-		})
-		code = packageSheetMarked.ReplaceAllStringFunc(code, func(found string) string {
-			url, e := sheetURL(sheets, packages, prefix, dir, packageSheet+packageSheetMarked.FindStringSubmatch(found)[1])
 			err = cmp.Or(err, e)
 			return url
 		})
