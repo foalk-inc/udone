@@ -11,9 +11,9 @@ import (
 	"io"
 )
 
-// Version is that of Env's shape. udonels refuses another, so that a udone
+// version is that of Env's shape. udonels refuses another, so that a udone
 // and a udonels that disagree on it say so instead of checking wrongly.
-const Version = 1
+const version = 1
 
 // Env is an app as udone resolves it.
 type Env struct {
@@ -24,10 +24,8 @@ type Env struct {
 	Packages string `json:"packages"`
 	// JSXImportSource is the package that gives the app's JSX its types, from
 	// its runtime plugin, or empty for none.
-	JSXImportSource string `json:"jsxImportSource,omitempty"`
-	// Aliases are the app's, from its tsconfig.json, with absolute targets.
-	Aliases map[string][]string `json:"aliases,omitempty"`
-	Plugins []string            `json:"plugins,omitempty"` // the app's, which may load one package in place of another
+	JSXImportSource string   `json:"jsxImportSource,omitempty"`
+	Plugins         []string `json:"plugins,omitempty"` // the app's, which may load one package in place of another
 	// WebFeatures is web-features' data.json, in the cache, when it was asked
 	// for, or empty.
 	WebFeatures string `json:"webFeatures,omitempty"`
@@ -39,14 +37,14 @@ func Read(r io.Reader) (Env, error) {
 	if err := json.NewDecoder(r).Decode(&e); err != nil {
 		return Env{}, fmt.Errorf("reading what udone says of the app: %w", err)
 	}
-	if e.Version != Version {
-		return Env{}, fmt.Errorf("udone describes the app in version %d, and this udonels reads version %d: install the udonels of the same release", e.Version, Version)
+	if e.Version != version {
+		return Env{}, fmt.Errorf("udone describes the app in version %d, and this udonels reads version %d: install the udonels of the same release", e.Version, version)
 	}
 	return e, nil
 }
 
 // Write writes e for udonels.
 func Write(w io.Writer, e Env) error {
-	e.Version = Version
+	e.Version = version
 	return json.NewEncoder(w).Encode(e)
 }

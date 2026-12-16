@@ -1,6 +1,7 @@
 package build
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,27 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestStrict(t *testing.T) {
-	tests := map[string]struct {
-		source string
-		want   bool
-	}{
-		"directive":              {source: `"use strict"; exports.a = 1;`, want: true},
-		"single quotes":          {source: `'use strict'`, want: true},
-		"after a license header": {source: "/**\n * @license x\n */\n\"use strict\";", want: true},
-		"after line comments":    {source: "// a\n// b\n\"use strict\";", want: true},
-		"after a hashbang":       {source: "#!/usr/bin/env node\n'use strict';", want: true},
-		"none":                   {source: `exports.a = 1; "use strict";`, want: false},
-		"empty":                  {source: ``, want: false},
-		"unclosed comment":       {source: `/* "use strict"`, want: false},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tt.want, strict([]byte(tt.source)))
-		})
-	}
-}
 
 func TestJoinedFiles(t *testing.T) {
 	tests := map[string]struct {
@@ -159,6 +139,27 @@ func TestJoinESModules(t *testing.T) {
 			},
 			imports: map[string]string{"a": "a@1.0.0/index.js"},
 		},
+		"a package that imports files by a pattern keeps all its files apart": {
+			codes: map[string]string{
+				"a@1.0.0/index.js":         `import{f}from"./sub/f.js";export const a=f;`,
+				"a@1.0.0/sub/f.js":         "export const f=l=>import(`./locale/${l}.js`);",
+				"a@1.0.0/sub/locale/en.js": `export default"en";`,
+				"b@1.0.0/index.js":         `import{x}from"./x.js";export const b=x;`,
+				"b@1.0.0/x.js":             `export const x=1;`,
+			},
+			imports: map[string]string{"a": "a@1.0.0/index.js", "b": "b@1.0.0/index.js"},
+			want:    []string{"b@1.0.0/x.js"},
+			entry:   `from"./sub/f.js"`,
+		},
+		"a pattern of concatenated strings is one too": {
+			codes: map[string]string{
+				"a@1.0.0/index.js":     `import{f}from"./f.js";export const a=f;`,
+				"a@1.0.0/f.js":         `export const f=l=>import("./locale/"+l+".js");`,
+				"a@1.0.0/locale/en.js": `export default"en";`,
+			},
+			imports: map[string]string{"a": "a@1.0.0/index.js"},
+			entry:   `from"./f.js"`,
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -177,6 +178,68 @@ func TestJoinESModules(t *testing.T) {
 				assert.NotContains(t, codes, f)
 			}
 			assert.Contains(t, string(codes["a@1.0.0/index.js"]), tt.entry)
+		})
+	}
+}
+
+// A barrel's wrapper holds the files only it reaches, so the page loads one
+// module for the names it imports. The entry it replaces is not loaded.
+func TestJoinESModules_Barrel(t *testing.T) {
+	codes := map[string]string{
+		"icons@1.0.0/a.js":      `import{make}from"./make.js";export default make("a");`,
+		"icons@1.0.0/b.js":      `import{make}from"./make.js";export default make("b");`,
+		"icons@1.0.0/make.js":   `import{shared}from"./shared.js";export const make=n=>n+shared;`,
+		"icons@1.0.0/shared.js": `export const shared=1;`,
+		"icons@1.0.0/other.js":  `import{shared}from"./shared.js";export const other=shared;`,
+	}
+	tests := map[string]struct {
+		module  string
+		imports map[string]string
+		want    []string // the files joined to the wrapper
+		holds   []string // what the wrapper holds
+		names   map[string]string
+	}{
+		"the files only it reaches": {
+			module:  `export{default as A}from"udone:icons/a.js";`,
+			imports: map[string]string{"icons": "icons@1.0.0/index.js", "udone:icons/a.js": "icons@1.0.0/a.js"},
+			want:    []string{"icons@1.0.0/a.js", "icons@1.0.0/make.js", "icons@1.0.0/shared.js"},
+			holds:   []string{`"a"`},
+			names:   map[string]string{"icons": "icons@1.0.0/index.js"},
+		},
+		"a file another module reaches by a specifier": {
+			module: `export{default as A}from"udone:icons/a.js";`,
+			imports: map[string]string{
+				"icons": "icons@1.0.0/index.js", "udone:icons/a.js": "icons@1.0.0/a.js", "icons/other": "icons@1.0.0/other.js",
+			},
+			want:  []string{"icons@1.0.0/a.js", "icons@1.0.0/make.js"},
+			holds: []string{`"a"`, `from"udone:icons/shared.js"`},
+			names: map[string]string{
+				"icons": "icons@1.0.0/index.js", "icons/other": "icons@1.0.0/other.js", "udone:icons/shared.js": "icons@1.0.0/shared.js",
+			},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			files := map[string][]byte{}
+			made := &importmap.Map{
+				Imports:   maps.Clone(tt.imports),
+				Integrity: map[string]string{},
+				Barrels:   map[string]importmap.Barrel{"icons": {Names: []string{"A"}, Module: tt.module}},
+			}
+			for file, code := range codes {
+				files[file] = []byte(code)
+				made.Integrity[file] = ""
+			}
+
+			removed, err := joinESModules(files, made)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, removed)
+			for _, want := range tt.holds {
+				assert.Contains(t, made.Barrels["icons"].Module, want)
+			}
+			assert.NotContains(t, made.Barrels["icons"].Module, `"b"`, "the app does not import B")
+			assert.Equal(t, tt.names, made.Imports)
 		})
 	}
 }
@@ -231,4 +294,28 @@ func TestMinifier_Minify(t *testing.T) {
 			assert.NotEqual(t, "from the cache", string(code))
 		})
 	}
+}
+
+func TestHostedPath(t *testing.T) {
+	tests := map[string]struct {
+		file, want string
+	}{
+		"a package":             {file: "react@19.3.1/cjs/react.production.js", want: "react/19.3.1/cjs/react.production.js"},
+		"a scoped package":      {file: "@radix-ui/react-dialog@1.1.0/dist/index.mjs", want: "radix-ui/react-dialog/1.1.0/dist/index.mjs"},
+		"an @ in a file's name": {file: "icons@2.0.0/logo@2x.png", want: "icons/2.0.0/logo@2x.png"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, hostedPath(tt.file))
+		})
+	}
+}
+
+// Two package files that one path would hold are an error, not one lost.
+func TestHostFiles_Clash(t *testing.T) {
+	codes := map[string][]byte{"@a/1.0.0@2.0.0/x.js": nil, "a@1.0.0/2.0.0/x.js": nil}
+
+	err := hostFiles(&importmap.Map{}, codes)
+
+	assert.ErrorContains(t, err, "would both be written as a/1.0.0/2.0.0/x.js")
 }

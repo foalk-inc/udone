@@ -42,10 +42,7 @@ type Config struct {
 	// compiles to, such as "react", or "@solidjs/web" for Solid's compiler,
 	// or empty for none.
 	JSXImportSource string
-	// Aliases are the app's, as dev and build resolve them, with absolute
-	// targets.
-	Aliases map[string][]string
-	Plugins []string // the app's, which may load one package in place of another
+	Plugins         []string // the app's, which may load one package in place of another
 	// Features, when not nil, is what Check looks up the features of the web
 	// platform the app uses in.
 	Features *baseline.Data
@@ -186,16 +183,12 @@ func envTypes(plugins []string) string {
 // tsconfigFor is the tsconfig.json for the app at app, as udone compiles it.
 func tsconfigFor(c Config, app string) (string, error) {
 	options := compilerOptions(c.JSXImportSource)
-	paths := maps.Clone(c.Aliases)
+	// The app's imports lead where dev and build take them.
+	paths := compat.Paths(app)
 	if slices.Contains(c.Plugins, importmap.PreactCompatPlugin) {
-		if paths == nil {
-			paths = map[string][]string{}
-		}
 		maps.Copy(paths, compatPaths(c, app))
 	}
-	if len(paths) > 0 {
-		options["paths"] = paths
-	}
+	options["paths"] = paths
 	content, err := json.Marshal(map[string]any{"compilerOptions": options, "include": []string{"src", envTypesName}})
 	return string(content), err
 }
@@ -292,11 +285,18 @@ func format(app string, diags []*ast.Diagnostic) []string {
 	return lines
 }
 
+// relAppPath is file's path in app, or file if it is not in app.
 func relAppPath(app, file string) string {
+	return relPath(app, file, runtime.GOOS == "windows" || runtime.GOOS == "darwin")
+}
+
+// relPath is relAppPath on a system whose paths fold case or not, so that
+// every system's answer can be tested on any.
+func relPath(app, file string, foldCase bool) string {
 	if rel, ok := strings.CutPrefix(file, app+"/"); ok {
 		return rel
 	}
-	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && len(file) > len(app) && file[len(app)] == '/' && strings.EqualFold(file[:len(app)], app) {
+	if foldCase && len(file) > len(app) && file[len(app)] == '/' && strings.EqualFold(file[:len(app)], app) {
 		return file[len(app)+1:]
 	}
 	return file

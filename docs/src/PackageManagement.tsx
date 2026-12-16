@@ -77,6 +77,17 @@ export default function PackageManagement() {
         {" "}
         <code>dev</code> says it in the browser console too.
       </p>
+      <p data-since="0.5.0">
+        An entry with code of its own gets that module too, as lucide's does beside its 2,000 icons,
+        as long as your app imports only names the entry re-exports from its files: what the entry
+        defines itself, such as lucide's <code>createIcons</code>, loads the package as published,
+        and so does a name the entry's code uses, such as by <code>Menu.Item = MenuItem</code>.
+        When that means 100 files or more, <code>tidy</code>, <code>dev</code> and{" "}
+        <code>build</code> warn, naming the file that imports it, the name, and what the package's
+        files weigh.{" "}
+        <code>build</code> writes the files the names you import need into that module, so the page
+        makes one request for them.
+      </p>
 
       <h2>When versions change</h2>
       <ul>
@@ -104,6 +115,12 @@ export default function PackageManagement() {
         already holds as an indirect dependency is declared at its locked version, so nothing moves.
         Only a package that is nowhere yet gets a new version. Packages no longer imported are
         removed; a package named only in a type import counts as used.
+      </p>
+      <p data-since="0.5.0">
+        Tests below <code>src</code>, named as <code>a_test.ts</code>, <code>a.test.tsx</code> or{" "}
+        <code>a.spec.ts</code>, are not read for what to add: declare a package only they import in{" "}
+        <code>devDependencies</code> by hand, if <code>check</code> is to find its types. A dependency
+        they still mention is not removed.
       </p>
       <CodeBlock code={tidyExample} label="Example" />
 

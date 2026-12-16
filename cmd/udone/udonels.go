@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/foalk-inc/udone/internal/appenv"
+	"github.com/foalk-inc/udone/internal/dev"
 	"github.com/foalk-inc/udone/internal/upgrade"
 )
 
@@ -24,14 +25,20 @@ func udonelsName() string {
 	return "udonels"
 }
 
-// besideUdone is where udonels goes: beside this udone, symlinks resolved as
-// upgrade resolves them, so that an editor finds it on the PATH too.
-func besideUdone() (string, error) {
+// executable is this udone's file, symlinks resolved: what upgrade replaces.
+func executable() (string, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	if self, err = filepath.EvalSymlinks(self); err != nil {
+	return filepath.EvalSymlinks(self)
+}
+
+// besideUdone is where udonels goes: beside this udone's file, which upgrade
+// replaces too, so that an editor finds it on the PATH as well.
+func besideUdone() (string, error) {
+	self, err := executable()
+	if err != nil {
 		return "", err
 	}
 	return filepath.Join(filepath.Dir(self), udonelsName()), nil
@@ -116,20 +123,29 @@ func runUdonels(ctx context.Context, name string, env appenv.Env, args []string,
 // errUdonelsFailed is that udonels failed and has said why on its stderr.
 var errUdonelsFailed = errors.New("udonels failed")
 
-// checkLines runs udonels check, at name, on env for dev, returning the lines
-// it prints.
-func checkLines(ctx context.Context, name string, env appenv.Env) ([]string, error) {
+// devCheck runs udonels check, at name, on env for dev: the type errors, and
+// the browsers that run the app when env has web-features.
+func devCheck(ctx context.Context, name string, env appenv.Env) (dev.Checked, error) {
+	var args []string
+	if env.WebFeatures != "" {
+		args = append(args, "-runs-in") // its sentence comes last
+	}
 	var out, errOut strings.Builder
-	_, err := runUdonels(ctx, name, env, nil, &out, &errOut)
+	_, err := runUdonels(ctx, name, env, args, &out, &errOut)
 	if errors.Is(err, errUdonelsFailed) {
-		return nil, errors.New(strings.TrimSpace(errOut.String()))
+		return dev.Checked{}, errors.New(strings.TrimSpace(errOut.String()))
 	}
 	if err != nil {
-		return nil, err
+		return dev.Checked{}, err
 	}
 	var lines []string
 	for line := range strings.Lines(out.String()) {
 		lines = append(lines, strings.TrimRight(line, "\r\n"))
 	}
-	return lines, nil
+	var checked dev.Checked
+	if len(args) > 0 && len(lines) > 0 {
+		checked.Browsers, lines = lines[len(lines)-1], lines[:len(lines)-1]
+	}
+	checked.Errors = lines
+	return checked, nil
 }

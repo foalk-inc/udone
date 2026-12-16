@@ -105,3 +105,25 @@ func Ready(ctx context.Context, root, dir, bin, wasm, cache string, modules int)
 	}
 	return udoneApp, viteApp, nil
 }
+
+// Change edits the text one component shows in the app at dir, as a change
+// that is then deployed would: the counter's heading, or with modules above 0
+// the label of the last generated component, a leaf. Both tools' apps get the
+// same edit.
+func Change(dir string, modules int) error {
+	file := filepath.Join(dir, "src", "Counter.tsx")
+	old, changed := "<h1>{props.title}</h1>", "<h1>{props.title} (new)</h1>"
+	if modules > 0 {
+		name := fmt.Sprintf("C%d", modules-1)
+		file = filepath.Join(dir, "src", "c", name+".tsx")
+		old, changed = `"`+name+`"`, `"`+name+` (new)"`
+	}
+	src, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	if strings.Count(string(src), old) != 1 {
+		return fmt.Errorf("%s does not have %s once", file, old)
+	}
+	return os.WriteFile(file, []byte(strings.Replace(string(src), old, changed, 1)), 0o644)
+}

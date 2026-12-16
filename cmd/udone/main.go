@@ -35,6 +35,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"errors"
@@ -69,7 +70,6 @@ import (
 	"github.com/foalk-inc/udone/internal/scaffold"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/tidy"
-	"github.com/foalk-inc/udone/internal/tsconfig"
 	"github.com/foalk-inc/udone/internal/upgrade"
 	"github.com/foalk-inc/udone/internal/wasm"
 )
@@ -88,7 +88,7 @@ var (
 //go:embed embed
 var embedded embed.FS
 
-const usage = `udone builds React, Preact and Solid apps without Node.js.
+const usage = `udone builds React, Preact, Solid and Hono apps without Node.js.
 
 Usage:
   udone new [flags] DIR      write a new app into DIR (-template react, preact or solid)
@@ -176,11 +176,8 @@ func upgradeSelf(ctx context.Context, wanted string) error {
 	if version == "dev" {
 		return errors.New("this udone was built from source; upgrade replaces released binaries only")
 	}
-	exe, err := os.Executable()
+	exe, err := executable()
 	if err != nil {
-		return err
-	}
-	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return err
 	}
 	release := upgrade.Release(wanted)
@@ -284,6 +281,10 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	if err := set.Parse(args[1:]); err != nil {
 		return config{}, err
 	}
+	// A usage error, as a flag's is, before anything is fetched.
+	if _, err := baseline.ParseTarget(cfg.baseline); err != nil {
+		return config{}, fmt.Errorf("udone %s: %w", cfg.command, err)
+	}
 	if set.NArg() > 1 {
 		return config{}, fmt.Errorf("udone %s: one directory at most, and flags before it", cfg.command)
 	}
@@ -366,9 +367,6 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	declared, err := npm.ParseManifest(content)
 	if err != nil {
 		return err
-	}
-	if tsconfig.WrittenByUdone(appDir) {
-		fmt.Fprintln(os.Stderr, `note: udone 0.4.0 wrote tsconfig.json for the editor, which udonels now serves: delete tsconfig.json, and "tsconfig": true from package.json`)
 	}
 	// From the plugins, which tidy leaves as they are.
 	runtime, err := importmap.Runtime(declared.Udone.Plugins)
@@ -457,7 +455,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 		env := appenv.Env{
 			App: filepath.ToSlash(appDir), Packages: filepath.ToSlash(pkgDir), JSXImportSource: jsxSource,
-			Aliases: tsconfig.Aliases(appDir), Plugins: declared.Udone.Plugins,
+			Plugins: declared.Udone.Plugins,
 		}
 		if withWebFeatures {
 			data, err := webFeatures(ctx, client, cacheDir)
@@ -476,10 +474,6 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 		return appenv.Write(os.Stdout, env)
 	case "check":
-		// Read before anything is fetched, so a typo fails at once.
-		if _, err := baseline.ParseTarget(cfg.baseline); err != nil {
-			return err
-		}
 		env, err := appEnv(ctx, cfg.browsers || cfg.baseline != "")
 		if err != nil {
 			return err
@@ -519,7 +513,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 			return err
 		}
-		warnings, err := build.Build(ctx, production, styles, appDir, outDir, pkgDir, cacheDir, lockID, declared.Udone.Plugins)
+		warnings, leftOut, err := build.Build(ctx, production, styles, appDir, outDir, pkgDir, cacheDir, lockID, declared.Udone.Plugins)
 		if err != nil {
 			return err
 		}
@@ -532,6 +526,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 		warn(record.Production.Slow)
 		fmt.Printf("built %s\n", outDir)
+		if len(leftOut) > 0 {
+			fmt.Println(leftOutNote(leftOut))
+		}
 		return nil
 	case "dev":
 		pkgDir := treeDir(cacheDir, lockID)
@@ -545,27 +542,38 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		if err != nil {
 			return err
 		}
-		var checkTypes func(context.Context) ([]string, error)
+		var checkApp func(context.Context) (dev.Checked, error)
 		if cfg.check {
 			// Found once: offline, dev warns once, not at every save.
 			findUdonels := sync.OnceValues(func() (string, error) { return udonels(ctx, cacheDir) })
-			checkTypes = func(ctx context.Context) ([]string, error) {
+			// The browsers are worth a warning, not the type errors: dev checks
+			// the types without web-features when it cannot fetch them.
+			findFeatures := sync.OnceValue(func() string {
+				data, err := webFeatures(ctx, client, cacheDir)
+				if err != nil {
+					log.Warn("no browsers to print: web-features", "err", err)
+					return ""
+				}
+				return filepath.ToSlash(data)
+			})
+			checkApp = func(ctx context.Context) (dev.Checked, error) {
 				ls, err := findUdonels()
 				if err != nil {
-					return nil, err
+					return dev.Checked{}, err
 				}
-				// dev prints type errors only: a baseline is check's, -baseline.
+				// No baseline: that is check's, -baseline.
 				env, err := appEnv(ctx, false)
 				if err != nil {
-					return nil, err
+					return dev.Checked{}, err
 				}
-				return checkLines(ctx, ls, env)
+				env.WebFeatures = findFeatures()
+				return devCheck(ctx, ls, env)
 			}
 		}
 		return dev.Serve(ctx, ln, dev.Options{
 			Compiler: development, Production: production, Styles: watched, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir, PkgDir: pkgDir,
 			LockID: lockID, Packages: packages, Declared: declared, CDN: cfg.cdn, Log: log,
-			Check: checkTypes, Out: os.Stdout,
+			Check: checkApp, Out: os.Stdout,
 		})
 	}
 
@@ -592,6 +600,12 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	}
 	if tools := declared.ViteTools(); len(tools) > 0 {
 		fmt.Printf("left out Vite's %s; remove them from package.json once done with Vite\n", strings.Join(tools, ", "))
+	}
+	for _, field := range declared.Gone() {
+		fmt.Printf("udone no longer reads %s in package.json; remove it\n", field)
+	}
+	if writtenByUdone(filepath.Join(appDir, "tsconfig.json")) {
+		fmt.Println("tsconfig.json is the one udone 0.4.0 wrote, which udone no longer reads; delete it, and its line in .gitignore")
 	}
 	if err := replace(lockPath, newLock); err != nil {
 		return err
@@ -620,7 +634,27 @@ func tailwindPin(ctx context.Context, releases string, declared npm.Manifest, pa
 	return tailwind.PinFor(ctx, releases, packages, record.Tailwind)
 }
 
+// maxLeftOut is how many of the names build left out it prints.
+const maxLeftOut = 8
+
+// leftOutNote says what build left out at the top of the app: the page
+// refers to none of it, and none of it is a file asked for by a fixed URL.
+func leftOutNote(leftOut []string) string {
+	names := strings.Join(leftOut[:min(len(leftOut), maxLeftOut)], ", ")
+	if more := len(leftOut) - maxLeftOut; more > 0 {
+		names += fmt.Sprintf(" and %d more", more)
+	}
+	return "left out, as the page does not refer to them: " + names
+}
+
 // warn tells the user what in the app makes its page slow.
+// writtenByUdone reports whether the file at path is a tsconfig.json that
+// udone 0.4.0 wrote for the editor, which starts so.
+func writtenByUdone(path string) bool {
+	content, err := os.ReadFile(path)
+	return err == nil && bytes.HasPrefix(content, []byte("// Written by udone"))
+}
+
 func warn(slow []importmap.Slow) {
 	for _, s := range slow {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", s)

@@ -149,16 +149,7 @@ func (d *documents) browsersTitle(ctx context.Context) string {
 	if err != nil {
 		return "Browsers unknown: " + err.Error()
 	}
-	runs, not := baseline.Summary(reqs)
-	switch {
-	case runs == "" && not == "":
-		return "Runs in any browser"
-	case runs == "":
-		return "Runs in none of " + not
-	case not == "":
-		return "Runs in " + runs
-	}
-	return "Runs in " + runs + "; not in " + not
+	return baseline.RunsIn(reqs)
 }
 
 // nameEnd is where the name of a feature of CSS that starts at start in text

@@ -2,6 +2,7 @@ package npm_test
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -96,6 +97,18 @@ func TestClient_FetchTypes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "export type V3 = 3;", string(content), "of two versions the newest is kept")
 	assert.FileExists(t, filepath.Join(tree, "greet", "index.js"))
+}
+
+func TestClient_FetchTypes_RequiresFetchFirst(t *testing.T) {
+	cache := t.TempDir()
+	missingTree := filepath.Join(cache, "missing-tree")
+	unist, _ := npmtest.Package(t, "@types/unist", "3.0.3", map[string]string{"index.d.ts": "export type V3 = 3;"})
+	client := npm.NewClient("", nil, 0, t.TempDir(), slog.New(slog.DiscardHandler))
+
+	err := client.FetchTypes(t.Context(), cache, missingTree, []npm.Package{unist})
+
+	assert.Error(t, err)
+	assert.NoDirExists(t, missingTree, "FetchTypes must not create pkgDir before Fetch")
 }
 
 func TestClient_Fetch_Integrity(t *testing.T) {
@@ -197,6 +210,31 @@ func TestClient_Resolve(t *testing.T) {
 	assert.Equal(t, string(lock), string(sameLock))
 }
 
+// A lock edited to fetch a package from elsewhere, with an integrity that
+// matches what is there, is refused, not fetched.
+func TestClient_Resolve_FrozenTarballElsewhere(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	lock := `{
+  "version": "5",
+  "specifiers": {
+    "npm:greet@1": "1.0.0"
+  },
+  "npm": {
+    "greet@1.0.0": {
+      "integrity": "sha512-z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg/SpIdNs6c5H0NE8XYXysP+DGNKHfuwvY7kxvUdBeoGlODJ6+SfaPg==",
+      "tarball": "https://evil.example/greet.tgz"
+    }
+  }
+}
+`
+
+	packages, _, err := npmtest.Client(t, npm.Registry).Resolve(ctx, []string{"greet@^1.0.0"}, []byte(lock), true)
+
+	assert.ErrorContains(t, err, "does not match the expected registry origin")
+	assert.Empty(t, packages)
+}
+
 func TestClient_Resolve_FrozenWithoutLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
@@ -254,6 +292,29 @@ func TestManifest_ViteTools(t *testing.T) {
 	assert.Equal(t, []string{"@preact/preset-vite", "@tailwindcss/vite", "@vitejs/plugin-react", "vite", "vite-plugin-solid", "vite-tsconfig-paths"}, m.ViteTools())
 }
 
+func TestManifest_Gone(t *testing.T) {
+	tests := map[string]struct {
+		content string
+		want    []string
+	}{
+		"as 0.4.0 wrote it": {
+			content: `{"udone": {"plugins": ["react"], "tsconfig": true, "compilerOptions": {"paths": {"@/*": ["./src/*"]}}}}`,
+			want:    []string{"udone.compilerOptions", "udone.tsconfig"},
+		},
+		"tsconfig false": {content: `{"udone": {"tsconfig": false}}`, want: []string{"udone.tsconfig"}},
+		"neither":        {content: `{"udone": {"plugins": ["react"]}}`},
+		"no udone field": {content: `{}`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			m, err := npm.ParseManifest([]byte(tt.content))
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.want, m.Gone())
+		})
+	}
+}
+
 func TestManifest_Declares(t *testing.T) {
 	m, err := npm.ParseManifest([]byte(testManifest))
 	require.NoError(t, err)
@@ -278,4 +339,12 @@ func TestParseManifest_Invalid(t *testing.T) {
 	_, err := npm.ParseManifest([]byte(`{"dependencies":`))
 
 	assert.ErrorContains(t, err, "package.json")
+}
+
+func TestParseManifest_ProxyAsViteWritesIt(t *testing.T) {
+	m, err := npm.ParseManifest([]byte(`{"udone":{"proxy":{"/api":{"target":"http://127.0.0.1:8080","changeOrigin":true},"/ws":"http://127.0.0.1:8081"}}}`))
+	require.NoError(t, err, "dev reads each prefix's value, a string or Vite's object")
+
+	assert.JSONEq(t, `{"target":"http://127.0.0.1:8080","changeOrigin":true}`, string(m.Udone.Proxy["/api"]))
+	assert.JSONEq(t, `"http://127.0.0.1:8081"`, string(m.Udone.Proxy["/ws"]))
 }

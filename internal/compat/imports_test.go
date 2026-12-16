@@ -11,11 +11,10 @@ import (
 )
 
 // testApp writes an app with the files the cases import.
-func testApp(t *testing.T) string {
-	t.Helper()
-	app := t.TempDir()
+func testApp(tb testing.TB) string {
+	tb.Helper()
+	app := tb.TempDir()
 	for name, content := range map[string]string{
-		"tsconfig.json":               `{"compilerOptions": {"paths": {"@/*": ["./src/*"]}}}`,
 		"src/App.tsx":                 "",
 		"src/lib/utils.ts":            "",
 		"src/components/index.ts":     "",
@@ -28,13 +27,13 @@ func testApp(t *testing.T) string {
 		"node_modules/react/index.js": "",
 	} {
 		file := filepath.Join(app, filepath.FromSlash(name))
-		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
-		require.NoError(t, os.WriteFile(file, []byte(content), 0o644))
+		require.NoError(tb, os.MkdirAll(filepath.Dir(file), 0o755))
+		require.NoError(tb, os.WriteFile(file, []byte(content), 0o644))
 	}
 	return app
 }
 
-func TestImports_Rewrite(t *testing.T) {
+func TestRewrite(t *testing.T) {
 	app := testApp(t)
 	tests := map[string]struct {
 		file string
@@ -45,12 +44,12 @@ func TestImports_Rewrite(t *testing.T) {
 		"without the extension":               {code: `import "./App";`, want: `import "./App.tsx";`},
 		"the .js a file builds to":            {code: `import "./lib/utils.js";`, want: `import "./lib/utils.ts";`},
 		"a folder":                            {code: `import "./components";`, want: `import "./components/index.ts";`},
-		"an alias":                            {code: `import "@/lib/utils";`, want: `import "./lib/utils.ts";`},
-		"an alias from below":                 {file: "src/components/ui/b.tsx", code: `import "@/lib/utils";`, want: `import "../../lib/utils.ts";`},
+		"from the root":                       {code: `import "/src/lib/utils";`, want: `import "./lib/utils.ts";`},
+		"from the root, from below":           {file: "src/components/ui/b.tsx", code: `import "/src/lib/utils";`, want: `import "../../lib/utils.ts";`},
 		"a style sheet":                       {code: `import "./index.css";`, want: `import "./index.css.js";`},
 		"a CSS module":                        {code: `import s from "./card.module.css"; s;`, want: `from "./card.module.css.js"`},
 		"an asset":                            {code: `import logo from "./logo.svg"; logo;`, want: `new URL("./logo.svg", import.meta.url).href`},
-		"an asset through an alias":           {file: "src/components/ui/b.tsx", code: `import logo from "@/logo.svg"; logo;`, want: `new URL("../../logo.svg", import.meta.url).href`},
+		"an asset from the root":              {file: "src/components/ui/b.tsx", code: `import logo from "/src/logo.svg"; logo;`, want: `new URL("../../logo.svg", import.meta.url).href`},
 		"import()":                            {code: `import("./App");`, want: `import("./App.tsx");`},
 		"export from":                         {code: `export * from "./lib/utils";`, want: `export * from "./lib/utils.ts";`},
 		"a package, even one in node_modules": {code: `import "react";`, want: `import "react";`},
@@ -72,7 +71,7 @@ func TestImports_Rewrite(t *testing.T) {
 }
 
 // What a browser would answer with a blank page is an error here.
-func TestImports_Rewrite_Refused(t *testing.T) {
+func TestRewrite_Refused(t *testing.T) {
 	app := testApp(t)
 	tests := map[string]struct {
 		code string
@@ -84,7 +83,7 @@ func TestImports_Rewrite_Refused(t *testing.T) {
 			want: `imports "title" from ./card.module.css, but a CSS module exports only its default, the object of its class names: write import styles from it, and use styles.title`,
 		},
 		"a name of a CSS module, exported": {
-			code: `export { "accent-border" as accent } from "@/card.module.css";`,
+			code: `export { "accent-border" as accent } from "/src/card.module.css";`,
 			want: `use styles["accent-border"]`,
 		},
 	}
@@ -98,7 +97,7 @@ func TestImports_Rewrite_Refused(t *testing.T) {
 }
 
 // The rest of the module is what the compiler made of it.
-func TestImports_Rewrite_KeepsTheModule(t *testing.T) {
+func TestRewrite_KeepsTheModule(t *testing.T) {
 	code := `import { a } from "./lib/utils";
 const unused = 1;
 import.meta.hot?.accept();
@@ -176,7 +175,10 @@ func TestImports_Rewrite_SelfReference(t *testing.T) {
 }
 
 func TestImports_Rewrite_OutsideSrc(t *testing.T) {
-	_, err := Rewrite(testApp(t), "src/main.tsx", `import "../tsconfig.json";`, false)
+	app := testApp(t)
+	require.NoError(t, os.WriteFile(filepath.Join(app, "outside.ts"), nil, 0o644))
+
+	_, err := Rewrite(app, "src/main.tsx", `import "../outside.ts";`, false)
 
 	assert.ErrorContains(t, err, "outside src")
 }
@@ -210,7 +212,7 @@ func TestImports_Rewrite_LinkDirEscape(t *testing.T) {
 
 // A folder below a linked one is where the link points too, after the folders
 // of the app's own imports are known.
-func TestImports_Rewrite_LinkDirEscapeDeep(t *testing.T) {
+func TestRewrite_LinkDirEscapeDeep(t *testing.T) {
 	app := testApp(t)
 	outside := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(outside, "deep"), 0o755))
@@ -224,9 +226,68 @@ func TestImports_Rewrite_LinkDirEscapeDeep(t *testing.T) {
 	assert.ErrorContains(t, err, "outside src")
 }
 
+func TestRewrite_LinkDirInsideAppOutsideSrc(t *testing.T) {
+	app := testApp(t)
+	require.NoError(t, os.WriteFile(filepath.Join(app, "package.json"), []byte("{}"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(app, "secret.ts"), []byte("export const x = 1;\n"), 0o644))
+	if err := os.Symlink(app, filepath.Join(app, "src", "root")); err != nil {
+		t.Skip("cannot make a link here:", err)
+	}
+
+	_, err := Rewrite(app, "src/main.tsx", `import "./root/secret.ts";`, false)
+
+	assert.ErrorContains(t, err, "outside src")
+}
+
+func TestRewrite_IndexlessDirAndExtensionlessEscape(t *testing.T) {
+	app := testApp(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(app, "src", "empty"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(app, "outside.ts"), []byte("export const x = 1;\n"), 0o644))
+
+	got, err := Rewrite(app, "src/main.tsx", `import "./empty";`, false)
+	require.NoError(t, err)
+	assert.Contains(t, got, `import "./empty";`)
+
+	_, err = Rewrite(app, "src/main.tsx", `import "../outside";`, false)
+	assert.ErrorContains(t, err, "outside src")
+
+	noIndex := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(noIndex, "src"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(noIndex, "src", "main.tsx"), nil, 0o644))
+	got, err = Rewrite(noIndex, "src/main.tsx", `import ".";`, false)
+	require.NoError(t, err)
+	assert.Contains(t, got, `import ".";`)
+}
+
+func TestRewrite_OutsideSrcSymlinkFallback(t *testing.T) {
+	t.Run("symlinked dir", func(t *testing.T) {
+		app := testApp(t)
+		outside := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(outside, "index.ts"), []byte("export const x = 1;\n"), 0o644))
+		if err := os.Symlink(outside, filepath.Join(app, "src", "ext")); err != nil {
+			t.Skip("cannot make a link here:", err)
+		}
+
+		_, err := Rewrite(app, "src/main.tsx", `import "./ext";`, false)
+		assert.ErrorContains(t, err, "outside src")
+	})
+
+	t.Run("extensionless symlink", func(t *testing.T) {
+		app := testApp(t)
+		outside := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(outside, "target.ts"), []byte("export const x = 1;\n"), 0o644))
+		if err := os.Symlink(filepath.Join(outside, "target.ts"), filepath.Join(app, "src", "link.ts")); err != nil {
+			t.Skip("cannot make a link here:", err)
+		}
+
+		_, err := Rewrite(app, "src/main.tsx", `import "./link";`, false)
+		assert.ErrorContains(t, err, "outside src")
+	})
+}
+
 // What the compiler left for the build to decide stays: esbuild must not
 // answer process.env.NODE_ENV itself, and a minified module stays minified.
-func TestImports_Rewrite_Production(t *testing.T) {
+func TestRewrite_Production(t *testing.T) {
 	code := `import{a}from"./lib/utils";export const dev=process.env.NODE_ENV!=="production",b=a;`
 
 	got, err := Rewrite(testApp(t), "src/main.tsx", code, true)
@@ -238,17 +299,17 @@ func TestImports_Rewrite_Production(t *testing.T) {
 }
 
 // An asset needs no plugin: its import becomes the web's way to name it.
-func TestImports_Rewrite_Asset(t *testing.T) {
+func TestRewrite_Asset(t *testing.T) {
 	app := testApp(t)
 	tests := map[string]struct {
 		code    string
 		want    string
 		wantErr string
 	}{
-		"default":    {code: `import logo from "./logo.svg"; console.log(logo);`, want: `new URL("./logo.svg", import.meta.url).href`},
-		"upper case": {code: `import p from "./photo.JPG"; console.log(p);`, want: `new URL("./photo.JPG", import.meta.url).href`},
-		"by name":    {code: `import { logo } from "./logo.svg"; console.log(logo);`, wantErr: "No matching export"},
-		"an alias":   {code: `import logo from "@/logo.svg"; console.log(logo);`, want: `new URL("./logo.svg", import.meta.url).href`},
+		"default":       {code: `import logo from "./logo.svg"; console.log(logo);`, want: `new URL("./logo.svg", import.meta.url).href`},
+		"upper case":    {code: `import p from "./photo.JPG"; console.log(p);`, want: `new URL("./photo.JPG", import.meta.url).href`},
+		"by name":       {code: `import { logo } from "./logo.svg"; console.log(logo);`, wantErr: "No matching export"},
+		"from the root": {code: `import logo from "/src/logo.svg"; console.log(logo);`, want: `new URL("./logo.svg", import.meta.url).href`},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -268,9 +329,14 @@ func TestImports_Rewrite_Asset(t *testing.T) {
 func TestHiddenAppPath(t *testing.T) {
 	tests := map[string]bool{
 		"package.json":          true,
+		"PACKAGE.JSON":          true,
 		"js.lock":               true,
+		"JS.LOCK":               true,
 		"tsconfig.json":         true,
 		"dist":                  true,
+		"dist/app.js":           true,
+		"node_modules":          true,
+		"node_modules/a/b.js":   true,
 		".env":                  true,
 		"src/.hidden.js":        true,
 		"package-lock.json":     true,
@@ -288,6 +354,45 @@ func TestHiddenAppPath(t *testing.T) {
 	for rel, want := range tests {
 		t.Run(rel, func(t *testing.T) {
 			assert.Equal(t, want, HiddenAppPath(rel))
+		})
+	}
+}
+
+func TestIsTest(t *testing.T) {
+	tests := map[string]bool{
+		"src/a_test.ts":          true,
+		"src/ui/a.test.tsx":      true,
+		"src/a.spec.js":          true,
+		"src/a.test.mjs":         true,
+		"src/a.ts":               false,
+		"src/test.ts":            false,
+		"src/latest.ts":          false,
+		"src/a.test.d.ts":        false, // types
+		"src/a.test.css":         false, // not a module
+		"src/__snapshots__/a.ts": false,
+		"a_test.ts":              false, // outside src
+		"scripts/a.test.js":      false,
+	}
+	for name, want := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, want, IsTest(name))
+		})
+	}
+}
+
+func TestImports_Rewrite_Test(t *testing.T) {
+	app := testApp(t)
+	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "a_test.ts"), nil, 0o644))
+	tests := map[string]string{
+		"relative":      "./a_test.ts",
+		"from the root": "/src/a_test.ts",
+		"from @/":       "@/a_test.ts",
+	}
+	for name, specifier := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := Rewrite(app, "src/main.tsx", `import "`+specifier+`";`, false)
+
+			assert.ErrorContains(t, err, `imports "`+specifier+`", which is a test: tests are not part of the app`)
 		})
 	}
 }

@@ -259,28 +259,34 @@ func PinFor(ctx context.Context, releases string, packages []npm.Package, record
 
 // asset is the name of the executable for this system.
 func asset() (string, error) {
-	if runtime.GOOS == "windows" {
-		if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
-			return "", fmt.Errorf("tailwindcss has no executable for %s/%s", runtime.GOOS, runtime.GOARCH)
+	return assetFor(runtime.GOOS, runtime.GOARCH, musl("/bin/sh"))
+}
+
+// assetFor is the name of the executable for goos and goarch, whose C
+// library is musl or not, so that every system's answer can be tested on any.
+func assetFor(goos, goarch string, isMusl bool) (string, error) {
+	if goos == "windows" {
+		if goarch != "amd64" && goarch != "arm64" {
+			return "", fmt.Errorf("tailwindcss has no executable for %s/%s", goos, goarch)
 		}
 		return "tailwindcss-windows-x64.exe", nil // Windows on ARM runs it too
 	}
 	var arch string
-	switch runtime.GOARCH {
+	switch goarch {
 	case "amd64":
 		arch = "x64"
 	case "arm64":
 		arch = "arm64"
 	default:
-		return "", fmt.Errorf("tailwindcss has no executable for %s/%s", runtime.GOOS, runtime.GOARCH)
+		return "", fmt.Errorf("tailwindcss has no executable for %s/%s", goos, goarch)
 	}
-	if runtime.GOOS == "darwin" {
+	if goos == "darwin" {
 		return "tailwindcss-macos-" + arch, nil
 	}
-	if musl("/bin/sh") {
+	if isMusl {
 		arch += "-musl"
 	}
-	return "tailwindcss-" + runtime.GOOS + "-" + arch, nil
+	return "tailwindcss-" + goos + "-" + arch, nil
 }
 
 // musl reports whether program, one of the system's own, is linked against
