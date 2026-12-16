@@ -5,7 +5,7 @@ import { footprint } from "./footprint.data.ts";
 const reproduce = `go build -o udone ./cmd/udone
 go run ./bench/footprint -udone ./udone -wasm udone-solid.wasm -json report.json`;
 
-const rawData = "https://github.com/foalk-inc/udone/blob/main/docs/src/footprint.data.ts";
+const rawData = "https://github.com/udone-dev/udone/blob/main/docs/src/footprint.data.ts";
 
 const names: Record<string, string> = {
   udone: "udone",
