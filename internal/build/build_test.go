@@ -1153,3 +1153,32 @@ func TestBuild_CSSModule(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(compiled), name, "what the copied module links has the same names")
 }
+
+func TestBuiltPage_RootURLs(t *testing.T) {
+	hashed := map[string]string{"src/main.tsx": "src/main.1a2b3c4d.js", "src/style.css": "src/style.5e6f7a8b.css"}
+	tests := map[string]struct{ page, want string }{
+		"double quotes": {
+			page: `<!-- importmap --><script type="module" src="/src/main.tsx"></script>`,
+			want: `HEAD<script type="module" src="./src/main.1a2b3c4d.js"></script>`,
+		},
+		"single quotes, as importmap.Entries reads them": {
+			page: `<!-- importmap --><script type='module' src='/src/main.tsx'></script>`,
+			want: `HEAD<script type='module' src='./src/main.1a2b3c4d.js'></script>`,
+		},
+		"upper case and spaces, as importmap.Entries reads them": {
+			page: `<LINK REL="stylesheet" HREF = "/src/style.css"><!-- importmap --><SCRIPT TYPE="module" SRC = "/src/main.tsx"></SCRIPT>`,
+			want: `<LINK REL="stylesheet" HREF="./src/style.5e6f7a8b.css">HEAD<SCRIPT TYPE="module" SRC="./src/main.1a2b3c4d.js"></SCRIPT>`,
+		},
+		"a URL of another origin stays": {
+			page: `<!-- importmap --><a href="//example.test/">x</a>`,
+			want: `HEAD<a href="//example.test/">x</a>`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := builtPage(tt.page, "HEAD", hashed)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

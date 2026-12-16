@@ -149,7 +149,7 @@ func (f finder) status(id *ast.Node) (baseline.Status, bool) {
 	}
 	if binding {
 		for _, owner := range f.typeNames(f.checker.GetTypeAtLocation(parent.Parent)) {
-			owner = strings.TrimSuffix(owner, "Constructor")
+			owner = ownerName(owner)
 			for _, k := range []string{"api." + owner + "." + id.Text(), "javascript.builtins." + owner + "." + id.Text()} {
 				if s, ok := f.data.Lookup(k); ok {
 					return s, true
@@ -194,7 +194,7 @@ func (f finder) keys(id *ast.Node, symbol *ast.Symbol) []string {
 func (f finder) memberKeys(object *ast.Node, name string, symbol *ast.Symbol) []string {
 	var keys []string
 	add := func(owner string) {
-		owner = strings.TrimSuffix(owner, "Constructor") // ArrayConstructor holds Array's statics
+		owner = ownerName(owner)
 		keys = append(keys, "api."+owner+"."+name, "javascript.builtins."+owner+"."+name)
 		if typedArrays[owner] {
 			keys = append(keys, "javascript.builtins.TypedArray."+name)
@@ -224,6 +224,19 @@ func (f finder) memberKeys(object *ast.Node, name string, symbol *ast.Symbol) []
 		keys = append(keys, "api."+name, "javascript.builtins."+name)
 	}
 	return keys
+}
+
+// ownerName is the interface that browser-compat-data puts the members of
+// name, an interface of TypeScript's declarations, on: ArrayConstructor holds
+// Array's statics, and ReadonlyArray, ReadonlySet and ReadonlyMap the methods
+// of Array, Set and Map, as on a readonly string[] or an array "as const".
+func ownerName(name string) string {
+	name = strings.TrimSuffix(name, "Constructor")
+	switch name {
+	case "ReadonlyArray", "ReadonlySet", "ReadonlyMap":
+		return strings.TrimPrefix(name, "Readonly")
+	}
+	return name
 }
 
 // globalKeys are those that may name the global name, its constructor first

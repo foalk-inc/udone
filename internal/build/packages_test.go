@@ -138,6 +138,27 @@ func TestJoinESModules(t *testing.T) {
 			},
 			imports: map[string]string{"a": "a@1.0.0/index.js"},
 		},
+		"a package that imports files by a pattern keeps all its files apart": {
+			codes: map[string]string{
+				"a@1.0.0/index.js":         `import{f}from"./sub/f.js";export const a=f;`,
+				"a@1.0.0/sub/f.js":         "export const f=l=>import(`./locale/${l}.js`);",
+				"a@1.0.0/sub/locale/en.js": `export default"en";`,
+				"b@1.0.0/index.js":         `import{x}from"./x.js";export const b=x;`,
+				"b@1.0.0/x.js":             `export const x=1;`,
+			},
+			imports: map[string]string{"a": "a@1.0.0/index.js", "b": "b@1.0.0/index.js"},
+			want:    []string{"b@1.0.0/x.js"},
+			entry:   `from"./sub/f.js"`,
+		},
+		"a pattern of concatenated strings is one too": {
+			codes: map[string]string{
+				"a@1.0.0/index.js":     `import{f}from"./f.js";export const a=f;`,
+				"a@1.0.0/f.js":         `export const f=l=>import("./locale/"+l+".js");`,
+				"a@1.0.0/locale/en.js": `export default"en";`,
+			},
+			imports: map[string]string{"a": "a@1.0.0/index.js"},
+			entry:   `from"./f.js"`,
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
