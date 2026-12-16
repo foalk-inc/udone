@@ -24,6 +24,7 @@ export interface PageLoad {
   readonly rttMs: number;
   readonly mbps: number;
   readonly repeat?: boolean; // a returning visit, with the cache of a first one
+  readonly changed?: boolean; // the returning visit comes after the app changed and was deployed again
   readonly runs: number;
   readonly a: string;
   readonly b: string;
