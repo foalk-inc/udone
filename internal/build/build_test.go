@@ -874,13 +874,15 @@ func packageTree(tb testing.TB, app string, contents map[string]string) string {
 // preloads and the end of the body links, as the faces of an app's sheet are;
 // what is left, if anything, is the sheet the head links in the package's
 // place. Each link carries the hash of the file it names, and the faces stay
-// in the hosted sheet unless every one has font-display: swap.
+// in the hosted sheet unless every one has font-display: swap and the page
+// shows something before its script runs.
 func TestBuild_PackageSheetFaces(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
 	const face = "@font-face{font-family:g;src:url(../../npm/DIR/greet/1.0.0/font.woff2);font-display:swap}"
 	tests := map[string]struct {
 		sheet       string // the package's
+		body        string // what index.html shows before its script runs
 		rest, faces string // the sheets build writes from it, if any
 	}{
 		"faces and rules": {
@@ -895,6 +897,10 @@ func TestBuild_PackageSheetFaces(t *testing.T) {
 		"a face that blocks": {
 			sheet: "@font-face { font-family: g; src: url(./font.woff2); font-display: block }",
 		},
+		"a page its script draws": {
+			sheet: "/*! greet license */\n@font-face { font-family: g; src: url(./font.woff2); font-display: swap }\np { color: red }",
+			body:  `<div id="root"></div>`,
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -906,8 +912,11 @@ func TestBuild_PackageSheetFaces(t *testing.T) {
 					Styles:    []string{"greet/style.css"},
 				},
 			}
+			if tt.body == "" {
+				tt.body = `<p>x</p>`
+			}
 			app := apptest.App(t, map[string]string{
-				"index.html":   `<html><head><!-- importmap --></head><body><p>x</p><script type="module" src="/src/main.tsx"></script></body></html>`,
+				"index.html":   `<html><head><!-- importmap --></head><body>` + tt.body + `<script type="module" src="/src/main.tsx"></script></body></html>`,
 				"src/main.tsx": `import "greet/style.css"; console.log(1);`,
 			})
 			_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
