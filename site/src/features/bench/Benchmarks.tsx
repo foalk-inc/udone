@@ -2,7 +2,7 @@ import { createMemo, For } from "solid-js";
 import { bench, type Row } from "./bench.data.ts";
 
 const page = "https://docs.udone.dev/benchmarks";
-const workflow = "https://github.com/foalk-inc/udone/blob/main/.github/workflows/bench.yml";
+const workflow = "https://github.com/udone-dev/udone/blob/main/.github/workflows/bench.yml";
 
 function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(2)} s`;
