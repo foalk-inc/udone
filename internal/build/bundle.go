@@ -201,7 +201,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		return nil, err
 	}
 	made.styles = styles
-	if made.names, err = importmap.MinifiedNames(result.OutputFiles[0].Contents, result.Metafile, made.imports); err != nil {
+	if made.names, err = importmap.OutputNames(result.OutputFiles[0].Contents, result.Metafile, made.imports); err != nil {
 		return nil, err
 	}
 	code := dynamicStyleImport.ReplaceAllString(string(result.OutputFiles[0].Contents), "Promise.resolve({})")

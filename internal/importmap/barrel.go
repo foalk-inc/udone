@@ -45,17 +45,14 @@ const barrelFile = "udone:"
 const WholeModule = "*"
 
 var (
-	// fileImport matches, in esbuild's output with whitespace minified, an
-	// import of a package file: its clause, as X,{a as b} or *as ns, and the
-	// file. A name as a string literal is left out, so that the name loads
-	// from the entry.
-	fileImport = regexp.MustCompile(`import\s*([^"'();]*?)\s*from\s*"(` + barrelFile + `[^"]*)"`)
 	// namespaceGetters matches esbuild's call that gives the entry's
 	// namespace object, which it makes for export * from, a getter for each
 	// name, as __export(ns,{A:()=>a}).
 	namespaceGetters = regexp.MustCompile(`\b__export\([\w$]+,\{[^{}]*\}\)`)
 	// lastExport matches the export that ends esbuild's output.
 	lastExport = regexp.MustCompile(`export\s*\{([^{}]*)\}\s*;?\s*$`)
+	// identifier matches a whole identifier, or a run of word characters.
+	identifier = regexp.MustCompile(`[\w$]+`)
 )
 
 // Barrel is the wrapper of a specifier whose package entry re-exports files.
@@ -221,9 +218,15 @@ type origin struct{ file, name string }
 // from, by the name as exported.
 func exportsOf(output string) map[string]origin {
 	bound := map[string]origin{} // by the local name
-	for _, m := range fileImport.FindAllStringSubmatch(output, -1) {
+	for _, m := range importFrom.FindAllStringSubmatch(output, -1) {
+		// A name as a string literal is left out, so that it loads from the
+		// entry.
+		var file string
+		if json.Unmarshal([]byte(m[2]), &file) != nil || !strings.HasPrefix(file, barrelFile) || strings.Contains(m[1], `"`) {
+			continue
+		}
 		for local, name := range ClauseBindings(m[1]) {
-			bound[local] = origin{m[2], name}
+			bound[local] = origin{file, name}
 		}
 	}
 	exports := map[string]origin{}
@@ -235,11 +238,15 @@ func exportsOf(output string) map[string]origin {
 	// export, and the getters esbuild makes for export * from. A file whose
 	// local name it mentions, even in a string, counts as used, for the code
 	// could change what the file exports through any of its names.
-	code := fileImport.ReplaceAllString(output[:last[0]], ";")
+	code := importFrom.ReplaceAllString(output[:last[0]], ";")
 	code = namespaceGetters.ReplaceAllString(code, ";")
+	mentioned := map[string]bool{}
+	for _, name := range identifier.FindAllString(code, -1) {
+		mentioned[name] = true
+	}
 	used := map[string]bool{} // files, by the specifier
 	for local, o := range bound {
-		if mentions(code, local) {
+		if mentioned[local] {
 			used[o.file] = true
 		}
 	}
@@ -277,12 +284,6 @@ func exportList(list string) map[string]string {
 		}
 	}
 	return names
-}
-
-// mentions reports whether code has the identifier name, not as part of a
-// longer one.
-func mentions(code, name string) bool {
-	return regexp.MustCompile(`(?:^|[^\w$])` + regexp.QuoteMeta(name) + `(?:[^\w$]|$)`).MatchString(code)
 }
 
 // wrapper is the module that re-exports what esbuild's output for an entry
@@ -360,11 +361,12 @@ func Quote(s string) string {
 }
 
 var (
-	// esbuild writes each import of a package on a line of its own, or across
-	// multiple lines for long named import lists, and an export of one's names
-	// as an import and a local export.
-	importFrom = regexp.MustCompile(`(?m)^import ([A-Za-z_$][\w$]*\s*,\s*\{[^}]*\}|\{[^}]*\}|[^\n;]+) from ("[^"]+");$`)
-	importOnly = regexp.MustCompile(`(?m)^import ("[^"]+");$`)
+	// esbuild writes each import of a package at the start of a statement,
+	// minified or not, and an export of one's names as an import and a local
+	// export. importFrom matches its clause and quoted specifier, importOnly
+	// an import of the specifier alone.
+	importFrom = regexp.MustCompile(`(?:^|[;}\n])import\s*((?:[A-Za-z_$][\w$]*\s*,\s*)?(?:\{[^}]*\}|\*\s*as\s+[A-Za-z_$][\w$]*)|[A-Za-z_$][\w$]*)\s*from\s*("[^"]+")`)
+	importOnly = regexp.MustCompile(`(?:^|[;}\n])import\s*("[^"]+")`)
 	// staticLoad matches a specifier where an import or export statement
 	// loads it: after from, or right after import. A specifier loaded beyond
 	// the imports importFrom and importOnly read, such as by export * from,
@@ -374,10 +376,6 @@ var (
 	staticLoad = regexp.MustCompile(`(?:\bfrom\s*|\bimport\s*)("(?:[^"\\\n]|\\.)*")`)
 	// esbuild heads the code of each file with a comment naming it.
 	fileComment = regexp.MustCompile(`(?m)^// (.+)$`)
-	// Minified, esbuild writes the imports of packages one after another,
-	// with no spaces but around as.
-	minifiedImportFrom = regexp.MustCompile(`(?:^|[;}\n])import\s*((?:[A-Za-z_$][\w$]*\s*,\s*)?(?:\{[^}]*\}|\*\s*as\s+[A-Za-z_$][\w$]*)|[A-Za-z_$][\w$]*)\s*from\s*("[^"]+")`)
-	minifiedImportOnly = regexp.MustCompile(`(?:^|[;}\n])import\s*("[^"]+")`)
 )
 
 // importedNames reads, from esbuild's output for the app and its metafile,
@@ -410,7 +408,7 @@ func importedNames(outputs []api.OutputFile, meta metafile, specifiers map[strin
 				end = headers[i+1][0]
 			}
 			file, code := string(output.Contents[header[2]:header[3]]), output.Contents[header[1]:end]
-			for specifier, used := range fileNames(code, specifiers) {
+			for specifier, used := range readNames(code, specifiers) {
 				names[specifier] = append(names[specifier], used...)
 				if slices.Contains(used, WholeModule) && whole[specifier] == "" {
 					whole[specifier] = file
@@ -433,18 +431,18 @@ func importedNames(outputs []api.OutputFile, meta metafile, specifiers map[strin
 	return names, whole, namedIn
 }
 
-// MinifiedNames reads, from code that esbuild bundled and minified and from
-// the build's metafile, the names imported from each of specifiers, as
+// OutputNames reads, from code that esbuild bundled, minified or not, and
+// from the build's metafile, the names imported from each of specifiers, as
 // App.Names has them. An import or export statement of a specifier that it
 // cannot read counts as used whole, so an import it misreads can only add
 // "*", never leave a name out; import() and require() it reads from the
 // metafile, as WalkApp does.
-func MinifiedNames(code []byte, metafileJSON string, specifiers map[string]bool) (map[string][]string, error) {
+func OutputNames(code []byte, metafileJSON string, specifiers map[string]bool) (map[string][]string, error) {
 	var meta metafile
 	if err := json.Unmarshal([]byte(metafileJSON), &meta); err != nil {
 		return nil, err
 	}
-	names := readNames(code, specifiers, minifiedImportFrom, minifiedImportOnly)
+	names := readNames(code, specifiers)
 	for input := range meta.Inputs {
 		for _, specifier := range meta.loads(input, specifiers) {
 			names[specifier] = append(names[specifier], WholeModule)
@@ -457,15 +455,8 @@ func MinifiedNames(code []byte, metafileJSON string, specifiers map[string]bool)
 	return names, nil
 }
 
-// fileNames reads the names one file's code imports from each specifier.
-func fileNames(code []byte, specifiers map[string]bool) map[string][]string {
-	return readNames(code, specifiers, importFrom, importOnly)
-}
-
-// readNames reads the names code imports from each specifier, by from, which
-// matches an import's clause and its quoted specifier, and only, which matches
-// an import of the specifier alone.
-func readNames(code []byte, specifiers map[string]bool, from, only *regexp.Regexp) map[string][]string {
+// readNames reads the names code imports from each specifier.
+func readNames(code []byte, specifiers map[string]bool) map[string][]string {
 	names := map[string][]string{}
 	read := map[string]int{} // the mentions understood, by specifier
 	add := func(quoted []byte, more ...string) {
@@ -476,10 +467,10 @@ func readNames(code []byte, specifiers map[string]bool, from, only *regexp.Regex
 		read[specifier]++
 		names[specifier] = append(names[specifier], more...)
 	}
-	for _, m := range from.FindAllSubmatch(code, -1) {
+	for _, m := range importFrom.FindAllSubmatch(code, -1) {
 		add(m[2], clauseNames(string(m[1]))...)
 	}
-	for _, m := range only.FindAllSubmatch(code, -1) {
+	for _, m := range importOnly.FindAllSubmatch(code, -1) {
 		add(m[1])
 	}
 	loads := map[string]int{} // the statements that load a module, by specifier
@@ -510,22 +501,11 @@ func (m metafile) loads(file string, specifiers map[string]bool) []string {
 }
 
 // clauseNames are the names an import clause takes, such as D, { a as b, c }:
-// default, a and c.
+// default, a and c, in no order. A name as a string literal counts as the
+// module whole.
 func clauseNames(clause string) []string {
-	if strings.Contains(clause, "*") || strings.Contains(clause, `"`) {
+	if strings.Contains(clause, `"`) {
 		return []string{WholeModule}
 	}
-	var names []string
-	before, list, braces := strings.Cut(clause, "{")
-	if strings.Trim(before, " ,") != "" {
-		names = append(names, "default")
-	}
-	if braces {
-		for item := range strings.SplitSeq(strings.TrimSuffix(strings.TrimSpace(list), "}"), ",") {
-			if name, _, _ := strings.Cut(strings.TrimSpace(item), " as "); name != "" {
-				names = append(names, name)
-			}
-		}
-	}
-	return names
+	return slices.Collect(maps.Values(ClauseBindings(clause)))
 }
