@@ -2,6 +2,7 @@ package dev
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
@@ -21,6 +22,15 @@ import (
 )
 
 func noEnv(string) string { return "" }
+
+// origins is udone.proxy with each origin written as a string.
+func origins(declared map[string]string) map[string]json.RawMessage {
+	raw := map[string]json.RawMessage{}
+	for prefix, origin := range declared {
+		raw[prefix], _ = json.Marshal(origin)
+	}
+	return raw
+}
 
 func TestNewProxy(t *testing.T) {
 	env := map[string]string{"API": "http://127.0.0.1:9000", "BAD": "127.0.0.1:9000"}
@@ -58,7 +68,7 @@ func TestNewProxy(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			p, err := newProxy(tt.declared, func(name string) string { return env[name] }, slog.New(slog.DiscardHandler))
+			p, err := newProxy(origins(tt.declared), func(name string) string { return env[name] }, slog.New(slog.DiscardHandler))
 			if tt.wantErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.wantErr)
@@ -74,11 +84,46 @@ func TestNewProxy(t *testing.T) {
 	}
 }
 
+func TestNewProxy_ViteOptions(t *testing.T) {
+	env := map[string]string{"API": "http://127.0.0.1:9000"}
+	tests := map[string]struct {
+		written string // the prefix /api's value
+		want    string // the origin
+		wantErr string
+	}{
+		"target":                    {written: `{"target": "http://127.0.0.1:8080"}`, want: "http://127.0.0.1:8080"},
+		"changeOrigin and ws":       {written: `{"target": "http://127.0.0.1:8080", "changeOrigin": true, "ws": true}`, want: "http://127.0.0.1:8080"},
+		"target from variable":      {written: `{"target": "$API"}`, want: "http://127.0.0.1:9000"},
+		"rewrite":                   {written: `{"target": "http://127.0.0.1:8080", "rewrite": "x"}`, wantErr: `"/api": udone takes target, changeOrigin and ws, not rewrite;`},
+		"several unknown":           {written: `{"target": "http://127.0.0.1:8080", "secure": false, "headers": {}}`, wantErr: `not headers, secure;`},
+		"no target":                 {written: `{"changeOrigin": true}`, wantErr: `"/api": target is the origin, a string`},
+		"target not a string":       {written: `{"target": {"host": "x"}}`, wantErr: `"/api": target is the origin, a string`},
+		"target not an origin":      {written: `{"target": "127.0.0.1:8080"}`, wantErr: `"/api": "127.0.0.1:8080" is not an origin`},
+		"changeOrigin false":        {written: `{"target": "http://127.0.0.1:8080", "changeOrigin": false}`, wantErr: `"/api": changeOrigin is false: the backend always gets its own Host; take it out`},
+		"ws false":                  {written: `{"target": "http://127.0.0.1:8080", "ws": false}`, wantErr: `"/api": ws is false: WebSocket upgrades always pass through; take it out`},
+		"neither string nor object": {written: `8080`, wantErr: `"/api": 8080 is not an origin, such as "http://127.0.0.1:8080"`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			declared := map[string]json.RawMessage{"/api": json.RawMessage(tt.written)}
+			p, err := newProxy(declared, func(name string) string { return env[name] }, slog.New(slog.DiscardHandler))
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, p, 1)
+			assert.Equal(t, tt.want, p[0].origin)
+		})
+	}
+}
+
 func TestProxy_Match(t *testing.T) {
-	p, err := newProxy(map[string]string{
+	p, err := newProxy(origins(map[string]string{
 		"/api":    "http://127.0.0.1:8080",
 		"/api/v2": "http://127.0.0.1:8082",
-	}, noEnv, slog.New(slog.DiscardHandler))
+	}), noEnv, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 
 	tests := map[string]struct {
@@ -116,7 +161,7 @@ func testServeProxy(t *testing.T, ctx context.Context, backend string) string {
 	done := make(chan error, 1)
 	go func() {
 		declared := npm.Manifest{}
-		declared.Udone.Proxy = map[string]string{"/api": backend}
+		declared.Udone.Proxy = origins(map[string]string{"/api": backend})
 		done <- Serve(ctx, ln, Options{
 			Compiler: wasmtest.Helper(t), Production: wasmtest.Helper(t).Production(), Fetcher: npmtest.Client(t, ""), AppDir: app, LockID: "lock-1",
 			Declared: declared, CDN: "https://cdn.test/npm/", Log: slog.New(slog.DiscardHandler),
