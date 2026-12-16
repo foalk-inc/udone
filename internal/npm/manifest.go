@@ -18,6 +18,13 @@ type Manifest struct {
 		// Read only to say that udone no longer reads them: see Gone.
 		CompilerOptions json.RawMessage `json:"compilerOptions"`
 		Tsconfig        json.RawMessage `json:"tsconfig"`
+
+		// Experiments are the names of the experiments the app turns on;
+		// package experiment reads them.
+		Experiments []string `json:"experiments"`
+		// Prerender lists pages, as URL paths, that the prerender
+		// experiment renders though no link reaches them, such as "/404".
+		Prerender []string `json:"prerender"`
 	} `json:"udone"`
 }
 
