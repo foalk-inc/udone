@@ -87,7 +87,7 @@ type server struct {
 
 	envMu     sync.Mutex
 	envCached viteenv.Env
-	envStamps [4]envStamp
+	envStamps []envStamp
 	envReady  bool
 }
 
@@ -102,7 +102,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	serving := false
 	defer func() {
 		if !serving {
-			_ = ln.Close()
+			err = errors.Join(err, ln.Close())
 		}
 	}()
 	proxy, err := newProxy(o.Declared.Udone.Proxy, os.Getenv, o.Log) // before the import map, so a typo fails at once
@@ -491,9 +491,6 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 // notes the classes it gives, by which the next change to it tells whether
 // the page must reload to have them.
 func (s *server) cssModule(name string) (css, classes string, err error) {
-	if _, err := fs.Stat(s.app, name); err != nil {
-		return "", "", err
-	}
 	if uses, err := tailwind.UsesFile(s.app, name); err != nil {
 		return "", "", err
 	} else if uses {
@@ -521,15 +518,19 @@ func (s *server) module(name, code string) (string, error) {
 }
 
 func (s *server) env() (viteenv.Env, error) {
-	var stamps [4]envStamp
-	for i, name := range []string{".env", ".env.local", ".env.development", ".env.development.local"} {
+	if !slices.Contains(s.plugins, viteenv.Plugin) {
+		return viteenv.Env{}, nil
+	}
+	names := viteenv.Files("development")
+	stamps := make([]envStamp, len(names))
+	for i, name := range names {
 		if info, err := fs.Stat(s.app, name); err == nil && !info.IsDir() {
 			stamps[i] = envStamp{exists: true, mod: info.ModTime(), size: info.Size()}
 		}
 	}
 	s.envMu.Lock()
 	defer s.envMu.Unlock()
-	if s.envReady && s.envStamps == stamps {
+	if s.envReady && sameEnvStamps(s.envStamps, stamps) {
 		return s.envCached, nil
 	}
 	env, err := viteenv.New(s.plugins, s.dir, "development")
@@ -540,6 +541,18 @@ func (s *server) env() (viteenv.Env, error) {
 	s.envStamps = stamps
 	s.envReady = true
 	return s.envCached, nil
+}
+
+func sameEnvStamps(a, b []envStamp) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].exists != b[i].exists || a[i].size != b[i].size || !a[i].mod.Equal(b[i].mod) {
+			return false
+		}
+	}
+	return true
 }
 
 // stylesheet serves what Tailwind makes of a style sheet.

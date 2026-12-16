@@ -49,6 +49,11 @@ type unset struct {
 	reads map[string]bool
 }
 
+// Files returns the .env filenames read for mode, in precedence order.
+func Files(mode string) []string {
+	return []string{".env", ".env.local", ".env." + mode, ".env." + mode + ".local"}
+}
+
 // New reads the env of the app in appDir for mode, "development" or
 // "production", if plugins has Plugin. Its files are read in Vite's order,
 // a later one winning: .env, .env.local, .env.[mode], .env.[mode].local. A
@@ -58,7 +63,7 @@ func New(plugins []string, appDir, mode string) (Env, error) {
 		return Env{}, nil
 	}
 	values := map[string]string{}
-	for _, name := range []string{".env", ".env.local", ".env." + mode, ".env." + mode + ".local"} {
+	for _, name := range Files(mode) {
 		content, err := os.ReadFile(filepath.Join(appDir, name))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue

@@ -1,6 +1,7 @@
 package tailwind
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io/fs"
@@ -17,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestUses(t *testing.T) {
+func TestUsesFile_Direct(t *testing.T) {
 	tests := map[string]struct {
 		css  string
 		want bool
@@ -35,7 +36,10 @@ func TestUses(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tt.want, uses([]byte(tt.css)))
+			got, err := UsesFile(fstest.MapFS{"src/app.css": {Data: []byte(tt.css)}}, "src/app.css")
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
@@ -104,17 +108,17 @@ func TestPinFor_Refused(t *testing.T) {
 	}
 }
 
-func mustAsset(t *testing.T) string {
-	t.Helper()
+func mustAsset(tb testing.TB) string {
+	tb.Helper()
 	name, err := asset()
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return name
 }
 
 // release serves content as this system's executable.
-func release(t *testing.T, content string) (url string, pin *Pin) {
-	t.Helper()
-	name := mustAsset(t)
+func release(tb testing.TB, content string) (url string, pin *Pin) {
+	tb.Helper()
+	name := mustAsset(tb)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v4.1.0/"+name {
 			http.NotFound(w, r)
@@ -122,15 +126,15 @@ func release(t *testing.T, content string) (url string, pin *Pin) {
 		}
 		_, _ = w.Write([]byte(content))
 	}))
-	t.Cleanup(server.Close)
+	tb.Cleanup(server.Close)
 	sum := sha256.Sum256([]byte(content))
 	return server.URL, &Pin{Version: "4.1.0", SHA256: map[string]string{name: hex.EncodeToString(sum[:])}}
 }
 
-func write(t *testing.T, name, content string) {
-	t.Helper()
-	require.NoError(t, os.MkdirAll(filepath.Dir(name), 0o755))
-	require.NoError(t, os.WriteFile(name, []byte(content), 0o644))
+func write(tb testing.TB, name, content string) {
+	tb.Helper()
+	require.NoError(tb, os.MkdirAll(filepath.Dir(name), 0o755))
+	require.NoError(tb, os.WriteFile(name, []byte(content), 0o644))
 }
 
 func TestOpen(t *testing.T) {
@@ -241,7 +245,7 @@ func TestSheets(t *testing.T) {
 		},
 		"no src": {app: fstest.MapFS{"index.html": {}}},
 		"a file gone as it is read": {
-			app:  gone{fstest.MapFS{"src/a.css": {}, "src/b.css": {Data: []byte(`@import "tailwindcss";`)}}, "src/a.css"},
+			app:  fakeMissingFS{fstest.MapFS{"src/a.css": {}, "src/b.css": {Data: []byte(`@import "tailwindcss";`)}}, "src/a.css"},
 			want: []string{"src/b.css"},
 		},
 	}
@@ -255,21 +259,23 @@ func TestSheets(t *testing.T) {
 	}
 }
 
-// gone is app with the file name listed but not there to open, as when an
-// editor removes it during a walk.
-type gone struct {
+// fakeMissingFS is app with the file name listed but not there to open, as
+// when an editor removes it during a walk.
+type fakeMissingFS struct {
 	fstest.MapFS
 	name string
 }
 
-func (g gone) Open(name string) (fs.File, error) {
+var _ fs.ReadFileFS = fakeMissingFS{}
+
+func (g fakeMissingFS) Open(name string) (fs.File, error) {
 	if name == g.name {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
 	}
 	return g.MapFS.Open(name)
 }
 
-func (g gone) ReadFile(name string) ([]byte, error) {
+func (g fakeMissingFS) ReadFile(name string) ([]byte, error) {
 	if name == g.name {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
 	}
@@ -311,9 +317,74 @@ func TestFollow_FirstBuildFails(t *testing.T) {
 	var errs []error
 
 	err := follow(strings.NewReader("│ Error: ENOENT: no such file or directory\nDone in 6s\n"), "src/app.css", output,
-		func([]byte) { t.Error("built, with no CSS") }, func(err error) { errs = append(errs, err) })
+		func([]byte) { assert.Fail(t, "built, with no CSS") }, func(err error) { errs = append(errs, err) })
 
 	require.NoError(t, err)
 	require.Len(t, errs, 1)
 	assert.ErrorContains(t, errs[0], "ENOENT")
+}
+
+func TestFollow_LongLine(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "out.css")
+	require.NoError(t, os.WriteFile(output, []byte(".ok{}"), 0o644))
+	stderr := "│ " + strings.Repeat("a", 128*1024) + "\nDone in 5ms\nDone in 5ms\n"
+	var builtCount int
+	var errs []error
+
+	err := follow(strings.NewReader(stderr), "src/app.css", output,
+		func([]byte) { builtCount++ }, func(err error) { errs = append(errs, err) })
+
+	require.NoError(t, err)
+	assert.Len(t, errs, 1)
+	assert.Equal(t, 1, builtCount)
+}
+
+type fakeStatErrFS struct {
+	fstest.MapFS
+	name string
+	err  error
+}
+
+var (
+	_ fs.StatFS     = fakeStatErrFS{}
+	_ fs.ReadFileFS = fakeStatErrFS{}
+)
+
+func (f fakeStatErrFS) Stat(name string) (fs.FileInfo, error) {
+	if name == f.name {
+		return nil, f.err
+	}
+	return f.MapFS.Stat(name)
+}
+
+func TestUsesFile_StatError(t *testing.T) {
+	app := fakeStatErrFS{
+		MapFS: fstest.MapFS{
+			"src/app.css":    {Data: []byte(`@import "./secret.css";`)},
+			"src/secret.css": {Data: []byte(`@import "tailwindcss";`)},
+		},
+		name: "src/secret.css",
+		err:  fs.ErrPermission,
+	}
+
+	_, err := UsesFile(app, "src/app.css")
+
+	assert.ErrorIs(t, err, fs.ErrPermission)
+}
+
+func TestOpening_Wait(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	op := OpenInBackground(ctx, Options{
+		Pin:      &Pin{Version: "4.1.0", SHA256: map[string]string{mustAsset(t): "aa"}},
+		Releases: "http://unused.invalid",
+		CacheDir: t.TempDir(),
+		PkgDir:   t.TempDir(),
+		LockID:   "lock",
+	})
+
+	op.Wait()
+	err := op.Watch(t.Context(), "src/app.css", false, func([]byte) {}, func(error) {})
+
+	assert.Error(t, err)
 }

@@ -2,16 +2,26 @@ package tidy
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/foalk-inc/udone/internal/apptest"
+	"github.com/foalk-inc/udone/internal/jsx"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/npm/npmtest"
-	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type fakeResolver struct{ tb testing.TB }
+
+var _ resolver = fakeResolver{}
+
+func (f fakeResolver) Resolve(context.Context, []string, []byte, bool) ([]npm.Package, []byte, error) {
+	require.FailNow(f.tb, "unexpected Resolve call")
+	return nil, nil, nil
+}
 
 func testApp(tb testing.TB, files map[string]string) string {
 	tb.Helper()
@@ -39,7 +49,7 @@ func TestTidy_Add(t *testing.T) {
 	content := []byte(`{"name":"app","dependencies":{"parent":"^1.0.0"},"private":true}`)
 
 	client := npmtest.Client(t, after)
-	got, err := Tidy(ctx, wasmtest.Helper(t), client, app, content, lock)
+	got, err := Tidy(ctx, jsx.Compiler{}, client, app, content, lock)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"fresh@^2.3.0", "held@^1.0.0"}, got.Added)
@@ -55,12 +65,10 @@ func TestTidy_Add(t *testing.T) {
 }
 
 func TestTidy_PreactCompat(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
-	defer cancel()
 	app := testApp(t, map[string]string{"main.tsx": `import "preact"; import { useState } from "react"; import "react-dom/client"; console.log(useState);`})
 	content := []byte(`{"dependencies":{"preact":"1"},"udone":{"plugins":["preact-compat"]}}`)
 
-	got, err := Tidy(ctx, wasmtest.Helper(t), npmtest.Client(t, npmtest.Registry(t, nil, nil)), app, content, nil)
+	got, err := Tidy(t.Context(), jsx.Compiler{}, fakeResolver{t}, app, content, nil)
 
 	require.NoError(t, err)
 	assert.Empty(t, got.Added, "preact/compat provides react and react-dom")
@@ -68,8 +76,6 @@ func TestTidy_PreactCompat(t *testing.T) {
 }
 
 func TestTidy_Remove(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
-	defer cancel()
 	app := testApp(t, map[string]string{
 		"main.tsx":  `import "used";`,
 		"other.ts":  `import "elsewhere"; export const a = 1;`, // not reached from main.tsx
@@ -79,7 +85,7 @@ func TestTidy_Remove(t *testing.T) {
 	content := []byte(`{"dependencies":{"used":"1","elsewhere":"1","typed-only":"1","styles":"1","unused":"1"},
 		"devDependencies":{"tool":"1"}}`)
 
-	got, err := Tidy(ctx, wasmtest.Helper(t), npmtest.Client(t, npmtest.Registry(t, nil, nil)), app, content, nil)
+	got, err := Tidy(t.Context(), jsx.Compiler{}, fakeResolver{t}, app, content, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"unused"}, got.Removed)
@@ -90,8 +96,6 @@ func TestTidy_Remove(t *testing.T) {
 }
 
 func TestTidy_NothingToDo(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
-	defer cancel()
 	// URLs, node: and paths in CSS are not packages.
 	app := testApp(t, map[string]string{
 		"main.tsx": `import "used"; import "https://example.test/x.js"; import "node:fs"; import "./a.css";`,
@@ -101,7 +105,7 @@ func TestTidy_NothingToDo(t *testing.T) {
 	})
 	content := []byte(`{ "dependencies": { "used": "1" } }`)
 
-	got, err := Tidy(ctx, wasmtest.Helper(t), npmtest.Client(t, npmtest.Registry(t, nil, nil)), app, content, nil)
+	got, err := Tidy(t.Context(), jsx.Compiler{}, fakeResolver{t}, app, content, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, string(content), string(got.Manifest), "an unchanged file must not be reformatted")
@@ -113,44 +117,56 @@ func TestTidy_UnknownPackage(t *testing.T) {
 	app := testApp(t, map[string]string{"main.tsx": `import "nope";`})
 	client := npmtest.Client(t, npmtest.Registry(t, nil, nil))
 
-	_, err := Tidy(ctx, wasmtest.Helper(t), client, app, []byte(`{}`), nil)
+	_, err := Tidy(ctx, jsx.Compiler{}, client, app, []byte(`{}`), nil)
 
 	assert.ErrorContains(t, err, "nope")
 }
 
 func TestTidy_ViteTool(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
-	defer cancel()
 	app := testApp(t, map[string]string{"main.tsx": `import { ViteSSG } from "vite-ssg"; console.log(ViteSSG);`})
-	client := npmtest.Client(t, npmtest.Registry(t, nil, nil))
 
-	_, err := Tidy(ctx, wasmtest.Helper(t), client, app, []byte(`{ "dependencies": { "vite-ssg": "^28" } }`), nil)
+	_, err := Tidy(t.Context(), jsx.Compiler{}, fakeResolver{t}, app, []byte(`{ "dependencies": { "vite-ssg": "^28" } }`), nil)
 
 	assert.ErrorContains(t, err, `the app imports "vite-ssg", a Vite package udone does not run`)
 }
 
 func TestTidy_Alias(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
-	defer cancel()
 	app := testApp(t, map[string]string{"main.tsx": `import { cn } from "@/lib/utils"; import { x } from "~/x"; console.log(cn, x);`, "lib/utils.ts": `export const cn = 1;`})
-	client := npmtest.Client(t, npmtest.Registry(t, nil, nil))
 
-	_, err := Tidy(ctx, wasmtest.Helper(t), client, app, []byte(`{}`), nil)
+	_, err := Tidy(t.Context(), jsx.Compiler{}, fakeResolver{t}, app, []byte(`{}`), nil)
 
 	assert.ErrorContains(t, err, `the app imports "~/x", an alias: udone has none; import from src as "@/...", or from the app's root as "/src/..."`)
 }
 
 // An import from src through @/ is the app's own file, not a package.
 func TestTidy_FromSrc(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
-	defer cancel()
 	app := testApp(t, map[string]string{"main.tsx": `import { cn } from "@/lib/utils"; console.log(cn);`, "lib/utils.ts": `export const cn = 1;`})
-	client := npmtest.Client(t, npmtest.Registry(t, nil, nil))
 
-	got, err := Tidy(ctx, wasmtest.Helper(t), client, app, []byte(`{}`), nil)
+	got, err := Tidy(t.Context(), jsx.Compiler{}, fakeResolver{t}, app, []byte(`{}`), nil)
 
 	require.NoError(t, err)
 	assert.Empty(t, got.Added)
+}
+
+func TestSources_SkipsDotfilesAndDotdirs(t *testing.T) {
+	app := testApp(t, map[string]string{
+		"main.tsx":       `import "used";`,
+		"style.css":      `p {}`,
+		".hidden.ts":     `import "secret";`,
+		".#lock.tsx":     `import "lock";`,
+		".old/legacy.ts": `import "legacy";`,
+	})
+
+	files, text, err := sources(app)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		filepath.Join(app, "src", "main.tsx"),
+		filepath.Join(app, "src", "style.css"),
+	}, files)
+	assert.NotContains(t, text, "secret")
+	assert.NotContains(t, text, "lock")
+	assert.NotContains(t, text, "legacy")
 }
 
 func TestWithDependencies(t *testing.T) {

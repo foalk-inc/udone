@@ -54,14 +54,26 @@ var needsTailwind = regexp.MustCompile(`@import\s*(?:url\(\s*["']?tailwindcss(?:
 
 var comments = regexp.MustCompile(`(?s)/\*.*?\*/`)
 
-// uses reports whether a style sheet, by its own content, is one that
-// Tailwind has to compile. UsesFile also follows its @imports.
-func uses(css []byte) bool {
-	return needsTailwind.Match(comments.ReplaceAll(css, nil))
-}
-
 // imports finds the URLs a style sheet @imports.
 var imports = regexp.MustCompile(`@import\s*(?:url\(\s*(?:["']([^"']+)["']|([^"'\s)]+))\s*\)|["']([^"']+)["'])`)
+
+// localImports returns the local app paths named by @import rules in stripped.
+func localImports(name string, stripped []byte) []string {
+	var out []string
+	for _, m := range imports.FindAllSubmatch(stripped, -1) {
+		target := m[1]
+		if len(target) == 0 {
+			target = m[2]
+		}
+		if len(target) == 0 {
+			target = m[3]
+		}
+		if imported, ok := local(name, string(target)); ok {
+			out = append(out, imported)
+		}
+	}
+	return out
+}
 
 // UsesFile reports whether the style sheet name in app is one that Tailwind
 // has to compile: it uses Tailwind itself, or it @imports a sheet of the
@@ -82,19 +94,18 @@ func usesFile(app fs.FS, name string, seen map[string]bool) (bool, error) {
 	if needsTailwind.Match(stripped) {
 		return true, nil
 	}
-	for _, m := range imports.FindAllSubmatch(stripped, -1) {
-		target := m[1]
-		if len(target) == 0 {
-			target = m[2]
-		}
-		if len(target) == 0 {
-			target = m[3]
-		}
-		imported, ok := local(name, string(target))
-		if !ok || seen[imported] {
+	for _, imported := range localImports(name, stripped) {
+		if seen[imported] {
 			continue
 		}
-		if info, err := fs.Stat(app, imported); err != nil || info.IsDir() {
+		info, err := fs.Stat(app, imported)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // Tailwind, or the browser, reports it
+		}
+		if err != nil {
+			return false, err
+		}
+		if info.IsDir() {
 			continue // Tailwind, or the browser, reports it
 		}
 		found, err := usesFile(app, imported, seen)
@@ -181,17 +192,8 @@ func TrackedSheets(app fs.FS) (map[string]bool, error) {
 			return
 		}
 		stripped := comments.ReplaceAll(content, nil)
-		for _, m := range imports.FindAllSubmatch(stripped, -1) {
-			target := m[1]
-			if len(target) == 0 {
-				target = m[2]
-			}
-			if len(target) == 0 {
-				target = m[3]
-			}
-			if imported, ok := local(name, string(target)); ok {
-				markImports(imported)
-			}
+		for _, imported := range localImports(name, stripped) {
+			markImports(imported)
 		}
 	}
 	err := WalkSheets(app, func(name string) error {
@@ -495,7 +497,9 @@ func (c *Compiler) Watch(ctx context.Context, file string, poll bool, built func
 	if poll {
 		args = append(args, "--poll")
 	}
-	cmd := c.command(ctx, args...)
+	watchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := c.command(watchCtx, args...)
 	// Tailwind stops watching when its input closes, so it does not outlive
 	// udone, however that ends.
 	stdin, err := cmd.StdinPipe()
@@ -511,9 +515,15 @@ func (c *Compiler) Watch(ctx context.Context, file string, poll bool, built func
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	err = errors.Join(follow(stderr, file, output, built, failed), cmd.Wait())
+	followErr := follow(stderr, file, output, built, failed)
+	cancel()
+	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	err = errors.Join(followErr, waitErr)
+	if err == nil {
+		return fmt.Errorf("tailwindcss %s stopped", file)
 	}
 	return fmt.Errorf("tailwindcss %s stopped: %w", file, err)
 }
@@ -522,30 +532,35 @@ func (c *Compiler) Watch(ctx context.Context, file string, poll bool, built func
 // prints "Done in" after each build, after the error if it failed; on success
 // the CSS is in output.
 func follow(stderr io.Reader, file, output string, built func(css []byte), failed func(error)) error {
-	lines := bufio.NewScanner(stderr)
+	r := bufio.NewReader(stderr)
 	var report []string // what Tailwind said since the last build
-	for lines.Scan() {
-		line := strings.TrimSpace(escapes.ReplaceAllString(lines.Text(), ""))
-		switch {
-		case strings.HasPrefix(line, "Done in "):
-			if len(report) > 0 {
-				failed(fmt.Errorf("tailwindcss %s: %s", file, strings.Join(report, "\n")))
-				report = nil
-				continue
+	for {
+		raw, err := r.ReadString('\n')
+		if len(raw) > 0 {
+			line := strings.TrimSpace(escapes.ReplaceAllString(raw, ""))
+			switch {
+			case strings.HasPrefix(line, "Done in "):
+				if len(report) > 0 {
+					failed(fmt.Errorf("tailwindcss %s: %s", file, strings.Join(report, "\n")))
+					report = nil
+				} else if css, readErr := os.ReadFile(output); readErr != nil {
+					failed(readErr)
+				} else {
+					built(css)
+				}
+			case line == "" || line == "Error:" || line == "┌" || line == "└" || strings.HasPrefix(line, "≈ tailwindcss"):
+				// the frame of an error, and the banner
+			default:
+				report = append(report, strings.TrimSpace(strings.TrimPrefix(line, "│")))
 			}
-			css, err := os.ReadFile(output)
-			if err != nil {
-				failed(err)
-				continue
-			}
-			built(css)
-		case line == "" || line == "Error:" || line == "┌" || line == "└" || strings.HasPrefix(line, "≈ tailwindcss"):
-			// the frame of an error, and the banner
-		default:
-			report = append(report, strings.TrimSpace(strings.TrimPrefix(line, "│")))
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
 		}
 	}
-	return lines.Err()
 }
 
 // escapes are the colours Tailwind may print.
@@ -567,6 +582,11 @@ func OpenInBackground(ctx context.Context, o Options) *Opening {
 		op.c, op.err = Open(ctx, o)
 	}()
 	return op
+}
+
+// Wait blocks until the background Open finishes.
+func (op *Opening) Wait() {
+	<-op.done
 }
 
 // Watch waits for the Compiler to be ready, then watches as its Watch does.

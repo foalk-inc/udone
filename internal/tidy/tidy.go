@@ -157,8 +157,17 @@ func sources(appDir string) (files []string, text string, err error) {
 	}
 	var all strings.Builder
 	err = filepath.WalkDir(srcDir, func(name string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
+		if err != nil {
 			return err
+		}
+		if name != srcDir && strings.HasPrefix(entry.Name(), ".") {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() {
+			return nil
 		}
 		if strings.HasSuffix(name, ".d.ts") {
 			return nil

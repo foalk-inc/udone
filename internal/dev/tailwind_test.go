@@ -193,3 +193,75 @@ func keys(ss *sheets) []string {
 	}
 	return names
 }
+
+func TestSheets_UsePolling_BeforeFirstBuild(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		styles := &fakeStyles{steps: make(chan step)}
+		ss := testSheets(ctx, styles, nil)
+		defer func() { cancel(); ss.wait() }()
+
+		var got []byte
+		var err error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			got, err = ss.css(ctx, "src/app.css")
+		}()
+		synctest.Wait()
+
+		ss.usePolling()
+		synctest.Wait()
+		styles.steps <- step{css: "polled"}
+		<-done
+
+		require.NoError(t, err)
+		assert.Equal(t, "polled", string(got))
+		assert.Equal(t, []bool{false, true}, styles.watched())
+	})
+}
+
+func TestSheets_Keep_BeforeFirstBuild(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		styles := &fakeStyles{steps: make(chan step)}
+		ss := testSheets(ctx, styles, nil)
+		defer func() { cancel(); ss.wait() }()
+
+		var err error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, err = ss.css(ctx, "src/app.css")
+		}()
+		synctest.Wait()
+
+		ss.keep(func(string) bool { return false })
+		<-done
+
+		assert.ErrorContains(t, err, "tailwindcss src/app.css stopped")
+	})
+}
+
+func TestSheets_Built_StaleWatcherIgnored(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		styles := &fakeStyles{steps: make(chan step)}
+		changed := &recorded{}
+		ss := testSheets(ctx, styles, changed)
+		defer func() { cancel(); ss.wait() }()
+
+		go func() { styles.steps <- step{css: "first"} }()
+		_, err := ss.css(ctx, "src/app.css")
+		require.NoError(t, err)
+
+		ss.mu.Lock()
+		oldSh := ss.running["src/app.css"]
+		ss.mu.Unlock()
+
+		ss.keep(func(string) bool { return false })
+		ss.built("src/app.css", oldSh, []byte("late"))
+
+		assert.Empty(t, changed.names())
+	})
+}

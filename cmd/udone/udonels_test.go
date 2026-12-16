@@ -105,6 +105,7 @@ func TestDevCheck(t *testing.T) {
 			got, err := devCheck(t.Context(), os.Args[0], appenv.Env{App: "/app", WebFeatures: tt.features})
 
 			if tt.wantErr != "" {
+				require.Error(t, err)
 				assert.Equal(t, tt.wantErr, strings.TrimSpace(err.Error()))
 				return
 			}

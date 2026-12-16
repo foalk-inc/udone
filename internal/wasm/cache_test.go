@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMachineCodeCached(t *testing.T) {
+func TestHelper_machineCodeCached(t *testing.T) {
 	validEntry := strings.Repeat("a", 64)
 	otherID := strings.Repeat("b", 64)
 	touch := func(t *testing.T, name string) {

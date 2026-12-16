@@ -39,6 +39,8 @@ type hub struct {
 	conns map[*websocket.Conn]bool
 }
 
+var _ http.Handler = (*hub)(nil)
+
 func (h *hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, nil) // rejects other origins
 	if err != nil {
@@ -116,8 +118,10 @@ func (s *server) watch(ctx context.Context) {
 			})
 			// Tailwind sees the change too, and the page is told when its CSS
 			// is ready; told now, the page would load the CSS before it.
-			if tracked, err := tailwind.TrackedSheets(s.app); err == nil && tracked[name] {
-				return
+			if m.Type != "error" {
+				if tracked, err := tailwind.TrackedSheets(s.app); err == nil && tracked[name] {
+					return
+				}
 			}
 		}
 		if path.Ext(name) == ".css" && m.Type != "error" {

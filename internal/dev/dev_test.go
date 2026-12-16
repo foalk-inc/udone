@@ -49,13 +49,19 @@ func testServe(tb testing.TB, ctx context.Context) (string, context.CancelFunc, 
 	require.NoError(tb, err)
 	ctx, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
+	exited := make(chan struct{})
 	go func() {
+		defer close(exited)
 		done <- Serve(ctx, ln, Options{
 			Compiler: wasmtest.Helper(tb), Production: wasmtest.Helper(tb).Production(), Fetcher: npmtest.Client(tb, ""), AppDir: app, LockID: "lock-1",
 			Packages: []npm.Package{greet}, Declared: npm.Manifest{Dependencies: map[string]string{"greet": "^1.0.0"}},
 			CDN: "https://cdn.test/npm/", Log: slog.New(slog.DiscardHandler),
 		})
 	}()
+	tb.Cleanup(func() {
+		stop()
+		<-exited
+	})
 	return "http://" + ln.Addr().String(), stop, done
 }
 
@@ -181,7 +187,7 @@ func TestServe(t *testing.T) {
 	case err := <-done:
 		assert.NoError(t, err)
 	case <-ctx.Done():
-		t.Fatal("Serve did not return")
+		require.Fail(t, "Serve did not return")
 	}
 }
 
@@ -231,7 +237,7 @@ func TestServe_StopsWithOpenHMRConnection(t *testing.T) {
 	case err := <-done:
 		assert.NoError(t, err)
 	case <-ctx.Done():
-		t.Fatal("Serve waited for the HMR connection")
+		require.Fail(t, "Serve waited for the HMR connection")
 	}
 }
 

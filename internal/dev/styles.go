@@ -3,6 +3,7 @@ package dev
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 )
@@ -33,30 +34,38 @@ type sheets struct {
 
 // sheet is one Tailwind running on a style sheet.
 type sheet struct {
-	stop    context.CancelFunc
-	ready   chan struct{} // closed at the end of the first build, failed or not
-	settled bool          // ready is closed
-	css     []byte        // of the last build that did not fail
-	err     error         // of the first build, if it failed and none has done since
+	stop     context.CancelFunc
+	ready    chan struct{} // closed at the end of the first build, failed or not
+	settled  bool          // ready is closed
+	replaced bool          // superseded by usePolling before settling
+	css      []byte        // of the last build that did not fail
+	err      error         // of the first build, if it failed and none has done since
 }
 
 // css returns the CSS of the sheet named name, starting Tailwind on it if
 // none is running, and waiting for its first build.
 func (ss *sheets) css(ctx context.Context, name string) ([]byte, error) {
-	ss.mu.Lock()
-	sh := ss.running[name]
-	if sh == nil {
-		sh = ss.start(name, nil)
+	for {
+		ss.mu.Lock()
+		sh := ss.running[name]
+		if sh == nil {
+			sh = ss.start(name, nil)
+		}
+		ss.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-sh.ready:
+		}
+		ss.mu.Lock()
+		if sh.replaced {
+			ss.mu.Unlock()
+			continue
+		}
+		css, err := sh.css, sh.err
+		ss.mu.Unlock()
+		return css, err
 	}
-	ss.mu.Unlock()
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-sh.ready:
-	}
-	ss.mu.Lock()
-	defer ss.mu.Unlock()
-	return sh.css, sh.err
 }
 
 // start runs Tailwind on the sheet named name. With last, the sheet is one
@@ -72,8 +81,15 @@ func (ss *sheets) start(name string, last *sheet) *sheet {
 	ss.log.Info("tailwind: watching", "file", name, "poll", ss.poll)
 	poll := ss.poll
 	ss.wg.Go(func() {
+		defer stop()
 		err := ss.watcher.Watch(ctx, name, poll, func(css []byte) { ss.built(name, sh, css) }, func(err error) { ss.failed(name, sh, err) })
 		if ctx.Err() != nil {
+			ss.mu.Lock()
+			if !sh.settled {
+				sh.err = ctx.Err()
+				sh.settle()
+			}
+			ss.mu.Unlock()
 			return // stopped
 		}
 		// Tailwind ended by itself, or never started: the next request starts it again.
@@ -90,6 +106,10 @@ func (ss *sheets) start(name string, last *sheet) *sheet {
 // built takes the CSS of a build of the sheet named name.
 func (ss *sheets) built(name string, sh *sheet, css []byte) {
 	ss.mu.Lock()
+	if ss.running[name] != sh {
+		ss.mu.Unlock()
+		return
+	}
 	if sh.settled && sh.err == nil && bytes.Equal(css, sh.css) {
 		ss.mu.Unlock()
 		return // Tailwind builds after any change, but the classes may be the same
@@ -106,13 +126,17 @@ func (ss *sheets) built(name string, sh *sheet, css []byte) {
 // failed takes the error of a build of the sheet named name. The CSS of the
 // last build is served still; a page does not show why a style sheet failed.
 func (ss *sheets) failed(name string, sh *sheet, err error) {
-	ss.log.Error("tailwind", "file", name, "err", err)
 	ss.mu.Lock()
-	defer ss.mu.Unlock()
+	if ss.running[name] != sh {
+		ss.mu.Unlock()
+		return
+	}
 	if !sh.settled {
 		sh.err = err
 		sh.settle()
 	}
+	ss.mu.Unlock()
+	ss.log.Error("tailwind", "file", name, "err", err)
 }
 
 func (sh *sheet) settle() {
@@ -131,6 +155,10 @@ func (ss *sheets) keep(uses func(name string) bool) {
 		if !uses(name) {
 			ss.log.Info("tailwind: stopped", "file", name)
 			sh.stop()
+			if !sh.settled {
+				sh.err = fmt.Errorf("tailwindcss %s stopped", name)
+				sh.settle()
+			}
 			delete(ss.running, name)
 		}
 	}
@@ -148,7 +176,12 @@ func (ss *sheets) usePolling() {
 	ss.log.Warn("tailwind: polling, as file notifications do not arrive here; on WSL, an app in the Linux file system (such as ~/) gets them")
 	for name, sh := range ss.running {
 		sh.stop()
+		wasSettled := sh.settled
 		ss.start(name, sh)
+		if !wasSettled {
+			sh.replaced = true
+			sh.settle()
+		}
 	}
 }
 

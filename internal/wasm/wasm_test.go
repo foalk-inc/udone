@@ -174,7 +174,22 @@ func TestHelper_Close_Unused(t *testing.T) {
 	assert.Error(t, err, "a closed helper must refuse work")
 }
 
-func TestHelper_InvalidInputLeavesUsable(t *testing.T) {
+func TestHelper_CanceledContext(t *testing.T) {
+	h := wasm.New(t.Context(), []byte("not wasm"), "", slog.New(slog.DiscardHandler))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err := h.Resolve(ctx, nil, false)
+	assert.ErrorIs(t, err, context.Canceled)
+
+	_, err = h.Resolve(ctx, nil, true)
+	assert.ErrorIs(t, err, context.Canceled)
+
+	_, err = h.Compile(ctx, "a.tsx", []byte(`export const a = 1;`))
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestHelper_Compile_InvalidInput(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	h := wasmtest.Helper(t)

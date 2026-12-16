@@ -137,7 +137,7 @@ func TestSources_Run_Unreported(t *testing.T) {
 			select {
 			case <-changed:
 			case <-ctx.Done():
-				t.Fatal("no change reported")
+				require.Fail(t, "no change reported")
 			}
 			got := false
 			select {
@@ -263,7 +263,7 @@ func runFor(tb testing.TB, s *sources, edit func()) (string, time.Duration) {
 	case name := <-changed:
 		return name, time.Since(edited)
 	case <-ctx.Done():
-		tb.Fatal("no change reported")
+		require.Fail(tb, "no change reported")
 		return "", 0
 	}
 }

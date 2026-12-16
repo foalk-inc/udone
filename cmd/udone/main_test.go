@@ -128,6 +128,7 @@ func TestSolidCompiler_Flag(t *testing.T) {
 }
 
 func TestParse_TidyUpdate(t *testing.T) {
+	t.Setenv("UDONE_CACHE", "/cache")
 	cfg, err := parse([]string{"tidy", "-u"}, io.Discard)
 
 	require.NoError(t, err)

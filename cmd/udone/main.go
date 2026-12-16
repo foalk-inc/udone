@@ -401,42 +401,23 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		return err
 	}
 	lockID := importmap.LockID(newLock)
-	releases := tailwind.Releases
-	if frozen {
-		releases = "" // only tidy pins an executable
-	}
-	pin, err := tailwindPin(ctx, releases, declared, packages, appDir)
-	if err != nil {
-		return err
-	}
-	// Left nil, not a nil pointer, without the plugin: build compiles the
-	// styles, and dev watches them.
-	var styles interface {
-		Compile(ctx context.Context, file string, minify bool) ([]byte, error)
-	}
-	var watched interface {
-		Watch(ctx context.Context, file string, poll bool, built func(css []byte), failed func(error)) error
-	}
-	if pin != nil && (cfg.command == "dev" || cfg.command == "build") { // the others compile no styles
-		pkgDir := treeDir(cacheDir, lockID)
-		if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
+	var pin *tailwind.Pin
+	if cfg.command != "env" && cfg.command != "check" {
+		releases := tailwind.Releases
+		if frozen {
+			releases = "" // only tidy pins an executable
+		}
+		pin, err = tailwindPin(ctx, releases, declared, packages, appDir)
+		if err != nil {
 			return err
 		}
-		o := tailwind.Options{
+	}
+	tailwindOptions := func(pkgDir string) tailwind.Options {
+		return tailwind.Options{
 			Pin: pin, Releases: tailwind.Releases, AppDir: appDir, CacheDir: cacheDir, PkgDir: pkgDir, LockID: lockID,
 			Downloading: func(version string) {
 				fmt.Fprintf(os.Stderr, "downloading Tailwind %s (about 100 MB, once)\n", version)
 			},
-		}
-		if cfg.command == "dev" {
-			// The page and its modules load meanwhile; only the style sheets wait.
-			watched = tailwind.OpenInBackground(ctx, o)
-		} else {
-			opened, err := tailwind.Open(ctx, o)
-			if err != nil {
-				return err
-			}
-			styles = opened
 		}
 	}
 
@@ -515,6 +496,17 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 			return err
 		}
+		// Left nil, not a nil pointer, without the plugin.
+		var styles interface {
+			Compile(ctx context.Context, file string, minify bool) ([]byte, error)
+		}
+		if pin != nil {
+			opened, err := tailwind.Open(ctx, tailwindOptions(pkgDir))
+			if err != nil {
+				return err
+			}
+			styles = opened
+		}
 		warnings, err := build.Build(ctx, production, styles, appDir, outDir, pkgDir, cacheDir, lockID, declared.Udone.Plugins)
 		if err != nil {
 			return err
@@ -531,7 +523,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		return nil
 	case "dev":
 		pkgDir := treeDir(cacheDir, lockID)
-		if cfg.offline {
+		if cfg.offline || pin != nil {
 			// Not from -cdn, where the browser would go: from the cache.
 			if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 				return err
@@ -541,32 +533,49 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		if err != nil {
 			return err
 		}
+		// Left nil, not a nil pointer, without the plugin.
+		var watched interface {
+			Watch(ctx context.Context, file string, poll bool, built func(css []byte), failed func(error)) error
+		}
+		if pin != nil {
+			// The page and its modules load meanwhile; only the style sheets wait.
+			twCtx, cancelTW := context.WithCancel(ctx)
+			opening := tailwind.OpenInBackground(twCtx, tailwindOptions(pkgDir))
+			defer opening.Wait()
+			defer cancelTW()
+			watched = opening
+		}
 		var checkApp func(context.Context) (dev.Checked, error)
 		if cfg.check {
 			// Found once: offline, dev warns once, not at every save.
-			findUdonels := sync.OnceValues(func() (string, error) { return udonels(ctx, cacheDir) })
-			// The browsers are worth a warning, not the type errors: dev checks
-			// the types without web-features when it cannot fetch them.
-			findFeatures := sync.OnceValue(func() string {
-				data, err := webFeatures(ctx, client, cacheDir)
-				if err != nil {
-					log.Warn("no browsers to print: web-features", "err", err)
-					return ""
-				}
-				return filepath.ToSlash(data)
-			})
+			var udonelsOnce, featuresOnce sync.Once
+			var lsPath string
+			var lsErr error
+			var featuresPath string
 			checkApp = func(ctx context.Context) (dev.Checked, error) {
-				ls, err := findUdonels()
-				if err != nil {
-					return dev.Checked{}, err
+				udonelsOnce.Do(func() { lsPath, lsErr = udonels(ctx, cacheDir) })
+				if lsErr != nil {
+					return dev.Checked{}, lsErr
 				}
 				// No baseline: that is check's, -baseline.
 				env, err := appEnv(ctx, false)
 				if err != nil {
 					return dev.Checked{}, err
 				}
-				env.WebFeatures = findFeatures()
-				return devCheck(ctx, ls, env)
+				// The browsers are worth a warning, not the type errors: dev checks
+				// the types without web-features when it cannot fetch them.
+				featuresOnce.Do(func() {
+					data, err := webFeatures(ctx, client, cacheDir)
+					if err != nil {
+						if ctx.Err() == nil {
+							log.Warn("no browsers to print: web-features", "err", err)
+						}
+						return
+					}
+					featuresPath = filepath.ToSlash(data)
+				})
+				env.WebFeatures = featuresPath
+				return devCheck(ctx, lsPath, env)
 			}
 		}
 		return dev.Serve(ctx, ln, dev.Options{
