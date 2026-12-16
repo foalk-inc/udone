@@ -8,7 +8,6 @@ import Benchmarks from "./Benchmarks.tsx";
 import Plugins from "./Plugins.tsx";
 import FromVite from "./FromVite.tsx";
 import Scope from "./Scope.tsx";
-import Decisions from "./Decisions.tsx";
 
 export interface DocsPage {
   readonly slug: string;
@@ -30,7 +29,6 @@ export const docsPages: readonly DocsPage[] = [
   { slug: "plugins", title: "Plugins", view: Plugins },
   { slug: "from-vite", title: "Moving from Vite", view: FromVite, since: "0.5.0" },
   { slug: "scope", title: "What udone does", view: Scope },
-  { slug: "decisions", title: "Design decisions", view: Decisions },
 ];
 
 // docsPage finds the page for a route; "/" opens the first one.

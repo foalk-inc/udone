@@ -96,9 +96,6 @@ func (c *Client) FetchTypes(ctx context.Context, cacheDir, pkgDir string, packag
 	if err := os.MkdirAll(tarballDir, 0o755); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
-		return err
-	}
 	tmp, err := os.MkdirTemp(pkgDir, ".types-tmp-*")
 	if err != nil {
 		return err

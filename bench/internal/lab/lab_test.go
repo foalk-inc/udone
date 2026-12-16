@@ -302,3 +302,55 @@ func gunzip(tb testing.TB, b []byte) string {
 	require.NoError(tb, err)
 	return string(got)
 }
+
+func TestServeDeploy(t *testing.T) {
+	before, after := t.TempDir(), t.TempDir()
+	for dir, body := range map[string]string{before: "old", after: "new"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "vite"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "vite", "index.html"), []byte(body), 0o644))
+	}
+	cert, _, err := Certificate()
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	require.NoError(t, err)
+	pool := x509.NewCertPool()
+	pool.AddCert(leaf)
+	port := freePort(t)
+	srv, deploy, err := ServeDeploy(before, after, port, false, cert)
+	require.NoError(t, err)
+	defer func() { _ = srv.Close() }() // not actionable: the test is over
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}, ForceAttemptHTTP2: true}}
+	page := func() string {
+		resp, err := client.Get(fmt.Sprintf("https://127.0.0.1:%d/vite/", port))
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }() // not actionable: the body is read
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		assert.Equal(t, "no-cache", resp.Header.Get("Cache-Control"), "served as Serve serves it")
+		return string(body)
+	}
+
+	assert.Equal(t, "old", page(), "the first build until the release")
+	deploy.Release()
+	assert.Equal(t, "new", page(), "the same URL, on the same connection, after it")
+	deploy.Rollback()
+	assert.Equal(t, "old", page())
+}
+
+func TestServeDeploy_MissingAfter(t *testing.T) {
+	root, _ := testSite(t)
+	cert, _, err := Certificate()
+	require.NoError(t, err)
+
+	_, _, err = ServeDeploy(root, filepath.Join(t.TempDir(), "missing"), freePort(t), false, cert)
+	assert.Error(t, err)
+}
+
+func TestReport_Changed(t *testing.T) {
+	r := Report{Browser: "Chrome/1", Protocol: "h2", RTT: 50, Mbps: 20, Repeat: true, Changed: true, Runs: 3, A: "vite", B: "udone", Stalled: map[string]int{}}
+
+	assert.Contains(t, r.String(), "returning visit after a change")
+	data, err := json.Marshal(r)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"repeat":true,"changed":true`, "the site reads these names")
+}

@@ -317,3 +317,33 @@ func TestFollow_FirstBuildFails(t *testing.T) {
 	require.Len(t, errs, 1)
 	assert.ErrorContains(t, errs[0], "ENOENT")
 }
+
+func TestAssetFor(t *testing.T) {
+	tests := map[string]struct {
+		goos, goarch string
+		musl         bool
+		want         string
+		wantErr      bool
+	}{
+		"Windows":         {goos: "windows", goarch: "amd64", want: "tailwindcss-windows-x64.exe"},
+		"Windows on ARM":  {goos: "windows", goarch: "arm64", want: "tailwindcss-windows-x64.exe"},
+		"Windows, 32-bit": {goos: "windows", goarch: "386", wantErr: true},
+		"macOS on Intel":  {goos: "darwin", goarch: "amd64", want: "tailwindcss-macos-x64"},
+		"macOS on ARM":    {goos: "darwin", goarch: "arm64", want: "tailwindcss-macos-arm64"},
+		"Linux":           {goos: "linux", goarch: "amd64", want: "tailwindcss-linux-x64"},
+		"Linux with musl": {goos: "linux", goarch: "arm64", musl: true, want: "tailwindcss-linux-arm64-musl"},
+		"Linux on RISC-V": {goos: "linux", goarch: "riscv64", wantErr: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := assetFor(tt.goos, tt.goarch, tt.musl)
+
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

@@ -6,7 +6,7 @@ import { build, type BuildReport, type Metric, type PageLoad } from "./build.dat
 const reproduce = `go build -o udone ./cmd/udone
 go run ./bench/build -udone ./udone -wasm udone-solid.wasm -json report.json`;
 
-const rawData = "https://github.com/foalk-inc/udone/blob/main/docs/src/build.data.ts";
+const rawData = "https://github.com/udone-dev/udone/blob/main/docs/src/build.data.ts";
 
 /** The label of a row of builds: "udone-cached" is a rebuild that kept udone's cache. */
 export function buildLabel(tool: string): string {
@@ -24,6 +24,7 @@ function metric(report: PageLoad, name: string): Metric {
 function network(report: PageLoad): string {
   if (report.rttMs === 0 && report.mbps === 0) return "No emulation";
   const net = `${report.protocol === "h2" ? "HTTP/2" : "HTTP/1.1"}, ${report.rttMs} ms`;
+  if (report.changed) return `${net}, returning after a change`;
   return report.repeat ? `${net}, returning` : net;
 }
 
@@ -172,6 +173,12 @@ export function LoadChart(props: { readonly report: BuildReport }) {
           the cache on and the headers of a static host and a CDN. Files whose names carry their
           hash, Vite's and udone's, udone's packages among them, are kept for a year. The rest,
           such as the page, is checked with the server.
+        </Show>
+        <Show when={props.report.pageLoads.some((p) => p.changed)}>
+          {" "}Returning after a change is the same, but between the two visits one component's
+          text changes and each tool builds the app again into the same URLs, as a deploy does:
+          files whose content changed get new names and are downloaded again, Vite's one bundle
+          with React in it, and udone's app code without its packages.
         </Show>
         <Show when={props.report.pageLoads.some((p) => Object.values(p.stalled).some((n) => n > 0))}>
           {" "}Some loads hung for over 10 s and are left out of the medians.

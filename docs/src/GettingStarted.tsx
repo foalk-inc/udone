@@ -44,7 +44,7 @@ export default function GettingStarted() {
       <CodeBlock code={installWindows} label="PowerShell command" />
       <p>
         The installer downloads the binary for your system from the{" "}
-        <a href="https://github.com/foalk-inc/udone/releases">GitHub release</a>, checks it against
+        <a href="https://github.com/udone-dev/udone/releases">GitHub release</a>, checks it against
         the release's <code>SHA256SUMS</code>, and puts it in{" "}
         <code>~/.udone/bin</code>, adding that to your <code>PATH</code>. Set{" "}
         <code>UDONE_VERSION</code> to install a given version, such as <code>0.1.0</code>. The
@@ -135,8 +135,8 @@ export default function GettingStarted() {
         <code>composes</code> from another file, and Tailwind in a CSS module, are not supported.
       </p>
       <p data-since="0.5.0">
-        A style sheet of yours, a CSS module too, may <code>@import</code> a package's sheet by its
-        name, as <code>@import "@fontsource/inter/700.css"</code>: <code>dev</code> and{" "}
+        A style sheet of yours under <code>src</code>, a CSS module too, may <code>@import</code> a
+        package's sheet by its name, as <code>@import "@fontsource/inter/700.css"</code>: <code>dev</code> and{" "}
         <code>build</code> point it at the package's file. That sheet loads on its own, so a CSS
         module leaves its class names as they are, for the package's markup uses them as published.
       </p>
