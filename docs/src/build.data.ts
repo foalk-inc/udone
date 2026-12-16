@@ -25,6 +25,7 @@ export interface PageLoad {
   readonly mbps: number;
   readonly repeat?: boolean; // a returning visit, with the cache of a first one
   readonly changed?: boolean; // the returning visit comes after the app changed and was deployed again
+  readonly encoding?: string; // "br": text was sent with brotli; absent: gzipped
   readonly runs: number;
   readonly a: string;
   readonly b: string;
