@@ -34,6 +34,7 @@ let timersEnded = () => {};
 
 class Context {
   #steps = new Set(); // the steps begun and not ended
+  failedStep = false; // a step of this test or step failed
   constructor(name, parent) {
     this.name = name;
     this.parent = parent;
@@ -42,7 +43,10 @@ class Context {
   // step runs a step and reports whether it passed, as Deno's does.
   step(a, b, c) {
     const d = definition(a, b, c, "t.step");
-    const step = run(d, `${this.fullName}/${d.name}`, this).then((result) => result !== "fail");
+    const step = run(d, `${this.fullName}/${d.name}`, this).then((result) => {
+      if (result === "fail") this.failedStep = true;
+      return result !== "fail";
+    });
     this.#steps.add(step);
     step.finally(() => this.#steps.delete(step));
     return step;
@@ -74,12 +78,6 @@ async function run(d, fullName, parent) {
   // threw, not error, says whether it failed: a test may throw null.
   let threw = false;
   let error;
-  let failedStep = false;
-  const wrapped = send;
-  send = (m) => {
-    if (m.type === "fail" && m.name.startsWith(fullName + "/")) failedStep = true;
-    wrapped(m);
-  };
   try {
     await d.fn(t);
   } catch (e) {
@@ -89,7 +87,6 @@ async function run(d, fullName, parent) {
   // A step left running would end after its test, out of order, or after
   // the file, unseen. Deno fails the test; so does this, once it ends.
   const unawaited = await t.unawaited();
-  send = wrapped;
   await new Promise((resolve) => later(resolve, 0)); // for a late rejection
   const ms = performance.now() - start;
   if (!threw && errors.length > 0) {
@@ -107,7 +104,7 @@ async function run(d, fullName, parent) {
     send({ type: "fail", name: fullName, ms, error: { message } });
     return "fail";
   }
-  if (failedStep) {
+  if (t.failedStep) {
     send({ type: "fail", name: fullName, ms, error: { message: "a step failed" } });
     return "fail";
   }
