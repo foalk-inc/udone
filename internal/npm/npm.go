@@ -102,6 +102,12 @@ func NewClient(registries Registries, r resolver, minAge time.Duration, kept str
 // js.lock content for them. The registry is only contacted when lock does not
 // already satisfy reqs; frozen forbids that.
 func (c *Client) Resolve(ctx context.Context, reqs []string, lock []byte, frozen bool) ([]Package, []byte, error) {
+	if frozen && lock != nil {
+		if packages, written, ok := lockAnswer(reqs, lock); ok {
+			c.log.Info("resolved", "packages", len(packages), "rounds", 0, "documents", 0)
+			return packages, written, nil
+		}
+	}
 	if reqs == nil {
 		reqs = []string{} // no dependencies: the resolver expects a list, not null
 	}

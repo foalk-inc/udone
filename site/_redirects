@@ -1,0 +1,3 @@
+# The demos live at /demo/<framework>/; send /demo to the picker on the home page.
+/demo /#demo 302
+/demo/ /#demo 302

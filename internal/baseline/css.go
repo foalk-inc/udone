@@ -233,6 +233,8 @@ func (p *cssParser) atRule() {
 	}
 	p.i++
 	ranged := false
+	// In (color-gamut: p3), the feature whose value follows the colon.
+	var last, feature string
 	for p.i < len(p.toks) {
 		t := p.toks[p.i]
 		switch t.kind {
@@ -243,6 +245,10 @@ func (p *cssParser) atRule() {
 			return
 		case tokNumber:
 			p.unit(t)
+		case tokColon:
+			feature = last
+		case tokOpen, tokClose:
+			last, feature = "", ""
 		case tokDelim:
 			// (width >= 600px): one use for the query, at its first comparison
 			if name == "media" && !ranged && (t.value == "<" || t.value == ">" || t.value == "=") {
@@ -266,9 +272,14 @@ func (p *cssParser) atRule() {
 			p.inStyle = inStyle
 			return
 		case tokIdent, tokFunction:
-			if name != "container" || t.kind == tokFunction {
+			switch {
+			case t.kind == tokIdent && feature != "":
+				p.use(t, "css.at-rules."+name+"."+feature+"."+t.value) // a value of a media feature, such as p3
+				feature = ""
+			case name != "container" || t.kind == tokFunction:
 				p.use(t, "css.at-rules."+name+"."+t.value) // a media feature, layer, style() and so on
 			}
+			last = t.value
 			if t.kind == tokFunction {
 				p.function(t)
 			}
@@ -487,16 +498,16 @@ func (p *cssParser) use(t token, key string) {
 	if !ok {
 		return
 	}
-	line, col := p.position(t.pos)
+	line, col := position(p.src, p.lines, t.pos)
 	p.uses = append(p.uses, Use{File: p.file, Line: line, Col: col, Status: s})
 }
 
-// position is the line and column of offset, from 1, the column in UTF-16
-// units as editors count.
-func (p *cssParser) position(offset int) (int, int) {
-	line := sort.SearchInts(p.lines, offset+1) - 1 // the last start at or before offset
+// position is the line and column of offset in src, whose lines start at
+// lines, from 1, the column in UTF-16 units as editors count.
+func position(src []byte, lines []int, offset int) (int, int) {
+	line := sort.SearchInts(lines, offset+1) - 1 // the last start at or before offset
 	col := 1
-	for _, r := range string(p.src[p.lines[line]:offset]) {
+	for _, r := range string(src[lines[line]:offset]) {
 		col++
 		if r >= 0x10000 {
 			col++

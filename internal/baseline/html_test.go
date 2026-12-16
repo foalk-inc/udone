@@ -62,6 +62,78 @@ func TestHTMLUses(t *testing.T) {
 	}
 }
 
+const htmlData = `{
+  "browsers": {
+    "chrome": {"name": "Chrome"}, "chrome_android": {"name": "Chrome Android"}, "edge": {"name": "Edge"},
+    "firefox": {"name": "Firefox"}, "firefox_android": {"name": "Firefox for Android"},
+    "safari": {"name": "Safari"}, "safari_ios": {"name": "Safari on iOS"}
+  },
+  "features": {
+    "html.elements.dialog": {"kind": "feature", "name": "html.elements.dialog", "status": {"by_compat_key": {"html.elements.dialog": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.elements.img": {"kind": "feature", "name": "html.elements.img", "status": {"by_compat_key": {"html.elements.img": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.elements.img.loading": {"kind": "feature", "name": "html.elements.img.loading", "status": {"by_compat_key": {"html.elements.img.loading": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.elements.input": {"kind": "feature", "name": "html.elements.input", "status": {"by_compat_key": {"html.elements.input": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.elements.input.type_date": {"kind": "feature", "name": "html.elements.input.type_date", "status": {"by_compat_key": {"html.elements.input.type_date": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.elements.link": {"kind": "feature", "name": "html.elements.link", "status": {"by_compat_key": {"html.elements.link": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.elements.link.rel": {"kind": "feature", "name": "html.elements.link.rel", "status": {"by_compat_key": {"html.elements.link.rel": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.elements.link.rel.modulepreload": {"kind": "feature", "name": "html.elements.link.rel.modulepreload", "status": {"by_compat_key": {"html.elements.link.rel.modulepreload": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.elements.link.rel.preload": {"kind": "feature", "name": "html.elements.link.rel.preload", "status": {"by_compat_key": {"html.elements.link.rel.preload": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.global_attributes.popover": {"kind": "feature", "name": "html.global_attributes.popover", "status": {"by_compat_key": {"html.global_attributes.popover": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.global_attributes.hidden": {"kind": "feature", "name": "html.global_attributes.hidden", "status": {"by_compat_key": {"html.global_attributes.hidden": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.global_attributes.hidden.until-found": {"kind": "feature", "name": "html.global_attributes.hidden.until-found", "status": {"by_compat_key": {"html.global_attributes.hidden.until-found": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.elements.iframe": {"kind": "feature", "name": "html.elements.iframe", "status": {"by_compat_key": {"html.elements.iframe": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.elements.iframe.allow": {"kind": "feature", "name": "html.elements.iframe.allow", "status": {"by_compat_key": {"html.elements.iframe.allow": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.elements.iframe.allow.camera": {"kind": "feature", "name": "html.elements.iframe.allow.camera", "status": {"by_compat_key": {"html.elements.iframe.allow.camera": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.elements.iframe.allow.fullscreen": {"kind": "feature", "name": "html.elements.iframe.allow.fullscreen", "status": {"by_compat_key": {"html.elements.iframe.allow.fullscreen": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "html.elements.style": {"kind": "feature", "name": "html.elements.style", "status": {"by_compat_key": {"html.elements.style": {"baseline": "high", "support": {"chrome": "1"}}}}}
+  }
+}`
+
+func TestHTMLUses_Elements(t *testing.T) {
+	tests := map[string]struct {
+		page string
+		want []string // "line:col key"
+	}{
+		"an element, at its name": {page: "<p>\n<DIALOG open></dialog>", want: []string{"2:2 html.elements.dialog"}},
+		"an element's attribute, at its name": {
+			page: `<img src="a.png"  loading="lazy">`,
+			want: []string{"1:2 html.elements.img", "1:19 html.elements.img.loading"},
+		},
+		"a global attribute and its value": {
+			page: `<div popover hidden="until-found"></div>`,
+			want: []string{"1:6 html.global_attributes.popover", "1:14 html.global_attributes.hidden", "1:22 html.global_attributes.hidden.until-found"},
+		},
+		"an input's type": {
+			page: `<input type=DATE>`,
+			want: []string{"1:2 html.elements.input", "1:13 html.elements.input.type_date"},
+		},
+		"a hint's value, nothing: a browser that does not know it ignores it": {
+			page: `<link rel="modulepreload preload" href="/a.js">`,
+			want: []string{"1:2 html.elements.link", "1:7 html.elements.link.rel"},
+		},
+		"each word of a policy": {
+			page: `<iframe allow="camera 'self'; fullscreen"></iframe>`,
+			want: []string{"1:2 html.elements.iframe", "1:9 html.elements.iframe.allow", "1:16 html.elements.iframe.allow.camera", "1:31 html.elements.iframe.allow.fullscreen"},
+		},
+		"a <style>, an element too":       {page: "<style></style>", want: []string{"1:2 html.elements.style"}},
+		"what the data has not, nothing":  {page: `<section data-x="dialog"><dialog-box></dialog-box></section>`},
+		"a comment and a script, nothing": {page: `<!-- <dialog> --><script>"<dialog>"</script>`},
+	}
+	d, err := baseline.Parse([]byte(htmlData))
+	require.NoError(t, err)
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := d.HTMLUses("index.html", []byte(tt.page))
+
+			var uses []string
+			for _, u := range got {
+				uses = append(uses, fmt.Sprintf("%d:%d %s", u.Line, u.Col, u.Key))
+			}
+			assert.Equal(t, tt.want, uses)
+		})
+	}
+}
+
 func TestHTMLUses_LeavesThePageAsItWas(t *testing.T) {
 	d, err := baseline.Parse([]byte(cssData))
 	require.NoError(t, err)

@@ -12,7 +12,7 @@ import (
 func TestWrite_Read(t *testing.T) {
 	want := Env{
 		App: "/app", Packages: "/cache/trees/abc", JSXImportSource: "react",
-		Aliases: map[string][]string{"@/*": {"/app/src/*"}}, Plugins: []string{"react"},
+		Plugins:     []string{"react"},
 		WebFeatures: "/cache/web-features/data.json",
 	}
 	var b bytes.Buffer

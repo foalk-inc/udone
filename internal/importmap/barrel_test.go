@@ -57,7 +57,7 @@ func TestMake_Barrel(t *testing.T) {
 	assert.NotContains(t, made.Integrity, "icons@1.0.0/index.js", "the wrapper replaces the entry")
 	assert.ElementsMatch(t, []string{"icons@1.0.0/a.js", "icons@1.0.0/helper.js"}, made.Production.Preload)
 
-	head, err := made.Head("https://cdn.test/npm/", below("/@udone/"), "development")
+	head, err := made.Head(below("https://cdn.test/npm/"), below("/@udone/"), "development")
 	require.NoError(t, err)
 	assert.Contains(t, head, `"icons":"/@udone/barrel/icons.js"`)
 	assert.Contains(t, head, `"udone:icons/a.js":"https://cdn.test/npm/icons@1.0.0/a.js"`)
@@ -175,6 +175,74 @@ func TestWalkApp_Names_Unused(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"unused", "used"}, got.Names["one"])
 	assert.Equal(t, []string{"never"}, got.Names["two"])
+}
+
+// A package's name as a string, such as a class name, is not an import: only
+// the forms that load the module as a whole count as using it whole.
+func TestWalkApp_Names_String(t *testing.T) {
+	tests := map[string]struct {
+		main  string
+		want  []string
+		whole bool
+	}{
+		"a JSX attribute": {
+			main: `import { A } from "one";
+export const Icon = () => <svg class="one"><A class="one" /></svg>;`,
+			want: []string{"A"},
+		},
+		"a plain string": {
+			main: `import { A } from "one";
+console.log(A, "one", ["one"], { one: "one" });`,
+			want: []string{"A"},
+		},
+		"a string and import * as": {
+			main: `import { A } from "one";
+import * as all from "one";
+console.log(A, all, "one");`,
+			want: []string{"*", "A"}, whole: true,
+		},
+		"a string and export * from": {
+			main: `import { A } from "one";
+export * from "one";
+console.log(A, "one");`,
+			want: []string{"*", "A"}, whole: true,
+		},
+		"a string and export * as": {
+			main: `import { A } from "one";
+export * as all from "one";
+console.log(A, "one");`,
+			want: []string{"*", "A"}, whole: true,
+		},
+		"a string and import()": {
+			main: `import { A } from "one";
+console.log(A, "one", import("one"));`,
+			want: []string{"*", "A"}, whole: true,
+		},
+		"a string and require": {
+			main: `import { A } from "one";
+console.log(A, "one", require("one"));`,
+			want: []string{"*", "A"}, whole: true,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+			defer cancel()
+			app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": tt.main})
+			entries, err := importmap.Entries(app)
+			require.NoError(t, err)
+
+			got, err := importmap.WalkApp(ctx, wasmtest.Helper(t), app, entries)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.Names["one"])
+			if tt.whole {
+				assert.Equal(t, map[string]string{"one": "src/main.tsx"}, got.Whole)
+			} else {
+				assert.Empty(t, got.Whole)
+			}
+		})
+	}
 }
 
 // An import map is for the whole page: a barrel that a package imports too

@@ -24,12 +24,12 @@ type Env struct {
 	Packages string `json:"packages"`
 	// JSXImportSource is the package that gives the app's JSX its types, from
 	// its runtime plugin, or empty for none.
-	JSXImportSource string `json:"jsxImportSource,omitempty"`
-	// Aliases are the app's, from its tsconfig.json, with absolute targets.
-	Aliases map[string][]string `json:"aliases,omitempty"`
-	Plugins []string            `json:"plugins,omitempty"` // the app's, which may load one package in place of another
+	JSXImportSource string   `json:"jsxImportSource,omitempty"`
+	Plugins         []string `json:"plugins,omitempty"` // the app's, which may load one package in place of another
 	// JSR maps the name the app imports each JSR package by, such as
 	// @qumo/moq, to the name of its package in Packages, @jsr/qumo__moq.
+	// It is not an alias of the app's: it names the package JSR publishes
+	// on npm.jsr.io under another name.
 	JSR map[string]string `json:"jsr,omitempty"`
 	// WebFeatures is web-features' data.json, in the cache, when it was asked
 	// for, or empty.

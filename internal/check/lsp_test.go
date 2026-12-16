@@ -284,3 +284,109 @@ export declare function jsxs(type: unknown, props: unknown): JSX.Element;`,
 		})
 	}
 }
+
+func TestServe_DocumentHover(t *testing.T) {
+	// The emoji, of two UTF-16 units and four bytes, comes before :has, as
+	// an editor counts the hover's position.
+	const sheet = ".a { display: grid }\n/* 😀 */ .b:has(img) { color: red }\n"
+	const page = "<!doctype html>\n<div style=\"container-type: inline-size\"></div>\n<dialog></dialog>\n"
+	app := apptest.App(t, map[string]string{"src/main.ts": "export {};\n", "src/style.css": sheet, "index.html": page})
+	c := serve(t, check.Config{AppDir: app, PkgDir: t.TempDir(), Features: features(t)})
+	sheetURI, pageURI := uri(filepath.Join(app, "src", "style.css")), uri(filepath.Join(app, "index.html"))
+	c.open(sheetURI, sheet)
+	c.open(pageURI, page)
+	hover := func(t *testing.T, file string, line, character int) string {
+		t.Helper()
+		id := c.request("textDocument/hover", map[string]any{
+			"textDocument": map[string]any{"uri": file},
+			"position":     map[string]int{"line": line, "character": character},
+		})
+		m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+		if string(m.Result) == "null" {
+			return ""
+		}
+		var h struct{ Contents struct{ Kind, Value string } }
+		require.NoError(t, json.Unmarshal(m.Result, &h), string(m.Result))
+		assert.Equal(t, "markdown", h.Contents.Kind)
+		return h.Contents.Value
+	}
+	tests := map[string]struct {
+		file            string
+		line, character int
+		want            string // the feature's name, first in the hover, or empty for none
+	}{
+		"a property":                        {file: sheetURI, line: 0, character: 7, want: "**display**"},
+		"just after a keyword of its value": {file: sheetURI, line: 0, character: 18, want: "**display: grid**"},
+		"a pseudo-class, after an emoji":    {file: sheetURI, line: 1, character: 12, want: "**:has**"},
+		"a class name, no feature":          {file: sheetURI, line: 0, character: 1},
+		"a property of a style attribute":   {file: pageURI, line: 1, character: 14, want: "**container-type**"},
+		"a keyword of a style attribute":    {file: pageURI, line: 1, character: 32, want: "**container-type: inline-size**"},
+		"an element of the page":            {file: pageURI, line: 2, character: 3, want: `**\<dialog\>**`},
+		"the page outside its features":     {file: pageURI, line: 1, character: 7},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := hover(t, tt.file, tt.line, tt.character)
+
+			if tt.want == "" {
+				assert.Empty(t, got)
+				return
+			}
+			assert.True(t, strings.HasPrefix(got, tt.want), got)
+			assert.Contains(t, got, "| Chrome |")
+		})
+	}
+	t.Run("after an edit, the edited text", func(t *testing.T) {
+		// "grid" becomes "block", which no feature of the data names.
+		c.send(map[string]any{"method": "textDocument/didChange", "params": map[string]any{
+			"textDocument": map[string]any{"uri": sheetURI, "version": 2},
+			"contentChanges": []any{map[string]any{
+				"range": map[string]any{"start": map[string]int{"line": 0, "character": 14}, "end": map[string]int{"line": 0, "character": 18}},
+				"text":  "block",
+			}},
+		}})
+
+		assert.Empty(t, hover(t, sheetURI, 0, 16))
+		assert.True(t, strings.HasPrefix(hover(t, sheetURI, 0, 7), "**display**"))
+	})
+	t.Run("no diagnostics for a style sheet", func(t *testing.T) {
+		id := c.request("textDocument/diagnostic", map[string]any{"textDocument": map[string]any{"uri": sheetURI}})
+		m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+		assert.JSONEq(t, `{"kind":"full","items":[]}`, string(m.Result))
+	})
+}
+
+func TestServe_BrowsersLens(t *testing.T) {
+	const page = "<!doctype html>\n<script type=\"module\" src=\"/src/main.ts\"></script>\n"
+	app := apptest.App(t, map[string]string{
+		"src/main.ts":   "fetch(\"/\");\n",
+		"src/style.css": ".a:has(img) {}\n",
+		"index.html":    page,
+	})
+	c := serve(t, check.Config{AppDir: app, PkgDir: t.TempDir(), Features: features(t)})
+	lens := func(t *testing.T, file string) string {
+		t.Helper()
+		id := c.request("textDocument/codeLens", map[string]any{"textDocument": map[string]any{"uri": file}})
+		m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+		return string(m.Result)
+	}
+	pageURI, sheetURI := uri(filepath.Join(app, "index.html")), uri(filepath.Join(app, "src", "style.css"))
+	c.open(pageURI, page)
+	c.open(sheetURI, ".a:has(img) {}\n")
+
+	t.Run("the page, the browsers the app needs", func(t *testing.T) {
+		var got []struct {
+			Range   struct{ Start struct{ Line, Character int } }
+			Command struct{ Title, Command string }
+		}
+		require.NoError(t, json.Unmarshal([]byte(lens(t, pageURI)), &got))
+
+		require.Len(t, got, 1)
+		assert.Equal(t, "Runs in Chrome 1; not in Chrome Android, Edge, Firefox, Safari", got[0].Command.Title)
+		assert.Empty(t, got[0].Command.Command)
+		assert.Zero(t, got[0].Range.Start.Line)
+	})
+	t.Run("a style sheet, none", func(t *testing.T) {
+		assert.JSONEq(t, `[]`, lens(t, sheetURI))
+	})
+}

@@ -313,7 +313,12 @@ func TestManifest_Reqs(t *testing.T) {
 			content: npmJSRManifest,
 			want:    []string{"@jsr/qumo__moq@^0.31.0", "@jsr/std__assert@1", "b@^1"},
 		},
-		"no dependencies": {content: `{}`, want: nil},
+		"no dependencies":    {content: `{}`, want: nil},
+		"without Vite's own": {
+			content: `{"dependencies": {"react": "^19"}, "devDependencies": {"vite": "^8", "@vitejs/plugin-react": "^6"}}`,
+			want:    []string{"react@^19"},
+		},
+		"only Vite's own": {content: `{"devDependencies": {"vite": "^8"}}`, want: nil},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -323,6 +328,20 @@ func TestManifest_Reqs(t *testing.T) {
 			assert.Equal(t, tt.want, m.Reqs())
 		})
 	}
+}
+
+func TestManifest_ViteTools(t *testing.T) {
+	m, err := npm.ParseManifest([]byte(`{
+		"dependencies": {"react": "^19", "vite": "^8", "invite": "^1", "vitest-like": "^1"},
+		"devDependencies": {
+			"vite": "^8", "@vitejs/plugin-react": "^6", "vite-plugin-solid": "^2",
+			"vite-tsconfig-paths": "^5", "@tailwindcss/vite": "^4", "@preact/preset-vite": "^2",
+			"tailwindcss": "^4", "@types/react": "^19", "vitest": "^3", "@acme/vitejs": "^1"
+		}
+	}`))
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"@preact/preset-vite", "@tailwindcss/vite", "@vitejs/plugin-react", "vite", "vite-plugin-solid", "vite-tsconfig-paths"}, m.ViteTools())
 }
 
 func TestManifest_Declares(t *testing.T) {
@@ -415,4 +434,12 @@ func TestParseManifest_Invalid(t *testing.T) {
 			assert.ErrorContains(t, err, tt.want)
 		})
 	}
+}
+
+func TestParseManifest_ProxyAsViteWritesIt(t *testing.T) {
+	m, err := npm.ParseManifest([]byte(`{"udone":{"proxy":{"/api":{"target":"http://127.0.0.1:8080","changeOrigin":true},"/ws":"http://127.0.0.1:8081"}}}`))
+	require.NoError(t, err, "dev reads each prefix's value, a string or Vite's object")
+
+	assert.JSONEq(t, `{"target":"http://127.0.0.1:8080","changeOrigin":true}`, string(m.Udone.Proxy["/api"]))
+	assert.JSONEq(t, `"http://127.0.0.1:8081"`, string(m.Udone.Proxy["/ws"]))
 }

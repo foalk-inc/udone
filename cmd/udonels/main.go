@@ -31,7 +31,8 @@ Usage:
   udonels [DIR]                serve an editor TypeScript's language server for
                                the app, over standard input and output
   udonels check [flags] [DIR]  print the app's type errors (-baseline widely: and
-                               web features beyond it; -browsers: the browsers it needs)
+                               web features beyond it; -browsers: the browsers it needs;
+                               -runs-in: the same in a sentence, as udone dev prints it)
   udonels version              print the release it is of, which udone compares with its own
 
 Run as udone check, it gets the app from udone on its standard input (-env -).
@@ -68,6 +69,7 @@ func cli(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	set := flag.NewFlagSet("udonels check", flag.ContinueOnError)
 	set.SetOutput(os.Stderr) // the flags' own messages
 	browsers := set.Bool("browsers", false, "also print the earliest version of each browser that supports every web feature the app uses")
+	runsIn := set.Bool("runs-in", false, `also print, as the last line, the browsers that run the app, as "Runs in Chrome 111, Safari 16.4", as udone dev prints them`)
 	baselineFlag := set.String("baseline", "", "report each use of a web feature beyond this Baseline, and fail: widely, newly or a year, such as 2024")
 	envFile := set.String("env", "", `"-": the app as udone env writes it, on the standard input, as udone check gives it. Default: ask udone env`)
 	if err := set.Parse(args[1:]); err != nil {
@@ -89,11 +91,11 @@ func cli(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	env, err := readEnv(ctx, *envFile, dir, *browsers || target != nil, stdin)
+	env, err := readEnv(ctx, *envFile, dir, *browsers || *runsIn || target != nil, stdin)
 	if err != nil {
 		return exitFailed, err
 	}
-	found, err := run(ctx, env, target, *browsers, stdout)
+	found, err := run(ctx, env, target, *browsers, *runsIn, stdout)
 	switch {
 	case err != nil:
 		return exitFailed, err
@@ -145,7 +147,7 @@ func serve(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	}
 	err = check.Serve(ctx, check.Config{
 		AppDir: env.App, PkgDir: env.Packages, JSXImportSource: env.JSXImportSource,
-		Aliases: env.Aliases, Plugins: env.Plugins, JSR: env.JSR, Features: features,
+		Plugins: env.Plugins, JSR: env.JSR, Features: features,
 	}, stdin, stdout, os.Stderr)
 	if err != nil {
 		return exitFailed, err
@@ -192,10 +194,11 @@ func readEnv(ctx context.Context, file, dir string, webFeatures bool, stdin io.R
 }
 
 // run checks the app and prints what it found, with the uses beyond target
-// when it is not nil; found is whether it found anything to fix.
-func run(ctx context.Context, env appenv.Env, target *baseline.Target, browsers bool, stdout io.Writer) (found bool, err error) {
+// when it is not nil, then the browsers it needs, as a table when browsers
+// and as a sentence when runsIn; found is whether it found anything to fix.
+func run(ctx context.Context, env appenv.Env, target *baseline.Target, browsers, runsIn bool, stdout io.Writer) (found bool, err error) {
 	var data *baseline.Data
-	if target != nil || browsers {
+	if target != nil || browsers || runsIn {
 		if env.WebFeatures == "" {
 			return false, errors.New("udone did not fetch web-features: run udone env with -web-features")
 		}
@@ -205,7 +208,7 @@ func run(ctx context.Context, env appenv.Env, target *baseline.Target, browsers 
 	}
 	result, err := check.Check(ctx, check.Config{
 		AppDir: env.App, PkgDir: env.Packages, JSXImportSource: env.JSXImportSource,
-		Aliases: env.Aliases, Plugins: env.Plugins, JSR: env.JSR, Features: data,
+		Plugins: env.Plugins, JSR: env.JSR, Features: data,
 	})
 	if err != nil {
 		return false, err
@@ -221,13 +224,20 @@ func run(ctx context.Context, env appenv.Env, target *baseline.Target, browsers 
 	if _, err := io.WriteString(stdout, out.String()); err != nil {
 		return false, err
 	}
-	if browsers {
+	if browsers || runsIn {
 		reqs, err := data.Requirements(append(result.Uses, result.Needs...))
 		if err != nil {
 			return false, err
 		}
-		if err := printRequirements(stdout, reqs); err != nil {
-			return false, err
+		if browsers {
+			if err := printRequirements(stdout, reqs); err != nil {
+				return false, err
+			}
+		}
+		if runsIn {
+			if _, err := fmt.Fprintln(stdout, baseline.RunsIn(reqs)); err != nil {
+				return false, err
+			}
 		}
 	}
 	return len(lines) > 0, nil

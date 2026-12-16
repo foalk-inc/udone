@@ -22,8 +22,8 @@ use deno_npm::resolution::{
     SnapshotFromLockfileParams, snapshot_from_lockfile,
 };
 use deno_npm::{NpmPackageId, NpmResolutionPackage};
-use deno_semver::jsr::JsrDepPackageReq;
 use deno_semver::VersionReq;
+use deno_semver::jsr::JsrDepPackageReq;
 use deno_semver::package::{PackageNv, PackageReq};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -178,7 +178,10 @@ fn reachable<'a>(
         let package = snapshot
             .package_from_id(&id)
             .ok_or_else(|| format!("{} is not in the graph", id.as_serialized()))?;
-        if found.insert(id.as_serialized().to_string(), package).is_none() {
+        if found
+            .insert(id.as_serialized().to_string(), package)
+            .is_none()
+        {
             queue.extend(package.dependencies.values().cloned());
         }
     }
@@ -267,8 +270,7 @@ fn parse_req(text: &str) -> Result<PackageReq, String> {
         name: name.into(),
         version_req: VersionReq::parse_from_npm(range).map_err(|e| format!("{text}: {e}"))?,
     };
-    PackageReq::from_str_normalized(&req.to_string_normalized())
-        .map_err(|e| format!("{text}: {e}"))
+    PackageReq::from_str_normalized(&req.to_string_normalized()).map_err(|e| format!("{text}: {e}"))
 }
 
 pub fn resolve(input: &str) -> Result<String, String> {
@@ -434,7 +436,10 @@ mod tests {
         }))
         .unwrap_err();
 
-        assert!(err.contains("b@") && err.contains("run udone tidy"), "{err}");
+        assert!(
+            err.contains("b@") && err.contains("run udone tidy"),
+            "{err}"
+        );
     }
 
     // tidy relies on this to declare a package without moving its version.
@@ -477,8 +482,20 @@ mod tests {
     fn dev_accepts_its_own_lock_for_every_way_of_writing_a_requirement() {
         let registry = json!({ "a": packument("a", &[("4.0.0", OLD), ("4.2.1", OLD)]) });
         for range in [
-            "^4", "~4.2", "4", "4.x", "^4.0.0", "4.2.1", "=4.2.1", "*", "", ">=4 <5",
-            ">= 4.0.0 < 5.0.0", "^3 || ^4", "4.0.0 - 4.2.1", "latest",
+            "^4",
+            "~4.2",
+            "4",
+            "4.x",
+            "^4.0.0",
+            "4.2.1",
+            "=4.2.1",
+            "*",
+            "",
+            ">=4 <5",
+            ">= 4.0.0 < 5.0.0",
+            "^3 || ^4",
+            "4.0.0 - 4.2.1",
+            "latest",
         ] {
             let req = format!("a@{range}");
             let req = req.as_str();
