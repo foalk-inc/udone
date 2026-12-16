@@ -29,6 +29,7 @@ const frameworks = [
   { name: "React", note: "as npm publishes it", class: "fw-react" },
   { name: "Preact", note: "with preact-compat", class: "fw-preact" },
   { name: "Solid", note: "official compiler", class: "fw-solid" },
+  { name: "Hono", note: "hono/jsx/dom", class: "fw-hono" },
 ] as const;
 
 const features: readonly Feature[] = [
