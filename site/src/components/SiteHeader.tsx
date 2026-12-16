@@ -38,7 +38,7 @@ export default function SiteHeader() {
             <a href="https://play.udone.dev/">Playground</a>
           </li>
           <li>
-            <a href="https://github.com/foalk-inc/udone">GitHub</a>
+            <a href="https://github.com/udone-dev/udone">GitHub</a>
           </li>
         </ul>
       </nav>

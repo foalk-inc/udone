@@ -227,6 +227,9 @@ func (m *mapping) style(specifier string) (file, integrity string, ok bool) {
 
 // sheet points the @imports of packages' sheets in css, the style sheet name
 // of app, plain or a compiled CSS module, at url of their files, as importmap.Map.Sheet does.
+// When url is the CDN's, such a package sheet loads from the CDN without
+// integrity, as a CSS @import has no way to carry it; build hosts the sheet
+// and checks it.
 func (m *mapping) sheet(app fs.FS, name string, css []byte, url func(file string) string) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
