@@ -281,7 +281,8 @@ func TestMapping_Refresh_CommonJS(t *testing.T) {
 	_, err := m.refresh(ctx)
 
 	require.NoError(t, err)
-	wrapper, ok := m.wrapper("old")
+	wrapper, ok, err := m.wrapper("old")
+	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Contains(t, wrapper, `export { _0 as hello };`)
 	loader, err := m.loader("/@udone/npm/")
@@ -347,4 +348,104 @@ func TestMapping_SheetEdited(t *testing.T) {
 			assert.False(t, updated, "the record has it now")
 		})
 	}
+}
+
+// testESMMapping is a mapping whose record has two CommonJS packages on
+// disk: a, strict, and old, which is not.
+func testESMMapping(tb testing.TB, local bool) *mapping {
+	tb.Helper()
+	sources := map[string]string{
+		"a@1.0.0/index.js":   `"use strict"; exports.util = require("./util");`,
+		"a@1.0.0/util.js":    `"use strict"; module.exports = 1;`,
+		"old@1.0.0/index.js": `module.exports = require("a");`,
+	}
+	pkgDir := tb.TempDir()
+	integrity := map[string]string{}
+	for file, source := range sources {
+		treePath, err := importmap.TreePath(file)
+		require.NoError(tb, err)
+		name := filepath.Join(pkgDir, filepath.FromSlash(treePath))
+		require.NoError(tb, os.MkdirAll(filepath.Dir(name), 0o755))
+		require.NoError(tb, os.WriteFile(name, []byte(source), 0o644))
+		integrity[file] = testHash(source)
+	}
+	return &mapping{pkgDir: pkgDir, local: local, nonce: "n", made: importmap.Record{Map: importmap.Map{
+		Imports:   map[string]string{"a": "a@1.0.0/index.js", "old": "old@1.0.0/index.js"},
+		CommonJS:  []string{"a", "old"},
+		Integrity: integrity,
+		Requires: map[string]map[string]string{
+			"a@1.0.0/index.js":   {"./util": "a@1.0.0/util.js"},
+			"a@1.0.0/util.js":    {},
+			"old@1.0.0/index.js": {"a": "a@1.0.0/index.js"},
+		},
+	}}}
+}
+
+func TestMapping_Module(t *testing.T) {
+	m := testESMMapping(t, true)
+
+	a, ok, err := m.wrapper("a")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Contains(t, a, `import { r } from "/@udone/esm/n-0/a@1.0.0/index.js";`)
+	old, ok, err := m.wrapper("old")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Contains(t, old, `await load("old@1.0.0/index.js")`, "a file that is not strict runs through the loader")
+	loader, err := m.loader("/@udone/npm/")
+	require.NoError(t, err)
+	assert.Contains(t, loader, `"modules":{"a@1.0.0/index.js":"/@udone/esm/n-0/a@1.0.0/index.js","a@1.0.0/util.js":"/@udone/esm/n-0/a@1.0.0/util.js"}`,
+		"what the loader runs gets the same a as the modules")
+
+	tests := map[string]struct {
+		rel        string
+		wantCode   []string
+		wantFile   string
+		wantNoCode bool
+	}{
+		"a module": {rel: "esm/n-0/a@1.0.0/index.js", wantFile: "a@1.0.0/index.js", wantCode: []string{
+			`function __udone_code(module, exports, require, process) {"use strict"; exports.util = require("./util");`,
+			`import { r as __udone_import_0 } from "/@udone/esm/n-0/a@1.0.0/util.js";`,
+		}},
+		"a package file":     {rel: "esm/n-0/old@1.0.0/index.js", wantFile: "old@1.0.0/index.js", wantNoCode: true},
+		"another run of dev": {rel: "esm/m-0/a@1.0.0/index.js", wantNoCode: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			code, file, err := m.module(tt.rel)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantFile, file)
+			if tt.wantNoCode {
+				assert.Empty(t, code)
+			}
+			for _, line := range tt.wantCode {
+				assert.Contains(t, code, line)
+			}
+		})
+	}
+}
+
+// With the packages on the CDN, which dev does not serve, everything runs
+// through the loader.
+func TestMapping_Module_NotLocal(t *testing.T) {
+	m := testESMMapping(t, false)
+
+	a, ok, err := m.wrapper("a")
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Contains(t, a, `await load("a@1.0.0/index.js")`)
+	code, file, err := m.module("esm/n-0/a@1.0.0/index.js")
+	require.NoError(t, err)
+	assert.Empty(t, code)
+	assert.Empty(t, file)
+}
+
+func TestMapping_Module_Tampered(t *testing.T) {
+	m := testESMMapping(t, true)
+	require.NoError(t, os.WriteFile(filepath.Join(m.pkgDir, "a", "util.js"), []byte(`"use strict"; module.exports = 2;`), 0o644))
+
+	_, _, err := m.module("esm/n-0/a@1.0.0/util.js")
+
+	assert.ErrorContains(t, err, "a@1.0.0/util.js in the cache does not match js.importmap.json")
 }

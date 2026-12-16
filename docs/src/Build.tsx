@@ -24,6 +24,7 @@ function metric(report: PageLoad, name: string): Metric {
 function network(report: PageLoad): string {
   if (report.rttMs === 0 && report.mbps === 0) return "No emulation";
   const net = `${report.protocol === "h2" ? "HTTP/2" : "HTTP/1.1"}, ${report.rttMs} ms`;
+  if (report.changed) return `${net}, returning after a change`;
   return report.repeat ? `${net}, returning` : net;
 }
 
@@ -75,8 +76,8 @@ export default function Build() {
       <p>
         Vite's output is one bundle; udone's is the app's code and the packages, minified but not
         bundled, with <code>modulepreload</code> links, in more requests. For this app the bundle
-        loads a few percent sooner on every emulated network, and about a sixth sooner with no
-        emulation. On a returning visit both load almost everything from the browser's cache, and
+        loads a few percent sooner over HTTP/2 at 100 ms and over HTTP/1.1, the two are within the
+        noise at 50 ms, and the bundle loads about an eighth sooner with no emulation. On a returning visit both load almost everything from the browser's cache, and
         Vite's is still faster.
       </p>
       <LoadChart report={build} />
@@ -172,6 +173,12 @@ export function LoadChart(props: { readonly report: BuildReport }) {
           the cache on and the headers of a static host and a CDN. Files whose names carry their
           hash, Vite's and udone's, udone's packages among them, are kept for a year. The rest,
           such as the page, is checked with the server.
+        </Show>
+        <Show when={props.report.pageLoads.some((p) => p.changed)}>
+          {" "}Returning after a change is the same, but between the two visits one component's
+          text changes and each tool builds the app again into the same URLs, as a deploy does:
+          files whose content changed get new names and are downloaded again, Vite's one bundle
+          with React in it, and udone's app code without its packages.
         </Show>
         <Show when={props.report.pageLoads.some((p) => Object.values(p.stalled).some((n) => n > 0))}>
           {" "}Some loads hung for over 10 s and are left out of the medians.

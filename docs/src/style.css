@@ -239,31 +239,6 @@ td:first-child {
   max-width: var(--reading-width);
 }
 
-.adr-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: grid;
-  gap: var(--space-3);
-}
-
-.card {
-  padding: var(--space-4);
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-}
-
-.card p {
-  margin: 0;
-  color: var(--text-dim);
-}
-
-.card-title {
-  font-size: 1.1rem;
-  margin: 0 0 var(--space-2);
-}
-
 .def-list dt {
   margin-top: var(--space-3);
   font-weight: 600;
@@ -418,10 +393,6 @@ td:first-child {
 
 .docs-article h2 {
   margin-top: var(--space-5);
-}
-
-.docs-article .card-title {
-  margin-top: 0;
 }
 
 .docs-next {
