@@ -117,8 +117,8 @@ func TestCachedCompiler_Compile_BrokenPack(t *testing.T) {
 	require.NoError(t, err)
 	tests := map[string][]byte{
 		"cut short":      data[:len(data)-1],
-		"another header": append([]byte("udone compiled 0"), data[len(packHeader)-1:]...),
-		"no length":      []byte(packHeader + "abc\nfirst"),
+		"another header": append([]byte("udone compiled 0"), data[len(compiledHeader):]...),
+		"no length":      withHash(compiledHeader, "abc\nfirst"),
 		"empty":          {},
 	}
 	for name, content := range tests {

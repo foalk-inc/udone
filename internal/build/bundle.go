@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -490,20 +489,19 @@ func writeFile(outDir, rel, code string) error {
 // method, and pack and esbuild are not empty, it also keeps what c compiles
 // in the file pack, by a hash of esbuild's version, that key, the file's name
 // and its source, so that the next build reads a file it has not changed
-// instead of compiling it again. The pack is one file for the whole app, read
-// on first use and written by keep: a thousand modules kept as a thousand
-// files cost more to write than to compile.
+// instead of compiling it again. The pack is one file for the whole app (see
+// writePack), read on first use and written by keep.
 type cachedCompiler struct {
 	c       compiler
 	pack    string
 	esbuild string // the version of esbuild, as esbuildVersion gives it
 
 	once sync.Once
-	kept map[string]string // the pack as read, by entry; read-only after once
+	kept map[string][]byte // the pack as read, by entry; read-only after once
 
 	mu       sync.Mutex
 	done     map[string]string // by name and source
-	used     map[string]string // by entry: what keep writes
+	used     map[string][]byte // by entry: what keep writes
 	compiled bool              // whether c compiled a file it keeps
 }
 
@@ -540,26 +538,30 @@ func (cc *cachedCompiler) Compile(ctx context.Context, name string, source []byt
 	if ok {
 		return code, nil
 	}
+	var kept []byte
 	entry := cc.entry(name, source)
 	if entry != "" {
-		cc.once.Do(cc.read)
-		code, ok = cc.kept[entry]
+		cc.once.Do(func() { cc.kept = readPack(cc.pack, compiledHeader) })
+		kept, ok = cc.kept[entry]
 	}
 	read := ok
-	if !ok {
+	if read {
+		code = string(kept)
+	} else {
 		var err error
 		if code, err = cc.c.Compile(ctx, name, source); err != nil {
 			return "", err // not kept: it may be the context's
 		}
+		kept = []byte(code)
 	}
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
 	if cc.done == nil {
-		cc.done, cc.used = map[string]string{}, map[string]string{}
+		cc.done, cc.used = map[string]string{}, map[string][]byte{}
 	}
 	cc.done[key] = code
 	if entry != "" {
-		cc.used[entry] = code
+		cc.used[entry] = kept
 		cc.compiled = cc.compiled || !read
 	}
 	return code, nil
@@ -572,38 +574,11 @@ func (cc *cachedCompiler) entry(name string, source []byte) string {
 	if !ok || cc.pack == "" || cc.esbuild == "" || k.CacheKey() == "" {
 		return ""
 	}
-	key := sha256.New()
-	key.Write([]byte(cc.esbuild + "\x00" + k.CacheKey() + "\x00" + name + "\x00"))
-	key.Write(source)
-	return hex.EncodeToString(key.Sum(nil))
+	return packKey(source, cc.esbuild, k.CacheKey(), name)
 }
 
-// packHeader starts a pack. Each entry follows it: its key, a space, the
-// length of its code in bytes and a newline, then the code.
-const packHeader = "udone compiled 1\n"
-
-// read reads the pack into kept. A pack it cannot read whole is left out.
-func (cc *cachedCompiler) read() {
-	data, err := os.ReadFile(cc.pack)
-	if err != nil {
-		return
-	}
-	rest, ok := strings.CutPrefix(string(data), packHeader)
-	if !ok {
-		return
-	}
-	kept := map[string]string{}
-	for rest != "" {
-		line, after, ok := strings.Cut(rest, "\n")
-		entry, size, _ := strings.Cut(line, " ")
-		n, err := strconv.Atoi(size)
-		if !ok || err != nil || n < 0 || n > len(after) {
-			return
-		}
-		kept[entry], rest = after[:n], after[n:]
-	}
-	cc.kept = kept
-}
+// compiledHeader starts a pack of compiled modules.
+const compiledHeader = "udone compiled 2"
 
 // keep writes into the pack what this build compiled and read, if it
 // compiled anything: then the pack holds what the next build of the same
@@ -614,11 +589,5 @@ func (cc *cachedCompiler) keep() {
 	if !cc.compiled {
 		return
 	}
-	var b strings.Builder
-	b.WriteString(packHeader)
-	for _, entry := range slices.Sorted(maps.Keys(cc.used)) {
-		code := cc.used[entry]
-		b.WriteString(entry + " " + strconv.Itoa(len(code)) + "\n" + code)
-	}
-	keep(cc.pack, []byte(b.String()))
+	keep(cc.pack, writePack(compiledHeader, cc.used))
 }

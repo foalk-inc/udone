@@ -189,8 +189,8 @@ func TestMinifier_PackageFile_BrokenPack(t *testing.T) {
 		"cut short":      data[:len(data)-1],
 		"another header": append([]byte("udone minified 0"), data[len(minifiedHeader):]...),
 		"no hash":        append([]byte(minifiedHeader+"\n"), data[header:]...),
-		"no length":      withHash("abc\nfirst"),
-		"too long":       withHash("abc 99\nfirst"),
+		"no length":      withHash(minifiedHeader, "abc\nfirst"),
+		"too long":       withHash(minifiedHeader, "abc 99\nfirst"),
 		"empty":          {},
 	}
 	for name, content := range tests {
@@ -203,15 +203,15 @@ func TestMinifier_PackageFile_BrokenPack(t *testing.T) {
 
 			assert.Equal(t, 1, tree.reads, "a pack that is not whole is not read")
 			assert.Equal(t, want, code)
-			assert.NotNil(t, readPack(pack), "written again whole")
+			assert.NotNil(t, readPack(pack, minifiedHeader), "written again whole")
 		})
 	}
 }
 
-// withHash is a pack of body, with its hash.
-func withHash(body string) []byte {
+// withHash is a pack of body, with header and its hash.
+func withHash(header, body string) []byte {
 	sum := sha256.Sum256([]byte(body))
-	return []byte(minifiedHeader + " " + hex.EncodeToString(sum[:]) + "\n" + body)
+	return []byte(header + " " + hex.EncodeToString(sum[:]) + "\n" + body)
 }
 
 // hostedTree is a tree of one package file, which the record made names,
