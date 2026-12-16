@@ -1,4 +1,6 @@
 import { For, Show } from "solid-js";
+import Icon from "../components/Icon.tsx";
+import type { IconName } from "../components/Icon.tsx";
 
 const repo = "https://github.com/udone-dev/udone";
 
@@ -8,40 +10,63 @@ interface Item {
   readonly link?: { readonly href: string; readonly label: string };
 }
 
+// A stage says how far along a milestone is. The page shows it in words and in
+// the shape of the milestone's mark on the road, never by color alone.
+type Stage = "next" | "building" | "designing";
+
+const stageLabel: Record<Stage, string> = {
+  next: "Coming next",
+  building: "In progress",
+  designing: "Being designed",
+};
+
 interface Milestone {
   readonly title: string;
-  readonly status: string;
+  readonly stage: Stage;
   readonly summary: string;
   readonly items: readonly Item[];
 }
 
+interface Principle extends Item {
+  readonly icon: IconName;
+}
+
+// released is the version people can install today: the "you are here" mark at
+// the start of the road. Change it with each release.
+const released = { title: "0.4.0", href: `${repo}/releases/tag/v0.4.0` };
+
 // direction is what udone stands for: the lines the team holds while it plans.
-const direction: readonly Item[] = [
+const direction: readonly Principle[] = [
   {
+    icon: "shield",
     name: "Your machine stays yours",
     body:
       "Packages never run with your machine's rights: no install scripts, no config files that execute, no test runner with full access. Code runs where it belongs, in a browser's sandbox.",
     link: { href: `${repo}/pull/382`, label: "The rule" },
   },
   {
+    icon: "box",
     name: "Nothing hidden inside",
     body:
       "udone carries no JavaScript engine. When code has to run, a real browser runs it: one udone fetches and verifies, or your own.",
     link: { href: `${repo}/discussions/267`, label: "Why" },
   },
   {
+    icon: "globe",
     name: "Web standards, no Node.js",
     body:
       "ES modules, import maps and the npm packages you already use, without node_modules and without the npm CLI.",
     link: { href: `${repo}/discussions/374`, label: "Why" },
   },
   {
+    icon: "flask",
     name: "Tests on the real thing",
     body:
       "Your tests run in a real browser, so the DOM, Web Audio and workers behave exactly as they do for your users.",
     link: { href: `${repo}/discussions/383`, label: "Why" },
   },
   {
+    icon: "pulse",
     name: "Proven on a live product",
     body:
       "We run udone on the frontend of a production app. Every snag becomes a fix in udone, never a workaround in the app.",
@@ -54,7 +79,7 @@ const direction: readonly Item[] = [
 const milestones: readonly Milestone[] = [
   {
     title: "0.5.0",
-    status: "Coming next",
+    stage: "next",
     summary: "Bring your Vite app over as it is.",
     items: [
       {
@@ -84,7 +109,7 @@ const milestones: readonly Milestone[] = [
   },
   {
     title: "0.6.0",
-    status: "In progress",
+    stage: "building",
     summary: "Pages as light as a bundler's, and tests in a real browser.",
     items: [
       {
@@ -111,7 +136,7 @@ const milestones: readonly Milestone[] = [
   },
   {
     title: "0.7.0",
-    status: "Being designed",
+    stage: "designing",
     summary: "The rest of frontend work, without Node.js.",
     items: [
       {
@@ -136,23 +161,15 @@ const milestones: readonly Milestone[] = [
   },
 ];
 
-function Items(props: { readonly items: readonly Item[] }) {
+function ItemLink(props: { readonly item: Item }) {
   return (
-    <ul class="milestone-items">
-      <For each={props.items}>
-        {(item) => (
-          <li>
-            <h3>{item.name}</h3>
-            <p>
-              {item.body}{" "}
-              <Show when={item.link}>
-                {(link) => <a href={link().href}>{link().label}</a>}
-              </Show>
-            </p>
-          </li>
-        )}
-      </For>
-    </ul>
+    <Show when={props.item.link}>
+      {(link) => (
+        <a class="road-link" href={link().href} aria-label={`${link().label}: ${props.item.name}`}>
+          {link().label}
+        </a>
+      )}
+    </Show>
   );
 }
 
@@ -160,27 +177,66 @@ export default function Milestones() {
   document.title = "Milestones · udone";
   return (
     <>
-      <section class="section" aria-labelledby="direction-title">
+      <section class="section" aria-labelledby="milestones-title">
         <p class="kicker">Roadmap</p>
-        <h1 id="direction-title" class="section-title">Where udone is going</h1>
+        <h1 id="milestones-title" class="section-title">Where udone is going</h1>
         <p class="section-lead">
           A frontend toolchain that needs no Node.js, runs no package code on your machine, and gets
           lighter with every release. Here is what is shipping and what comes next, chosen by the team.
         </p>
-        <h2 class="milestone-heading">What we stand for</h2>
-        <Items items={direction} />
+
+        <h2 class="road-heading">What we stand for</h2>
+        <ul class="principles">
+          <For each={direction}>
+            {(principle) => (
+              <li class="principle">
+                <Icon name={principle.icon} />
+                <h3>{principle.name}</h3>
+                <p>{principle.body}</p>
+                <ItemLink item={principle} />
+              </li>
+            )}
+          </For>
+        </ul>
       </section>
 
-      <For each={milestones}>
-        {(milestone) => (
-          <section class="section" aria-label={milestone.title}>
-            <p class="kicker">{milestone.status}</p>
-            <h2 class="section-title">{milestone.title}</h2>
-            <p class="section-lead">{milestone.summary}</p>
-            <Items items={milestone.items} />
-          </section>
-        )}
-      </For>
+      <section class="section" aria-labelledby="road-title">
+        <h2 id="road-title" class="road-heading">The road ahead</h2>
+        <p class="road-lead">
+          Each stop is a release. Items move along the road as the plan does.
+        </p>
+        <ol class="road">
+          <li class="road-stop road-stop-now" aria-current="step">
+            <span class="road-mark" aria-hidden="true" />
+            <p class="road-stage">You are here</p>
+            <h3 class="road-version">{released.title}</h3>
+            <p class="road-summary">
+              Out now. <a href={released.href}>Release notes</a>
+            </p>
+          </li>
+          <For each={milestones}>
+            {(milestone) => (
+              <li class={`road-stop road-stop-${milestone.stage}`}>
+                <span class="road-mark" aria-hidden="true" />
+                <p class="road-stage">{stageLabel[milestone.stage]}</p>
+                <h3 class="road-version">{milestone.title}</h3>
+                <p class="road-summary">{milestone.summary}</p>
+                <ul class="road-items">
+                  <For each={milestone.items}>
+                    {(item) => (
+                      <li class="road-item">
+                        <h4>{item.name}</h4>
+                        <p>{item.body}</p>
+                        <ItemLink item={item} />
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </li>
+            )}
+          </For>
+        </ol>
+      </section>
       <div class="milestones-end" />
     </>
   );

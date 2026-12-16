@@ -572,34 +572,269 @@ code {
   font-size: 1.1rem;
 }
 
-/* ---------- Milestones ---------- */
-.milestone-heading {
-  margin: 0 0 1rem;
-  font-size: 1.5rem;
-  letter-spacing: -0.02em;
+/* ---------- Milestones ----------
+   What udone stands for, as cards, then the road: one stop per release, from
+   the version out now to the one being designed. A stop's mark fills as its
+   release gets closer, and the road is dashed where nothing is built yet. On a
+   narrow screen the road runs down the left; on a wide one, across the top. */
+.road-heading {
+  margin: 0;
+  font-size: 1.75rem;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
 }
 
-.milestone-items {
+.road-lead {
+  max-width: 42rem;
+  margin: 0.5rem 0 2.5rem;
+  color: var(--text-dim);
+}
+
+.principles {
+  margin: 1.5rem 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 1rem;
+}
+
+.principle {
+  padding: 1.5rem;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: auto 1fr auto;
+  column-gap: 1rem;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.principle h3 {
+  margin: 0;
+  font-size: 1.1rem;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+
+.principle p {
+  grid-column: 1 / -1;
+  align-self: start;
+  margin: 0.9rem 0 0;
+  color: var(--text-dim);
+  font-size: 0.95rem;
+}
+
+.principle .road-link {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.road {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.road-stop {
+  position: relative;
+  padding: 0 0 3rem 2.75rem;
+}
+
+.road-stop:last-child {
+  padding-bottom: 0;
+}
+
+/* The road from this stop to the next. */
+.road-stop::before {
+  content: "";
+  position: absolute;
+  top: 1.75rem;
+  bottom: 0.25rem;
+  left: calc(0.75rem - 1px);
+  width: 2px;
+  background: repeating-linear-gradient(to bottom, var(--line-strong) 0 6px, transparent 6px 12px);
+}
+
+.road-stop-now::before {
+  background: linear-gradient(to bottom, var(--text), var(--line-strong));
+}
+
+.road-stop:last-child::before {
+  background: repeating-linear-gradient(to bottom, var(--line-strong) 0 6px, transparent 6px 12px);
+  mask-image: linear-gradient(to bottom, #000 40%, transparent);
+}
+
+/* Full for the release out now, then three quarters, a half and none. */
+.road-mark {
+  position: absolute;
+  top: 0.2rem;
+  left: 0;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 3px;
+  border: 2px solid var(--text);
+  border-radius: 50%;
+  background: conic-gradient(var(--text) 0 var(--road-fill), transparent 0) content-box, var(--bg);
+}
+
+.road-stop-now .road-mark {
+  --road-fill: 100%;
+  box-shadow: 0 0 0 4px var(--bg), 0 0 0 7px var(--dashi);
+}
+
+.road-stop-next .road-mark {
+  --road-fill: 75%;
+}
+
+.road-stop-building .road-mark {
+  --road-fill: 50%;
+}
+
+.road-stop-designing .road-mark {
+  --road-fill: 0%;
+  border-style: dashed;
+  border-color: var(--text-dim);
+}
+
+.road-stage {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.9;
+  text-transform: uppercase;
+}
+
+.road-stop-now .road-stage {
+  color: var(--text);
+}
+
+.road-version {
+  margin: 0.15rem 0 0;
+  font-size: 2.25rem;
+  font-weight: 850;
+  letter-spacing: -0.04em;
+  line-height: 1.1;
+}
+
+.road-summary {
+  margin: 0.4rem 0 1.25rem;
+  color: var(--text-dim);
+  font-size: 1.05rem;
+  line-height: 1.45;
+}
+
+.road-items {
   margin: 0;
   padding: 0;
   list-style: none;
   display: grid;
-  gap: 1.5rem;
-  max-width: 46rem;
+  gap: 0.75rem;
 }
 
-.milestone-items h3 {
-  margin: 0 0 0.35rem;
-  font-size: 1.1rem;
+.road-item {
+  padding: 1rem 1.15rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
 }
 
-.milestone-items p {
+/* Plans still on paper have dashed edges. */
+.road-stop-designing .road-item {
+  border-style: dashed;
+  border-color: var(--line-strong);
+  background: transparent;
+}
+
+.road-item h4 {
+  margin: 0 0 0.25rem;
+  font-size: 1rem;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+
+.road-item p {
   margin: 0;
   color: var(--text-dim);
+  font-size: 0.92rem;
+  line-height: 1.55;
+}
+
+.road-link {
+  display: inline-block;
+  margin-top: 0.5rem;
+  color: var(--text);
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-decoration: underline 2px var(--dashi);
+  text-underline-offset: 4px;
+}
+
+.road-link::after {
+  content: " \2192";
 }
 
 .milestones-end {
   height: 6rem;
+}
+
+@media (min-width: 40rem) {
+  .principles {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (min-width: 64rem) {
+  /* Three cards, then two wider ones. */
+  .principles {
+    grid-template-columns: repeat(6, 1fr);
+  }
+
+  .principle {
+    grid-column: span 2;
+  }
+
+  .principle:nth-child(n + 4) {
+    grid-column: span 3;
+  }
+
+  .road {
+    display: grid;
+    grid-template-columns: minmax(8rem, 0.55fr) repeat(3, minmax(0, 1fr));
+    column-gap: 1.5rem;
+  }
+
+  .road-stop,
+  .road-stop:last-child {
+    padding: 3rem 0 0;
+  }
+
+  .road-stop::before,
+  .road-stop:last-child::before {
+    top: calc(0.95rem - 1px);
+    bottom: auto;
+    left: 2.25rem;
+    right: -0.75rem;
+    width: auto;
+    height: 2px;
+    background: repeating-linear-gradient(to right, var(--line-strong) 0 6px, transparent 6px 12px);
+  }
+
+  .road-stop-now::before {
+    background: linear-gradient(to right, var(--text), var(--line-strong));
+  }
+
+  .road-stop:last-child::before {
+    right: 0;
+    mask-image: linear-gradient(to right, #000 40%, transparent);
+  }
+
+  /* Two lines for every summary, so the first cards of each stop line up. */
+  .road-summary {
+    min-height: 2lh;
+  }
 }
 
 /* ---------- Feature cards ---------- */
