@@ -11,6 +11,10 @@ on:
       time:
         description: How long to fuzz each target
         default: 10m
+  # A change to this workflow runs it briefly, so it keeps working.
+  pull_request:
+    paths:
+      - .github/workflows/fuzz.yml
 
 permissions:
   contents: read
@@ -49,7 +53,7 @@ jobs:
       - run: rustup toolchain install 1.95 --profile minimal --target wasm32-wasip1
       - run: cargo +1.95 build --locked --release --target wasm32-wasip1
       - name: Fuzz
-        run: go test ${{ matrix.target.package }} -run '^$' -fuzz '^${{ matrix.target.name }}$' -fuzztime ${{ inputs.time || '10m' }}
+        run: go test ${{ matrix.target.package }} -run '^$' -fuzz '^${{ matrix.target.name }}$' -fuzztime ${{ inputs.time || (github.event_name == 'pull_request' && '1m') || '10m' }}
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
