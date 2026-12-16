@@ -51,10 +51,10 @@ const (
 )
 
 var (
-	lazyImport         = regexp.MustCompile(`import\("` + regexp.QuoteMeta(lazyMark) + `([^"]*)"\)`)
-	starExport         = regexp.MustCompile(`(?m)^export \* from ("(?:[^"\\]|\\.)*");$`)
-	sheetMarked        = regexp.MustCompile(`"` + regexp.QuoteMeta(sheetMark) + `([^"]*)"`)
-	loadMarked         = regexp.MustCompile(`"` + regexp.QuoteMeta(loadMark) + `([^"]*)"`)
+	lazyImport  = regexp.MustCompile(`import\("` + regexp.QuoteMeta(lazyMark) + `([^"]*)"\)`)
+	starExport  = regexp.MustCompile(`(?m)^export \* from ("(?:[^"\\]|\\.)*");$`)
+	sheetMarked = regexp.MustCompile(`"` + regexp.QuoteMeta(sheetMark) + `([^"]*)"`)
+	loadMarked  = regexp.MustCompile(`"` + regexp.QuoteMeta(loadMark) + `([^"]*)"`)
 )
 
 // metaInputs is what split reads of an esbuild metafile: what each input
