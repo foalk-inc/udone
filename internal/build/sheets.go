@@ -100,7 +100,7 @@ func (j sheetJoiner) join(name string) (css []byte, hoisted string, err error) {
 				if importmap.PackageImport(app, importer, args.Path) {
 					file, _, ok := j.made.Style(args.Path)
 					if !ok {
-						return external, fmt.Errorf("%s imports %q, which js.importmap.json does not list as a style sheet; run udone tidy", importer, args.Path)
+						return external, fmt.Errorf("%s imports %q, which is neither a file beside it nor a style sheet in js.importmap.json; if it is a package's, run udone tidy", importer, args.Path)
 					}
 					return api.OnResolveResult{Path: file, Namespace: hostedSheetNamespace}, nil
 				}
