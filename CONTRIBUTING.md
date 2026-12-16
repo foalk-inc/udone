@@ -21,6 +21,8 @@ go run ./cmd/udone dev examples/solid
 
 Open `http://127.0.0.1:5199/`; edits under `examples/solid/src` apply as you save. `examples/react` and `examples/preact` are the others. A build from source finds the Solid compiler through `-wasm` or `UDONE_WASM`; the release has it built in (copy it to `cmd/udone/embed/` to do the same).
 
+`udone check`, and the type check `udone dev` runs, need `udonels`, which a build from source does not download: build it and name it in `UDONELS`, or build both into one directory (`go build ./cmd/udone && go build ./cmd/udonels`), where udone looks beside itself. Without it, `dev` warns once and serves the app unchecked.
+
 ## Test
 
 The Go tests load the WASM, so build it first, or download the one CI built:

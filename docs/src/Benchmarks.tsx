@@ -16,7 +16,7 @@ const reproduce = () =>
   `udone build ${released("0.4.0", latest()) ? "" : "-cdn https://127.0.0.1:8443/npm/ "}-out dist site
 go run ./bench/pageload -dist dist -tree <cache>/trees/<lock id> -json report.json`;
 
-const rawData = "https://github.com/foalk-inc/udone/blob/main/docs/src/benchmarks.data.ts";
+const rawData = "https://github.com/udone-dev/udone/blob/main/docs/src/benchmarks.data.ts";
 
 function metric(report: Report, name: string): Metric {
   const found = report.metrics.find((m) => m.name === name);
@@ -36,7 +36,7 @@ export default function Benchmarks() {
     <>
       <p>
         Measured by the{" "}
-        <a href="https://github.com/foalk-inc/udone/blob/main/.github/workflows/bench.yml">
+        <a href="https://github.com/udone-dev/udone/blob/main/.github/workflows/bench.yml">
           Bench workflow
         </a>{" "}
         on a GitHub Actions runner ({worktrees.machine}). Charts below show relative comparisons;

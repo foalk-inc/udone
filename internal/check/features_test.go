@@ -38,6 +38,7 @@ const data = `{
     "api.ResizeObserver.ResizeObserver": {"kind": "feature", "name": "api.ResizeObserver.ResizeObserver", "status": {"by_compat_key": {"api.ResizeObserver.ResizeObserver": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "api.ResizeObserver.observe": {"kind": "feature", "name": "api.ResizeObserver.observe", "status": {"by_compat_key": {"api.ResizeObserver.observe": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "javascript.builtins.Array.at": {"kind": "feature", "name": "javascript.builtins.Array.at", "status": {"by_compat_key": {"javascript.builtins.Array.at": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "javascript.builtins.Set.union": {"kind": "feature", "name": "javascript.builtins.Set.union", "status": {"by_compat_key": {"javascript.builtins.Set.union": {"baseline": "low", "support": {"chrome": "122"}}}}},
     "javascript.builtins.TypedArray.at": {"kind": "feature", "name": "javascript.builtins.TypedArray.at", "status": {"by_compat_key": {"javascript.builtins.TypedArray.at": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "javascript.builtins.Object.groupBy": {"kind": "feature", "name": "javascript.builtins.Object.groupBy", "status": {"by_compat_key": {"javascript.builtins.Object.groupBy": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "css.properties.display": {"kind": "feature", "name": "css.properties.display", "status": {"by_compat_key": {"css.properties.display": {"baseline": "high", "support": {"chrome": "1"}}}}},
@@ -92,6 +93,14 @@ func TestCheck_Features(t *testing.T) {
 		"a method of a JavaScript built-in": {
 			main: `const n = [1, 2].at(-1);`,
 			want: []string{"1:18 javascript.builtins.Array.at"},
+		},
+		"a method of a readonly array, put on Array": {
+			main: `const xs = [1, 2] as const; const n = xs.at(-1);`,
+			want: []string{"1:42 javascript.builtins.Array.at"},
+		},
+		"a method of a readonly set, put on Set": {
+			main: `declare const s: ReadonlySet<number>; const u = s.union(new Set([1]));`,
+			want: []string{"1:51 javascript.builtins.Set.union"},
 		},
 		"a method of a typed array, put on TypedArray": {
 			main: `const n = new Uint8Array(2).at(0);`,

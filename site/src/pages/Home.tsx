@@ -11,7 +11,7 @@ import DemoFrame from "../features/demo/DemoFrame.tsx";
 import Benchmarks from "../features/bench/Benchmarks.tsx";
 import Footprint from "../features/bench/Footprint.tsx";
 
-const repo = "https://github.com/foalk-inc/udone";
+const repo = "https://github.com/udone-dev/udone";
 const docs = "https://docs.udone.dev";
 
 const session: readonly Line[] = [
@@ -29,6 +29,7 @@ const frameworks = [
   { name: "React", note: "as npm publishes it", class: "fw-react" },
   { name: "Preact", note: "with preact-compat", class: "fw-preact" },
   { name: "Solid", note: "official compiler", class: "fw-solid" },
+  { name: "Hono", note: "hono/jsx/dom", class: "fw-hono" },
 ] as const;
 
 const features: readonly Feature[] = [
@@ -48,7 +49,7 @@ const features: readonly Feature[] = [
     icon: "globe",
     title: "Static, optimized output",
     body:
-      "Plain files for any host: your code bundled, each package file minified and hashed.",
+      "Plain files for any host: your code bundled, each package minified and hashed.",
   },
 ];
 
@@ -66,7 +67,7 @@ const steps = [
   {
     title: "Packages served as published",
     body:
-      "Never bundled: an import map points to each file, with its hash.",
+      "Never bundled with your code: an import map points to each, with its hash.",
   },
 ] as const;
 
@@ -81,13 +82,13 @@ const safety: readonly Feature[] = [
     icon: "box",
     title: "Every file checked",
     body:
-      "npm's sha512 on download, and a sha384 the browser checks before running it.",
+      "npm's sha512 on download, and a hash the browser checks before running it.",
   },
   {
     icon: "globe",
     title: "No telemetry",
     body:
-      "udone talks to the npm registry and the CDN, and nothing else.",
+      "udone talks to the npm registry, the CDN and GitHub's releases of udone and Tailwind, and nothing else.",
   },
 ];
 

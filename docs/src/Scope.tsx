@@ -1,9 +1,9 @@
 import { For, Show } from "solid-js";
 
-const repo = "https://github.com/foalk-inc/udone";
+const repo = "https://github.com/udone-dev/udone";
 
 const rules = [
-  "Package code does what it was published to do. udone may change where an import points, or add a small module of its own beside the files. dev serves them as published; from 0.4.0 build writes them minified, and CommonJS files as ES modules.",
+  "Package code does what it was published to do. udone may change where an import points, or add a small module of its own beside the files. dev serves them as published, or a strict CommonJS file as an ES module; build writes them minified, and CommonJS files as ES modules.",
   "No fixes for one particular library. What udone handles follows from a web or npm convention that any package can use.",
   "A different way of running packages is a plugin, which you turn on by name.",
   "What udone decides about your packages is written in js.importmap.json, where you can read it.",
@@ -107,6 +107,11 @@ const handled: readonly Handled[] = [
   {
     name: "Imports of images and other files",
     body: 'import logo from "./logo.svg" gives the file\'s URL, written as new URL("./logo.svg", import.meta.url).href. No plugin needed.',
+  },
+  {
+    name: "What goes into a build",
+    body: "index.html, what the page refers to (from index.html, the modules and the style sheets), the packages, and the files asked for by a fixed URL beside index.html, such as favicon.ico, robots.txt, _headers and .well-known/. Nothing else; dev serves the same files. There is no public directory: an asset lives beside the module that uses it.",
+    since: "0.5.0",
   },
   {
     name: "Tests beside your modules",
