@@ -84,33 +84,45 @@ func (h *Helper) load() error {
 }
 
 func (h *Helper) compileModule() error {
-	config := wazero.NewRuntimeConfig()
-	var cache wazero.CompilationCache
-	if h.cacheDir != "" {
-		var err error
-		cache, err = wazero.NewCompilationCacheWithDir(h.cacheDir)
-		if err != nil {
-			return fmt.Errorf("wasm cache: %w", err)
-		}
-		config = config.WithCompilationCache(cache)
-	}
-	runtime := wazero.NewRuntimeWithConfig(h.ctx, config)
 	start := time.Now()
+	if h.cacheDir != "" {
+		runtime, cache, module, err := h.compileCached()
+		if err == nil {
+			h.log.Debug("wasm loaded", "took", time.Since(start).Round(time.Millisecond))
+			h.runtime, h.cache, h.module = runtime, cache, module
+			// not actionable: without it, only a cache with another module's marker falls back to the interpreter
+			_ = os.WriteFile(h.cachedMark(), nil, 0o644)
+			return nil
+		}
+		// The cache is only a cache: a load does not fail because it cannot
+		// be read or written. On Windows, writing it fails while another
+		// process writes or reads the same entry, since a file that is open
+		// cannot be replaced.
+		h.log.Debug("wasm cache not used", "error", err)
+	}
+	runtime := wazero.NewRuntimeWithConfig(h.ctx, wazero.NewRuntimeConfig())
 	module, err := compile(h.ctx, runtime, h.binary)
 	if err != nil {
-		var cerr error
-		if cache != nil {
-			cerr = cache.Close(h.ctx)
-		}
-		return errors.Join(fmt.Errorf("compile wasm: %w", err), runtime.Close(h.ctx), cerr)
+		return errors.Join(fmt.Errorf("compile wasm: %w", err), runtime.Close(h.ctx))
 	}
 	h.log.Debug("wasm loaded", "took", time.Since(start).Round(time.Millisecond))
-	h.runtime, h.cache, h.module = runtime, cache, module
-	if cache != nil {
-		// not actionable: without it, only a cache with another module's marker falls back to the interpreter
-		_ = os.WriteFile(h.cachedMark(), nil, 0o644)
-	}
+	h.runtime, h.module = runtime, module
 	return nil
+}
+
+// compileCached compiles the module with its machine code cached in
+// cacheDir, reading it from there when it is cached already.
+func (h *Helper) compileCached() (wazero.Runtime, wazero.CompilationCache, wazero.CompiledModule, error) {
+	cache, err := wazero.NewCompilationCacheWithDir(h.cacheDir)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	runtime := wazero.NewRuntimeWithConfig(h.ctx, wazero.NewRuntimeConfig().WithCompilationCache(cache))
+	module, err := compile(h.ctx, runtime, h.binary)
+	if err != nil {
+		return nil, nil, nil, errors.Join(err, runtime.Close(h.ctx), cache.Close(h.ctx))
+	}
+	return runtime, cache, module, nil
 }
 
 // cachedMark is the file that says the machine code of the module is in the
