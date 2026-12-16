@@ -84,7 +84,7 @@ func run(ctx context.Context, dist, tree string, port int, chromePath string, ru
 	if err != nil {
 		return err
 	}
-	srv, err := lab.Serve(root, tree, port, n.HTTP1, cert)
+	srv, err := lab.Serve(root, tree, port, n.HTTP1, n.Brotli, cert)
 	if err != nil {
 		return err
 	}
