@@ -454,8 +454,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		return err
 	}
 	lockID := importmap.LockID(newLock)
-	var pin *tailwind.Pin // nil without the plugin
-	if cfg.command != "env" && cfg.command != "check" { // they compile no styles
+	// Nil without the plugin, and for env and check, which compile no styles.
+	var pin *tailwind.Pin
+	if cfg.command != "env" && cfg.command != "check" {
 		releases := tailwind.Releases
 		if frozen {
 			releases = "" // only tidy pins an executable
