@@ -5,6 +5,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/foalk-inc/udone/internal/npm"
 )
 
 // slowFiles is how many files a barrel must load for loading it whole to be
@@ -50,7 +52,7 @@ func (s Slow) String() string {
 // fromPackages names, by specifier, a package that imports it, and own the
 // names the app imports that its entry defines or changes itself. sizes are
 // the package files of the walk, with their bytes.
-func slow(pkgDir string, app *App, fromPackages map[string]string, own map[string][]string, sizes map[string]int, conditions []string, define map[string]string) ([]Slow, error) {
+func slow(pkgDir string, packages []npm.Package, app *App, fromPackages map[string]string, own map[string][]string, sizes map[string]int, conditions []string, define map[string]string) ([]Slow, error) {
 	var found []Slow
 	for _, specifier := range slices.Sorted(maps.Keys(app.Imports)) {
 		s := Slow{Specifier: specifier, Package: fromPackages[specifier]}
@@ -58,7 +60,7 @@ func slow(pkgDir string, app *App, fromPackages map[string]string, own map[strin
 			s.App = app.Whole[specifier]
 		}
 		bytes := 0
-		prefix := PackageName(specifier) + "/"
+		prefix := packageOf(specifier, packages) + "/"
 		for file, size := range sizes {
 			if strings.HasPrefix(file, prefix) {
 				s.Files++
@@ -69,7 +71,7 @@ func slow(pkgDir string, app *App, fromPackages map[string]string, own map[strin
 			continue
 		}
 		// Only a barrel could have loaded in part.
-		output, _, err := reexports(pkgDir, specifier, "export * from "+quote(specifier)+";", conditions, define)
+		output, _, err := reexports(pkgDir, packages, specifier, "export * from "+quote(specifier)+";", conditions, define)
 		if err != nil {
 			return nil, err
 		}

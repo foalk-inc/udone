@@ -2,10 +2,6 @@
 // way: the author pushes a tag, and the consumer fetches the source at that
 // tag, records a hash of its files and compiles its TypeScript itself.
 //
-// Only github: is written so far, but nothing but Host is GitHub's: tags
-// are listed with git's own smart HTTP, which every git host speaks, and the
-// hash is over the files, not the archive's bytes.
-//
 // It is an experiment, reached only with UDONE_EXPERIMENTAL=1.
 package ghpkg
 
@@ -18,63 +14,158 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-// Spec is a dependency written "github:owner/repo#ref" in package.json.
+// Spec is a git package dependency, declared canonically as
+// "<host>/<path>": "git:<version>" in package.json (for example,
+// "github.com/udone-dev/synctest": "git:^0.3.0").
 type Spec struct {
-	Host        string // the shorthand before ":", such as "github"
-	Owner, Repo string
-	// Tag is the tag asked for by name, as "#v1.2.0" asks; empty when Range
-	// is set.
+	Host string // lowercase host, e.g. "github.com", "gitlab.com", "git.example.com"
+	Path string // slash-separated repo path without .git, e.g. "udone-dev/synctest", "org/team/repo"
+	// Tag is the exact semver tag asked for, as "git:v1.2.0" asks; empty when
+	// Range is set.
 	Tag string
-	// Range is a semver range over the tags, as "#semver:^1.2.0" (npm's form)
-	// or "#^1.2.0" asks.
+	// Range is a semver range over the tags, as "git:^1.2.0" or "git:1.2.0"
+	// asks.
 	Range string
 }
 
-var repoPart = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+var (
+	hostPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
+	repoPart    = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+)
 
-// IsSpec reports whether text, the value of a dependency in package.json,
-// names a git host, as "github:owner/repo#v1.2.0" does.
-func IsSpec(text string) bool {
-	host, _, ok := strings.Cut(text, ":")
-	return ok && isKnownHost(host)
+func isValidHost(host string) bool {
+	return hostPattern.MatchString(host) && !strings.Contains(host, "..")
 }
 
-// ParseSpec reads text, the value of a dependency in package.json.
-func ParseSpec(text string) (Spec, error) {
-	host, rest, ok := strings.Cut(text, ":")
-	if !ok || !isKnownHost(host) {
-		return Spec{}, fmt.Errorf("%q is not a dependency on a git host udone knows (github:)", text)
+func isValidRepoPath(repoPath string) bool {
+	if repoPath == "" || strings.HasSuffix(repoPath, ".git") {
+		return false
 	}
-	repo, ref, ok := strings.Cut(rest, "#")
-	if !ok || ref == "" {
-		return Spec{}, fmt.Errorf("%q: name a tag or a range after #, such as #v1.2.0 or #semver:^1.2.0; a branch is not a version", text)
-	}
-	owner, name, ok := strings.Cut(repo, "/")
-	if !ok || !repoPart.MatchString(owner) || !repoPart.MatchString(name) {
-		return Spec{}, fmt.Errorf("%q: want %s:owner/repo#ref", text, host)
-	}
-	s := Spec{Host: host, Owner: owner, Repo: strings.TrimSuffix(name, ".git")}
-	if r, ok := strings.CutPrefix(ref, "semver:"); ok {
-		s.Range = r
-	} else if strings.ContainsAny(ref[:1], "^~*<>=") {
-		s.Range = ref
-	} else {
-		s.Tag = ref
-	}
-	if s.Range != "" {
-		if _, err := parseRange(s.Range); err != nil {
-			return Spec{}, fmt.Errorf("%q: %w", text, err)
+	for seg := range strings.SplitSeq(repoPath, "/") {
+		if seg == "" || seg == "." || seg == ".." || !repoPart.MatchString(seg) {
+			return false
 		}
 	}
-	return s, nil
+	return true
 }
 
-// String formats s back into its dependency specifier form.
-func (s Spec) String() string {
-	if s.Tag != "" {
-		return s.Host + ":" + s.Owner + "/" + s.Repo + "#" + s.Tag
+// IsSpec reports whether declared, the value of a dependency in package.json,
+// names a git dependency ("git:...", or legacy "github:...", "gitlab:...",
+// "git+https://..." so ParseSpec can reject them with migration guidance).
+func IsSpec(declared string) bool {
+	return strings.HasPrefix(declared, "git:") ||
+		strings.HasPrefix(declared, "git+https://") ||
+		strings.HasPrefix(declared, "github:") ||
+		strings.HasPrefix(declared, "gitlab:")
+}
+
+// ParseSpec reads a dependency declaration (name, declared) from package.json.
+// Only "<host>/<path>": "git:<version>" is accepted; legacy forms ("github:",
+// "gitlab:", "git+https://") are rejected with migration guidance.
+func ParseSpec(name, declared string) (Spec, error) {
+	if ref, ok := strings.CutPrefix(declared, "git:"); ok {
+		host, repoPath, hasSlash := strings.Cut(name, "/")
+		if !hasSlash || strings.HasPrefix(name, "@") || !isValidHost(host) || !isValidRepoPath(repoPath) {
+			return Spec{}, fmt.Errorf(`%q: %q: declare a git package by its canonical host/path name, as "github.com/owner/repo": "git:^1.0.0"`, name, declared)
+		}
+		tag, rng, err := parseRef(ref)
+		if err != nil {
+			return Spec{}, fmt.Errorf("%q: %q: %w", name, declared, err)
+		}
+		return Spec{Host: host, Path: repoPath, Tag: tag, Range: rng}, nil
 	}
-	return s.Host + ":" + s.Owner + "/" + s.Repo + "#semver:" + s.Range
+	return Spec{}, legacyGitError(name, declared)
+}
+
+func legacyGitError(name, declared string) error {
+	if canon, suggested, ok := suggestCanonical(name, declared); ok {
+		return fmt.Errorf("%q: %q: use canonical git syntax %q: %q", name, declared, canon, suggested)
+	}
+	return fmt.Errorf(`%q: %q: declare a git package as "<host>/<path>": "git:<version>", for example "github.com/owner/repo": "git:^1.0.0"`, name, declared)
+}
+
+func suggestCanonical(name, declared string) (canon, suggested string, ok bool) {
+	var host, rawRepo string
+	switch {
+	case strings.HasPrefix(declared, "github:"):
+		host = "github.com"
+		rawRepo = strings.TrimPrefix(declared, "github:")
+	case strings.HasPrefix(declared, "gitlab:"):
+		host = "gitlab.com"
+		rawRepo = strings.TrimPrefix(declared, "gitlab:")
+	case strings.HasPrefix(declared, "git+https://"):
+		rest := strings.TrimPrefix(declared, "git+https://")
+		var hasSlash bool
+		host, rawRepo, hasSlash = strings.Cut(rest, "/")
+		if !hasSlash {
+			return "", "", false
+		}
+	default:
+		return "", "", false
+	}
+
+	repo, ref, hasHash := strings.Cut(rawRepo, "#")
+	if !hasHash {
+		// e.g. "owner/repo": "github:^0.3.0"
+		if host == "git+https://" || strings.Contains(name, "/") && !strings.HasPrefix(name, "@") {
+			if tag, rng, err := parseRef(rawRepo); err == nil {
+				spec := Spec{Host: host, Path: strings.TrimSuffix(name, ".git"), Tag: tag, Range: rng}
+				if !strings.HasPrefix(name, host+"/") && isValidRepoPath(spec.Path) {
+					return spec.CanonicalName(), spec.String(), true
+				}
+			}
+		}
+		return "", "", false
+	}
+	repo = strings.TrimSuffix(repo, ".git")
+	if !isValidHost(host) || !isValidRepoPath(repo) {
+		return "", "", false
+	}
+	tag, rng, err := parseRef(ref)
+	if err != nil {
+		return "", "", false
+	}
+	spec := Spec{Host: host, Path: repo, Tag: tag, Range: rng}
+	return spec.CanonicalName(), spec.String(), true
+}
+
+func parseRef(ref string) (tag, rng string, err error) {
+	ref, explicitSemver := strings.CutPrefix(ref, "semver:")
+	if ref == "" {
+		return "", "", fmt.Errorf("name a semver tag or range after git:, such as git:^1.2.0 or git:v1.2.0; a branch is not a version")
+	}
+	if ref == "*" || strings.ContainsAny(ref[:1], "^~<>=") {
+		if _, err := parseRange(ref); err != nil {
+			return "", "", err
+		}
+		return "", ref, nil
+	}
+	if _, err := parseRange(ref); err == nil && !strings.HasPrefix(ref, "v") {
+		return "", ref, nil
+	}
+	if explicitSemver && canonical(ref) == "" {
+		if _, err := parseRange(ref); err != nil {
+			return "", "", err
+		}
+	}
+	if canonical(ref) == "" {
+		return "", "", fmt.Errorf("%q is not a semver version; a branch is not a version", ref)
+	}
+	return ref, "", nil
+}
+
+// CanonicalName returns the package's canonical name, "<host>/<path>".
+func (s Spec) CanonicalName() string {
+	return s.Host + "/" + s.Path
+}
+
+// String formats s back into its canonical dependency specifier value,
+// "git:<version>".
+func (s Spec) String() string {
+	if s.Range != "" {
+		return "git:" + s.Range
+	}
+	return "git:" + s.Tag
 }
 
 // Pick chooses the tag s asks for among tags (name to commit): the tag of
@@ -84,11 +175,11 @@ func (s Spec) Pick(tags map[string]string) (tag, commit, version string, err err
 	if s.Tag != "" {
 		commit, ok := tags[s.Tag]
 		if !ok {
-			return "", "", "", fmt.Errorf("%s: no tag %s", s, s.Tag)
+			return "", "", "", fmt.Errorf("%s: no tag %s", s.CanonicalName(), s.Tag)
 		}
 		v := canonical(s.Tag)
 		if v == "" {
-			return "", "", "", fmt.Errorf("%s: tag %s is not a semver version", s, s.Tag)
+			return "", "", "", fmt.Errorf("%s: tag %s is not a semver version", s.CanonicalName(), s.Tag)
 		}
 		return s.Tag, commit, v[1:], nil
 	}
@@ -108,7 +199,7 @@ func (s Spec) Pick(tags map[string]string) (tag, commit, version string, err err
 		}
 	}
 	if best == "" {
-		return "", "", "", fmt.Errorf("%s: no tag in the range", s)
+		return "", "", "", fmt.Errorf("%s: no tag in the range", s.CanonicalName())
 	}
 	return best, tags[best], canonical(best)[1:], nil
 }
