@@ -175,7 +175,7 @@ export default function Build() {
       <p>
         Vite's output is one bundle; udone's is the app's code and the packages, minified but not
         bundled, with <code>modulepreload</code> links, in more requests. For this app the bundle
-        loads a few percent sooner on every emulated network, and about an eighth sooner with no
+        loads a few percent sooner on every emulated network, and about a seventh sooner with no
         emulation. On a returning visit both load almost everything from the browser's cache, and
         Vite's is still faster.
       </p>
