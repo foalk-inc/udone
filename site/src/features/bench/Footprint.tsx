@@ -13,7 +13,6 @@ function row(tool: string): Row {
 const udone = row("udone");
 const npm = row("Vite, npm");
 const others = bench.rows.filter((r) => r !== udone && r !== npm);
-const times = Math.round(npm.bytes / udone.bytes / 100) * 100;
 const othersDisk = [...new Set(others.map((r) => disk(r.bytes)))].join(" to ");
 
 // One line of a directory listing. Nearly all of the npm worktree is
@@ -72,7 +71,9 @@ export default function Footprint() {
         <Tree title="udone" entries={udoneTree} />
       </div>
       <div>
-        <h3 class="footprint-times">{times.toLocaleString("en")}× less on disk</h3>
+        <h3 class="footprint-times">
+          {disk(udone.bytes)} on disk, not {disk(npm.bytes)}
+        </h3>
         <p class="footprint-note">
           One new worktree of the same React app, shared caches not counted. Vite with pnpm, Bun
           or Deno: {othersDisk}.
