@@ -60,10 +60,13 @@ func TestParseEndpoint(t *testing.T) {
 // listens at, and takes a CDP connection at /devtools/browser/1 that answers
 // every command, counting Browser.close and keeping the parameters of
 // each. Its pages load nothing: Page.navigate answers with navigateError.
+// Before it answers a command, it sends the events of the page that sent
+// names for the command's method.
 type fakeBrowser struct {
 	server        *httptest.Server
 	closed        chan struct{}
 	navigateError string
+	sent          map[string][]json.RawMessage // by method
 
 	mu     sync.Mutex
 	params map[string][]json.RawMessage // by method
@@ -103,9 +106,14 @@ func newFakeBrowser(t *testing.T) *fakeBrowser {
 			if call.Method == "Browser.close" {
 				f.closed <- struct{}{}
 			}
-			result := map[string]any{"product": "HeadlessChrome/159.0.8154.59"}
+			result := map[string]any{"product": "HeadlessChrome/159.0.8154.59", "sessionId": "1"}
 			if call.Method == "Page.navigate" && f.navigateError != "" {
 				result = map[string]any{"frameId": "1", "errorText": f.navigateError}
+			}
+			for _, event := range f.sent[call.Method] {
+				if wsjson.Write(r.Context(), conn, event) != nil {
+					return
+				}
 			}
 			if wsjson.Write(r.Context(), conn, map[string]any{"id": call.ID, "result": result}) != nil {
 				return
@@ -154,12 +162,37 @@ func TestBrowser_Open_DisposedOnDetach(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, b.stop()) }()
 
-	closePage, err := b.open(t.Context(), "http://127.0.0.1:1/page", func(string) {})
+	page, err := b.open(t.Context(), "http://127.0.0.1:1/page", func(string) {})
 
 	require.NoError(t, err)
-	closePage()
+	page.close()
 	assert.JSONEq(t, `{"disposeOnDetach":true}`, string(f.called("Target.createBrowserContext")[0]), "Ctrl-C leaves no pages in the browser")
 	assert.JSONEq(t, `{"url":"http://127.0.0.1:1/page"}`, string(f.called("Page.navigate")[0]))
+}
+
+// TestTab_Settle hears a request fail that the page tells of only just
+// before it answers: a test whose module did not load ends, over udone's
+// own socket, before the browser says why.
+func TestTab_Settle(t *testing.T) {
+	f := newFakeBrowser(t)
+	f.sent = map[string][]json.RawMessage{"Runtime.evaluate": {
+		json.RawMessage(`{"method":"Network.requestWillBeSent","sessionId":"1","params":{"requestId":"7","request":{"url":"http://127.0.0.1:1/gone.js"}}}`),
+		json.RawMessage(`{"method":"Network.loadingFailed","sessionId":"1","params":{"requestId":"7","errorText":"net::ERR_UNSAFE_PORT"}}`),
+	}}
+	u, err := parseEndpoint(f.server.URL)
+	require.NoError(t, err)
+	b, err := connectBrowser(t.Context(), u)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, b.stop()) }()
+	var failed []string
+	page, err := b.open(t.Context(), "http://127.0.0.1:1/page", func(request string) { failed = append(failed, request) })
+	require.NoError(t, err)
+	defer page.close()
+
+	err = page.settle(t.Context())
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"http://127.0.0.1:1/gone.js: net::ERR_UNSAFE_PORT"}, failed)
 }
 
 // TestRun_Unreached runs with a browser whose pages never reach udone's

@@ -94,7 +94,14 @@ func usesFile(app fs.FS, name string, seen map[string]bool) (bool, error) {
 		if !ok || seen[imported] {
 			continue
 		}
-		if info, err := fs.Stat(app, imported); err != nil || info.IsDir() {
+		info, err := fs.Stat(app, imported)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // Tailwind, or the browser, reports it
+		}
+		if err != nil {
+			return false, err
+		}
+		if info.IsDir() {
 			continue // Tailwind, or the browser, reports it
 		}
 		found, err := usesFile(app, imported, seen)
@@ -259,28 +266,34 @@ func PinFor(ctx context.Context, releases string, packages []npm.Package, record
 
 // asset is the name of the executable for this system.
 func asset() (string, error) {
-	if runtime.GOOS == "windows" {
-		if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
-			return "", fmt.Errorf("tailwindcss has no executable for %s/%s", runtime.GOOS, runtime.GOARCH)
+	return assetFor(runtime.GOOS, runtime.GOARCH, musl("/bin/sh"))
+}
+
+// assetFor is the name of the executable for goos and goarch, whose C
+// library is musl or not, so that every system's answer can be tested on any.
+func assetFor(goos, goarch string, isMusl bool) (string, error) {
+	if goos == "windows" {
+		if goarch != "amd64" && goarch != "arm64" {
+			return "", fmt.Errorf("tailwindcss has no executable for %s/%s", goos, goarch)
 		}
 		return "tailwindcss-windows-x64.exe", nil // Windows on ARM runs it too
 	}
 	var arch string
-	switch runtime.GOARCH {
+	switch goarch {
 	case "amd64":
 		arch = "x64"
 	case "arm64":
 		arch = "arm64"
 	default:
-		return "", fmt.Errorf("tailwindcss has no executable for %s/%s", runtime.GOOS, runtime.GOARCH)
+		return "", fmt.Errorf("tailwindcss has no executable for %s/%s", goos, goarch)
 	}
-	if runtime.GOOS == "darwin" {
+	if goos == "darwin" {
 		return "tailwindcss-macos-" + arch, nil
 	}
-	if musl("/bin/sh") {
+	if isMusl {
 		arch += "-musl"
 	}
-	return "tailwindcss-" + runtime.GOOS + "-" + arch, nil
+	return "tailwindcss-" + goos + "-" + arch, nil
 }
 
 // musl reports whether program, one of the system's own, is linked against
@@ -522,30 +535,35 @@ func (c *Compiler) Watch(ctx context.Context, file string, poll bool, built func
 // prints "Done in" after each build, after the error if it failed; on success
 // the CSS is in output.
 func follow(stderr io.Reader, file, output string, built func(css []byte), failed func(error)) error {
-	lines := bufio.NewScanner(stderr)
+	// Not a bufio.Scanner, which stops at a line too long for it: what
+	// Tailwind prints then fills the pipe, and it waits for a reader.
+	r := bufio.NewReader(stderr)
 	var report []string // what Tailwind said since the last build
-	for lines.Scan() {
-		line := strings.TrimSpace(escapes.ReplaceAllString(lines.Text(), ""))
+	for {
+		raw, err := r.ReadString('\n')
+		line := strings.TrimSpace(escapes.ReplaceAllString(raw, ""))
 		switch {
 		case strings.HasPrefix(line, "Done in "):
 			if len(report) > 0 {
 				failed(fmt.Errorf("tailwindcss %s: %s", file, strings.Join(report, "\n")))
 				report = nil
-				continue
-			}
-			css, err := os.ReadFile(output)
-			if err != nil {
+			} else if css, err := os.ReadFile(output); err != nil {
 				failed(err)
-				continue
+			} else {
+				built(css)
 			}
-			built(css)
 		case line == "" || line == "Error:" || line == "┌" || line == "└" || strings.HasPrefix(line, "≈ tailwindcss"):
 			// the frame of an error, and the banner
 		default:
 			report = append(report, strings.TrimSpace(strings.TrimPrefix(line, "│")))
 		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 	}
-	return lines.Err()
 }
 
 // escapes are the colours Tailwind may print.
@@ -567,6 +585,11 @@ func OpenInBackground(ctx context.Context, o Options) *Opening {
 		op.c, op.err = Open(ctx, o)
 	}()
 	return op
+}
+
+// Wait waits for the background Open to end, as it does once its ctx is done.
+func (op *Opening) Wait() {
+	<-op.done
 }
 
 // Watch waits for the Compiler to be ready, then watches as its Watch does.

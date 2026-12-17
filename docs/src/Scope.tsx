@@ -1,12 +1,13 @@
 import { For, Show } from "solid-js";
 
-const repo = "https://github.com/foalk-inc/udone";
+const repo = "https://github.com/udone-dev/udone";
 
 const rules = [
-  "Package code does what it was published to do. udone may change where an import points, or add a small module of its own beside the files. dev serves them as published; from 0.4.0 build writes them minified, and CommonJS files as ES modules.",
+  "Package code does what it was published to do. udone may change where an import points, or add a small module of its own beside the files. dev serves them as published, or a strict CommonJS file as an ES module; build writes them minified, and CommonJS files as ES modules.",
   "No fixes for one particular library. What udone handles follows from a web or npm convention that any package can use.",
   "A different way of running packages is a plugin, which you turn on by name.",
   "What udone decides about your packages is written in js.importmap.json, where you can read it.",
+  "Package code never runs with your machine's rights. udone runs no install scripts and no package code while it resolves, builds or checks; package code runs only in a browser, inside its sandbox.",
   "What does not fit these rules is an error that says why, not a workaround.",
 ] as const;
 
@@ -39,6 +40,12 @@ const handled: readonly Handled[] = [
   {
     name: 'Entries that only re-export, in packages marked "sideEffects": false',
     body: "The package's name points at a small module that re-exports just what your app imports.",
+  },
+  {
+    name: 'Entries that also have code of their own, in packages marked "sideEffects": false',
+    body:
+      "The same, as long as your app imports only names the entry re-exports from its files and its code leaves alone, as with lucide's icons. build writes the files those names need into that module.",
+    since: "0.5.0",
   },
   {
     name: "Packages that read process.env",
@@ -107,6 +114,11 @@ const handled: readonly Handled[] = [
   {
     name: "Imports of images and other files",
     body: 'import logo from "./logo.svg" gives the file\'s URL, written as new URL("./logo.svg", import.meta.url).href. No plugin needed.',
+  },
+  {
+    name: "What goes into a build",
+    body: "index.html, what the page refers to (from index.html, the modules and the style sheets), the packages, and the files asked for by a fixed URL beside index.html, such as favicon.ico, robots.txt, _headers and .well-known/. Nothing else; dev serves the same files. There is no public directory: an asset lives beside the module that uses it.",
+    since: "0.5.0",
   },
   {
     name: "Tests beside your modules",

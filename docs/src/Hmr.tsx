@@ -1,11 +1,13 @@
 import CodeBlock from "./components/CodeBlock.tsx";
-import { ChartBadges, GroupedBarChart } from "./components/BarChart.tsx";
+import { ChartBadges, GroupedBarChart, range } from "./components/BarChart.tsx";
 import { hmr } from "./hmr.data.ts";
 
 const reproduce = `go build -o udone ./cmd/udone
 go run ./bench/hmr -udone ./udone -wasm udone-solid.wasm -json report.json`;
 
-const rawData = "https://github.com/foalk-inc/udone/blob/main/docs/src/hmr.data.ts";
+const ms = (n: number) => `${n.toFixed(0)} ms`;
+
+const rawData = "https://github.com/udone-dev/udone/blob/main/docs/src/hmr.data.ts";
 
 export default function Hmr() {
   const find = (tool: string, edit: string) =>
@@ -40,6 +42,7 @@ export default function Hmr() {
               `${(compUdone?.ms.median ?? 0).toFixed(0)} ms`,
               `${(compVite?.ms.median ?? 0).toFixed(0)} ms`,
             ],
+            ranges: [range(compUdone?.ms.medianRange, ms), range(compVite?.ms.medianRange, ms)],
           },
           {
             label: "Stylesheet",
@@ -48,6 +51,7 @@ export default function Hmr() {
               `${(cssUdone?.ms.median ?? 0).toFixed(0)} ms`,
               `${(cssVite?.ms.median ?? 0).toFixed(0)} ms`,
             ],
+            ranges: [range(cssUdone?.ms.medianRange, ms), range(cssVite?.ms.medianRange, ms)],
           },
         ]}
       />
@@ -66,7 +70,7 @@ export default function Hmr() {
         <a href="/plugins">react-refresh plugin</a>.
       </p>
       <p>
-        udone shows the component edit in about half Vite's time; the stylesheet edit takes both
+        udone shows the component edit in under a third of Vite's time; the stylesheet edit takes both
         about the same. Solid edits in udone keep their state too; this benchmark does not measure
         them yet.
       </p>

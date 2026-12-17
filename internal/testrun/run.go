@@ -296,6 +296,10 @@ func Run(ctx context.Context, o Options) (err error) {
 	return nil
 }
 
+// settleTimeout is how long a page that has ended has to tell of its
+// requests that failed.
+const settleTimeout = 5 * time.Second
+
 // runFile runs the test file named file in a page of b, and waits until it
 // ends, times out or ctx is done.
 func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p *page, reach *reach) fileResult {
@@ -311,7 +315,7 @@ func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p
 		return r
 	default:
 	}
-	closePage, err := b.open(ctx, origin+dev.PagePath+"?"+q.Encode(), p.failed)
+	pg, err := b.open(ctx, origin+dev.PagePath+"?"+q.Encode(), p.failed)
 	var notLoaded *loadError
 	switch {
 	case errors.As(err, &notLoaded):
@@ -330,12 +334,16 @@ func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p
 		}
 		select {
 		case <-p.ended:
+			// Why a module did not load may come after the page said it ended.
+			settle, cancel := context.WithTimeout(ctx, settleTimeout)
+			_ = pg.settle(settle) // not actionable: a request's failure goes unsaid
+			cancel()
 		case <-timedOut:
 			r.ended = fmt.Sprintf("timed out after %s", o.Timeout)
 		case <-ctx.Done():
 			r.ended = "stopped"
 		}
-		closePage()
+		pg.close()
 	}
 	r.elapsed = time.Since(start)
 	r.events, r.requests = p.said()

@@ -188,7 +188,8 @@ func TestRequirements_Finishes(t *testing.T) {
 		"a finishing property":                  {key: "css.properties.text-wrap-style"},
 		"a value that lays the page out":        {key: "css.properties.text-wrap.nowrap", counted: true},
 		"a property named like a finishing one": {key: "css.properties.cursors", counted: true},
-		"not CSS":                               {key: "api.Navigation.navigate", counted: true},
+		"an HTML attribute":                     {key: "html.elements.iframe.loading"},
+		"neither CSS nor HTML":                  {key: "api.Navigation.navigate", counted: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

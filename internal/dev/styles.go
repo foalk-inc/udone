@@ -3,6 +3,7 @@ package dev
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 )
@@ -43,20 +44,29 @@ type sheet struct {
 // css returns the CSS of the sheet named name, starting Tailwind on it if
 // none is running, and waiting for its first build.
 func (ss *sheets) css(ctx context.Context, name string) ([]byte, error) {
-	ss.mu.Lock()
-	sh := ss.running[name]
-	if sh == nil {
-		sh = ss.start(name, nil)
+	for {
+		ss.mu.Lock()
+		sh := ss.running[name]
+		if sh == nil {
+			sh = ss.start(name, nil)
+		}
+		ss.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-sh.ready:
+		}
+		ss.mu.Lock()
+		// Stopped before its first build, as when Tailwind starts again to
+		// poll: the one in its place builds the sheet.
+		if now := ss.running[name]; now != nil && now != sh {
+			ss.mu.Unlock()
+			continue
+		}
+		css, err := sh.css, sh.err
+		ss.mu.Unlock()
+		return css, err
 	}
-	ss.mu.Unlock()
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-sh.ready:
-	}
-	ss.mu.Lock()
-	defer ss.mu.Unlock()
-	return sh.css, sh.err
 }
 
 // start runs Tailwind on the sheet named name. With last, the sheet is one
@@ -74,7 +84,15 @@ func (ss *sheets) start(name string, last *sheet) *sheet {
 	ss.wg.Go(func() {
 		err := ss.watcher.Watch(ctx, name, poll, func(css []byte) { ss.built(name, sh, css) }, func(err error) { ss.failed(name, sh, err) })
 		if ctx.Err() != nil {
-			return // stopped
+			// Stopped. A request that waits for the first build asks the
+			// Tailwind in its place, if there is one, or has this error.
+			ss.mu.Lock()
+			defer ss.mu.Unlock()
+			if !sh.settled {
+				sh.err = fmt.Errorf("tailwindcss %s stopped", name)
+				sh.settle()
+			}
+			return
 		}
 		// Tailwind ended by itself, or never started: the next request starts it again.
 		ss.failed(name, sh, err)
@@ -90,6 +108,10 @@ func (ss *sheets) start(name string, last *sheet) *sheet {
 // built takes the CSS of a build of the sheet named name.
 func (ss *sheets) built(name string, sh *sheet, css []byte) {
 	ss.mu.Lock()
+	if ss.running[name] != sh {
+		ss.mu.Unlock()
+		return // of a Tailwind that was stopped
+	}
 	if sh.settled && sh.err == nil && bytes.Equal(css, sh.css) {
 		ss.mu.Unlock()
 		return // Tailwind builds after any change, but the classes may be the same

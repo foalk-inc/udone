@@ -178,11 +178,11 @@ func activePort(content string) (string, bool) {
 }
 
 // open opens url in a page of a browser context of its own, so that pages
-// share no storage, and returns a function that closes both. failed is told
+// share no storage, and returns the page. failed is told
 // of each request of the page that fails in the browser, as
 // "url: net::ERR_…", which says why a module did not load when the server
 // saw nothing wrong. A page that does not load at all is an error.
-func (b *browser) open(ctx context.Context, url string, failed func(string)) (func(), error) {
+func (b *browser) open(ctx context.Context, url string, failed func(string)) (*tab, error) {
 	t, err := b.newTab(ctx, requestFailures(failed))
 	if err != nil {
 		return nil, err
@@ -191,7 +191,7 @@ func (b *browser) open(ctx context.Context, url string, failed func(string)) (fu
 		t.close()
 		return nil, err
 	}
-	return t.close, nil
+	return t, nil
 }
 
 // tab is a blank page in a browser context of its own, attached to.
@@ -262,6 +262,16 @@ func (t *tab) navigate(ctx context.Context, url string) (string, error) {
 		return "", &loadError{text: navigated.ErrorText}
 	}
 	return navigated.LoaderID, nil
+}
+
+// settle returns once the events the page sent before it was called have
+// been heard. The page tells udone's test server that its tests ended over
+// a socket of its own, so a test that failed because a module did not load
+// can end before the browser says why over this connection: the page sends
+// its events and replies in order, so once a reply comes, the events before
+// it have been heard.
+func (t *tab) settle(ctx context.Context) error {
+	return t.call(ctx, "Runtime.evaluate", map[string]any{"expression": "0"}, nil)
 }
 
 // loadError is why the browser could not load a page, as net::ERR_….

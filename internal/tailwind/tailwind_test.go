@@ -221,6 +221,38 @@ func TestUsesFile_Missing(t *testing.T) {
 	assert.ErrorIs(t, err, fs.ErrNotExist)
 }
 
+// A sheet it cannot tell about is an error, not one that has no Tailwind.
+func TestUsesFile_StatError(t *testing.T) {
+	app := fakeStatErrFS{
+		MapFS: fstest.MapFS{
+			"src/a.css":  {Data: []byte(`@import "./tw.css";`)},
+			"src/tw.css": {Data: []byte(`@import "tailwindcss";`)},
+		},
+		name: "src/tw.css",
+		err:  fs.ErrPermission,
+	}
+
+	_, err := UsesFile(app, "src/a.css")
+
+	assert.ErrorIs(t, err, fs.ErrPermission)
+}
+
+// fakeStatErrFS is app with the file name there, but err from Stat of it.
+type fakeStatErrFS struct {
+	fstest.MapFS
+	name string
+	err  error
+}
+
+var _ fs.StatFS = fakeStatErrFS{}
+
+func (f fakeStatErrFS) Stat(name string) (fs.FileInfo, error) {
+	if name == f.name {
+		return nil, &fs.PathError{Op: "stat", Path: name, Err: f.err}
+	}
+	return f.MapFS.Stat(name)
+}
+
 func TestSheets(t *testing.T) {
 	tests := map[string]struct {
 		app  fs.FS
@@ -316,4 +348,50 @@ func TestFollow_FirstBuildFails(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, errs, 1)
 	assert.ErrorContains(t, errs[0], "ENOENT")
+}
+
+func TestAssetFor(t *testing.T) {
+	tests := map[string]struct {
+		goos, goarch string
+		musl         bool
+		want         string
+		wantErr      bool
+	}{
+		"Windows":         {goos: "windows", goarch: "amd64", want: "tailwindcss-windows-x64.exe"},
+		"Windows on ARM":  {goos: "windows", goarch: "arm64", want: "tailwindcss-windows-x64.exe"},
+		"Windows, 32-bit": {goos: "windows", goarch: "386", wantErr: true},
+		"macOS on Intel":  {goos: "darwin", goarch: "amd64", want: "tailwindcss-macos-x64"},
+		"macOS on ARM":    {goos: "darwin", goarch: "arm64", want: "tailwindcss-macos-arm64"},
+		"Linux":           {goos: "linux", goarch: "amd64", want: "tailwindcss-linux-x64"},
+		"Linux with musl": {goos: "linux", goarch: "arm64", musl: true, want: "tailwindcss-linux-arm64-musl"},
+		"Linux on RISC-V": {goos: "linux", goarch: "riscv64", wantErr: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := assetFor(tt.goos, tt.goarch, tt.musl)
+
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// A line longer than a bufio.Scanner takes does not stop the reading: what
+// Tailwind prints after it, and the builds, still come.
+func TestFollow_LongLine(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "out.css")
+	require.NoError(t, os.WriteFile(output, []byte(".ok{}"), 0o644))
+	stderr := "│ " + strings.Repeat("a", 128*1024) + "\nDone in 5ms\nDone in 5ms\n"
+	var got []string
+	built := func(css []byte) { got = append(got, "built "+string(css)) }
+	failed := func(err error) { got = append(got, "failed") }
+
+	err := follow(strings.NewReader(stderr), "src/app.css", output, built, failed)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"failed", "built .ok{}"}, got)
 }

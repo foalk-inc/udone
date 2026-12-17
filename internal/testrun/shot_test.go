@@ -188,7 +188,7 @@ func TestShot_Dev(t *testing.T) {
 <script type="module" src="/src/main.ts"></script></head><body></body></html>`,
 		// Black once the module has run and fetched the color.
 		"src/main.ts": `await new Promise((r) => setTimeout(r, 100));
-const data: string = await (await fetch("/data.txt")).text();
+const data: string = await (await fetch(new URL("../data.txt", import.meta.url))).text();
 document.documentElement.style.background = data.trim();`,
 		"data.txt": "#000\n",
 	})

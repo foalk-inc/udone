@@ -49,12 +49,16 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
+	// udone takes the Solid compiler from UDONE_WASM, in every command run here.
+	if err := os.Setenv("UDONE_WASM", *wasm); err != nil {
+		log.Fatal(err)
+	}
 	ctx := context.Background()
 	root, err := lab.Output(ctx, ".", "git", "rev-parse", "--show-toplevel")
 	if err != nil {
 		log.Fatal(err)
 	}
-	rep, err := run(ctx, root, *bin, *wasm, *chrome, *runs, *modules)
+	rep, err := run(ctx, root, *bin, *chrome, *runs, *modules)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -153,7 +157,7 @@ func generated(n int) target {
 	}
 }
 
-func run(ctx context.Context, root, bin, wasm, chrome string, runs, modules int) (report, error) {
+func run(ctx context.Context, root, bin, chrome string, runs, modules int) (report, error) {
 	rep := report{Date: time.Now().UTC().Format(time.DateOnly), Machine: lab.Machine(), Modules: modules}
 	work, err := os.MkdirTemp("", "udone-hmr-*")
 	if err != nil {
@@ -162,7 +166,7 @@ func run(ctx context.Context, root, bin, wasm, chrome string, runs, modules int)
 	defer func() { _ = os.RemoveAll(work) }() // not actionable: a temporary directory
 
 	cache := filepath.Join(work, "cache")
-	udoneApp, viteApp, err := app.Ready(ctx, root, work, bin, wasm, cache, modules)
+	udoneApp, viteApp, err := app.Ready(ctx, root, work, bin, cache, modules)
 	if err != nil {
 		return rep, err
 	}
@@ -181,7 +185,7 @@ func run(ctx context.Context, root, bin, wasm, chrome string, runs, modules int)
 	}
 	udoneAddr := fmt.Sprintf("127.0.0.1:%d", ports[0])
 	udone.url = "http://" + udoneAddr + "/"
-	udone.cmd = exec.CommandContext(ctx, bin, "dev", "-wasm", wasm, "-cache", cache, "-addr", udoneAddr, udone.dir)
+	udone.cmd = exec.CommandContext(ctx, bin, "dev", "-cache", cache, "-addr", udoneAddr, udone.dir)
 	vite.url = fmt.Sprintf("http://127.0.0.1:%d/", ports[1])
 	vite.cmd = exec.CommandContext(ctx, "node", lab.Vite,
 		"--host", "127.0.0.1", "--port", strconv.Itoa(ports[1]), "--strictPort")

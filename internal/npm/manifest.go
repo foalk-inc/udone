@@ -14,6 +14,17 @@ type Manifest struct {
 	Udone           struct {
 		Plugins []string                   `json:"plugins"` // sorted by ParseManifest
 		Proxy   map[string]json.RawMessage `json:"proxy"`   // path prefix to origin, for dev, which reads it
+
+		// Read only to say that udone no longer reads them: see Gone.
+		CompilerOptions json.RawMessage `json:"compilerOptions"`
+		Tsconfig        json.RawMessage `json:"tsconfig"`
+
+		// Experiments are the names of the experiments the app turns on;
+		// package experiment reads them.
+		Experiments []string `json:"experiments"`
+		// Prerender lists pages, as URL paths, that the prerender
+		// experiment renders though no link reaches them, such as "/404".
+		Prerender []string `json:"prerender"`
 	} `json:"udone"`
 }
 
@@ -66,6 +77,20 @@ func (m Manifest) ViteTools() []string {
 	}
 	slices.Sort(tools)
 	return tools
+}
+
+// Gone lists the fields of "udone" that 0.4.0 read and udone no longer does,
+// as package.json writes them: compilerOptions, whose aliases are gone but
+// for @/, which is src/, and tsconfig, as udone writes no tsconfig.json.
+func (m Manifest) Gone() []string {
+	var gone []string
+	if m.Udone.CompilerOptions != nil {
+		gone = append(gone, "udone.compilerOptions")
+	}
+	if m.Udone.Tsconfig != nil {
+		gone = append(gone, "udone.tsconfig")
+	}
+	return gone
 }
 
 // IsViteTool reports whether the package named name is Vite's own: vite,
