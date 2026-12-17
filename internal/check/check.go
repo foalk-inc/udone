@@ -8,7 +8,9 @@ package check
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -58,9 +60,11 @@ type Result struct {
 	// knows, in order.
 	Uses []baseline.Use
 	// Needs are the features the app needs though its source does not use
-	// them: import maps, and what Tailwind's output uses with the tailwind
-	// plugin. They count for the browsers the app runs in, not against its
-	// baseline: what udone and Tailwind need is not the app's to change.
+	// them: import maps, what Tailwind's output uses with the tailwind
+	// plugin, and JSON modules when a CommonJS package requires a .json
+	// file. They count for the browsers the app runs in, not against its
+	// baseline: what udone, Tailwind and packages need is not the app's to
+	// change.
 	Needs []baseline.Use
 }
 
@@ -122,6 +126,18 @@ func needs(c Config) ([]baseline.Use, error) {
 			return nil, err
 		}
 		uses = append(uses, tw...)
+	}
+	// Not tidied yet, the app has no record, and no CommonJS file to require JSON.
+	made, err := importmap.Read(filepath.Join(c.AppDir, "js.importmap.json"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if made.RequiresJSON() {
+		modules, err := c.Features.Needs("the commonjs plugin", importmap.JSONModules)
+		if err != nil {
+			return nil, err
+		}
+		uses = append(uses, modules...)
 	}
 	return uses, nil
 }
@@ -187,6 +203,7 @@ func tsconfigFor(c Config, app string) (string, error) {
 	options := compilerOptions(c.JSXImportSource)
 	// The app's imports lead where dev and build take them.
 	paths := compat.Paths(app)
+	maps.Copy(paths, gitPackagePaths(c.AppDir, c.PkgDir, app))
 	if slices.Contains(c.Plugins, importmap.PreactCompatPlugin) {
 		maps.Copy(paths, compatPaths(c, app))
 	}
@@ -242,9 +259,13 @@ func preactExports(pkgDir string) map[string]string {
 	return types
 }
 
-// typesOf is the types file of an export's target: its "types" condition,
-// or that of the condition it would be imported with.
+// typesOf is the types file of an export's target: a plain string, its
+// "types" condition, or that of the condition it would be imported with.
 func typesOf(target json.RawMessage) string {
+	var plain string
+	if json.Unmarshal(target, &plain) == nil {
+		return plain
+	}
 	var conditions map[string]json.RawMessage
 	if json.Unmarshal(target, &conditions) != nil {
 		return ""
@@ -264,6 +285,80 @@ func typesOf(target json.RawMessage) string {
 		}
 	}
 	return ""
+}
+
+// gitPackagePaths maps git packages declared in AppDir/package.json with a
+// "git:" specifier and their exported subpaths to their type files under
+// node_modules, because TypeScript otherwise treats slashes in the package name
+// as subpaths of the first segment.
+func gitPackagePaths(appDir, pkgDir, app string) map[string][]string {
+	if appDir == "" || pkgDir == "" {
+		return nil
+	}
+	manifestBytes, err := os.ReadFile(filepath.Join(appDir, "package.json"))
+	if err != nil {
+		return nil
+	}
+	var manifest struct {
+		Dependencies    map[string]string `json:"dependencies"`
+		DevDependencies map[string]string `json:"devDependencies"`
+	}
+	if json.Unmarshal(manifestBytes, &manifest) != nil {
+		return nil
+	}
+	paths := map[string][]string{}
+	for _, deps := range []map[string]string{manifest.Dependencies, manifest.DevDependencies} {
+		for name, declared := range deps {
+			if !strings.HasPrefix(declared, "git:") {
+				continue
+			}
+			content, err := os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(name), "package.json"))
+			if err != nil {
+				continue
+			}
+			addGitExportPaths(paths, app, name, content)
+		}
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	return paths
+}
+
+func addGitExportPaths(paths map[string][]string, app, relPkg string, content []byte) {
+	var manifest struct {
+		Exports json.RawMessage `json:"exports"`
+	}
+	if json.Unmarshal(content, &manifest) != nil || len(manifest.Exports) == 0 {
+		return
+	}
+	add := func(entry, target string) {
+		clean := strings.TrimPrefix(target, "./")
+		if clean == "" || !filepath.IsLocal(filepath.FromSlash(strings.ReplaceAll(clean, "*", "x"))) {
+			return
+		}
+		spec := relPkg
+		if sub, ok := strings.CutPrefix(entry, "./"); ok {
+			spec = relPkg + "/" + sub
+		} else if entry != "." {
+			return
+		}
+		paths[spec] = []string{app + "/node_modules/" + relPkg + "/" + clean}
+	}
+	var single string
+	if json.Unmarshal(manifest.Exports, &single) == nil {
+		add(".", single)
+		return
+	}
+	var bySubpath map[string]json.RawMessage
+	if json.Unmarshal(manifest.Exports, &bySubpath) != nil {
+		return
+	}
+	for entry, raw := range bySubpath {
+		if t := typesOf(raw); t != "" {
+			add(entry, t)
+		}
+	}
 }
 
 // format writes diagnostics one a line, leaving out those of the packages,

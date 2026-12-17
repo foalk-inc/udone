@@ -38,6 +38,13 @@ func (c *Client) Fetch(ctx context.Context, cacheDir, pkgDir string, packages []
 		}
 		seen[p.Name] = p.ID
 	}
+	for _, a := range packages {
+		for _, b := range packages {
+			if strings.HasPrefix(a.Name, b.Name+"/") {
+				return fmt.Errorf("package path conflict: %s and %s cannot share a parent directory", b.ID, a.ID)
+			}
+		}
+	}
 	if _, err := os.Stat(pkgDir); err == nil {
 		return nil
 	}

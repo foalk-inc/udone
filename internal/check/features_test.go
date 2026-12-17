@@ -28,6 +28,7 @@ const data = `{
     "html.global_attributes.hidden": {"kind": "feature", "name": "html.global_attributes.hidden", "status": {"by_compat_key": {"html.global_attributes.hidden": {"baseline": "high", "support": {"chrome": "10"}}}}},
     "html.global_attributes.hidden.until-found": {"kind": "feature", "name": "html.global_attributes.hidden.until-found", "status": {"by_compat_key": {"html.global_attributes.hidden.until-found": {"baseline": "high", "support": {"chrome": "102"}}}}},
     "html.global_attributes.tabindex": {"kind": "feature", "name": "html.global_attributes.tabindex", "status": {"by_compat_key": {"html.global_attributes.tabindex": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "javascript.statements.import.import_attributes.type_json": {"kind": "feature", "name": "JSON modules", "status": {"by_compat_key": {"javascript.statements.import.import_attributes.type_json": {"baseline": "low", "support": {"chrome": "123"}}}}},
     "api.fetch": {"kind": "feature", "name": "api.fetch", "status": {"by_compat_key": {"api.fetch": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "api.structuredClone": {"kind": "feature", "name": "api.structuredClone", "status": {"by_compat_key": {"api.structuredClone": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "api.console.log": {"kind": "feature", "name": "api.console.log", "status": {"by_compat_key": {"api.console.log": {"baseline": "high", "support": {"chrome": "1"}}}}},
@@ -472,6 +473,7 @@ export declare function jsxs(type: unknown, props: unknown): JSX.Element;`,
 func TestCheck_Needs(t *testing.T) {
 	tests := map[string]struct {
 		plugins []string
+		record  string   // js.importmap.json, if any
 		want    []string // "by key"
 	}{
 		"import maps, which every page loads its modules through": {
@@ -485,20 +487,94 @@ func TestCheck_Needs(t *testing.T) {
 				"the tailwind plugin css.types.color.color-mix", "the tailwind plugin css.types.color.oklch",
 			},
 		},
+		"JSON modules, when a CommonJS package requires a .json file": {
+			record: `{"lock": "", "imports": {}, "integrity": {}, "requires": {"a@1.0.0/index.js": {"./data.json": "a@1.0.0/data.json"}}, "production": {"imports": {}, "integrity": {}}}`,
+			want: []string{
+				"udone's import map html.elements.script.type.importmap",
+				"the commonjs plugin javascript.statements.import.import_attributes.type_json",
+			},
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			app := apptest.App(t, map[string]string{"src/main.ts": "export {};"})
+			files := map[string]string{"src/main.ts": "export {};"}
+			if tt.record != "" {
+				files["js.importmap.json"] = tt.record
+			}
+			app := apptest.App(t, files)
 
 			got, err := check.Check(t.Context(), check.Config{AppDir: app, PkgDir: t.TempDir(), Plugins: tt.plugins, Features: features(t)})
 
 			require.NoError(t, err)
-			assert.Empty(t, got.Uses, "what udone and Tailwind need is not the source's")
+			assert.Empty(t, got.Uses, "what udone, Tailwind and packages need is not the source's")
 			var needs []string
 			for _, u := range got.Needs {
 				needs = append(needs, u.Pos()+" "+u.Key)
 			}
 			assert.Equal(t, tt.want, needs)
+		})
+	}
+}
+
+func TestCheck_ImportAttributes(t *testing.T) {
+	tests := map[string]struct {
+		main string
+		want []string // "line:col key"
+	}{
+		"a JSON module, at its type": {
+			main: `import data from "./data.json" with { type: "json" };` + "\nconsole.info(data);\n",
+			want: []string{"1:45 javascript.statements.import.import_attributes.type_json"},
+		},
+		"a JSON module re-exported": {
+			main: `export { default as data } from "./data.json" with { type: "json" };` + "\n",
+			want: []string{"1:60 javascript.statements.import.import_attributes.type_json"},
+		},
+		"a type web-features has not, nothing": {
+			main: `import data from "./data.json" with { type: "jsonc" };` + "\nconsole.info(data);\n",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := apptest.App(t, map[string]string{"src/main.ts": tt.main, "src/data.json": `{"a": 1}`})
+
+			got, err := check.Check(t.Context(), check.Config{AppDir: app, PkgDir: t.TempDir(), Features: features(t)})
+
+			require.NoError(t, err)
+			assert.Empty(t, got.Errors)
+			var uses []string
+			for _, u := range got.Uses {
+				uses = append(uses, fmt.Sprintf("%d:%d %s", u.Line, u.Col, u.Key))
+			}
+			assert.Equal(t, tt.want, uses)
+		})
+	}
+}
+
+func TestFeatureAt_ImportAttribute(t *testing.T) {
+	const main = `import data from "./data.json" with { type: "json" };` + "\nconsole.info(data);\n"
+	tests := map[string]struct {
+		at   string // the text at whose start, plus offset, the editor hovers
+		off  int
+		want string // the key, or empty for none
+	}{
+		"the type's value":     {at: `"json" }`, off: 2, want: "javascript.statements.import.import_attributes.type_json"},
+		"the attribute's name": {at: "type:", off: 1, want: "javascript.statements.import.import_attributes.type_json"},
+		"the module's name":    {at: "./data", off: 3},
+	}
+	app := apptest.App(t, map[string]string{"src/main.ts": main, "src/data.json": `{"a": 1}`})
+	program, errs, err := check.NewProgram(check.Config{AppDir: app, PkgDir: t.TempDir()})
+	require.NoError(t, err)
+	require.Empty(t, errs)
+	file := program.GetSourceFile(filepath.ToSlash(filepath.Join(app, "src", "main.ts")))
+	require.NotNil(t, file)
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			pos := strings.Index(main, tt.at) + tt.off
+
+			got, ok := check.FeatureAt(t.Context(), program, file, pos, features(t))
+
+			assert.Equal(t, tt.want != "", ok)
+			assert.Equal(t, tt.want, got.Key)
 		})
 	}
 }

@@ -212,14 +212,18 @@ func (d *Data) Lookup(key string) (Status, bool) {
 // for "api.Document.startViewTransition", "ResizeObserver()" for its
 // constructor, "api.ResizeObserver.ResizeObserver", "display: grid" for
 // "css.properties.display.grid", "color-mix()" for
-// "css.types.color.color-mix", or <script type="importmap"> for
-// "html.elements.script.type.importmap".
+// "css.types.color.color-mix", <script type="importmap"> for
+// "html.elements.script.type.importmap", or with { type: "json" } for
+// "javascript.statements.import.import_attributes.type_json".
 func Name(key string) string {
 	switch {
 	case strings.HasPrefix(key, "css."):
 		return cssName(key)
 	case strings.HasPrefix(key, "html."):
 		return htmlName(key)
+	}
+	if typ, ok := strings.CutPrefix(key, "javascript.statements.import.import_attributes.type_"); ok {
+		return `with { type: "` + typ + `" }`
 	}
 	name := strings.TrimPrefix(strings.TrimPrefix(key, "api."), "javascript.builtins.")
 	if owner, member, ok := strings.Cut(name, "."); ok && owner == member {
