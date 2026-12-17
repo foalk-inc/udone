@@ -11,6 +11,7 @@ import (
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/compat"
+	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/tailwind"
 )
 
@@ -79,7 +80,7 @@ func sheetEntries(appDir string) ([]api.EntryPoint, error) {
 // it imports, and all a sheet Tailwind compiles imports, is left to the
 // browser or Tailwind. ok is false for an importer outside appDir. With pkgDir, the
 // package tree, a package that is not in it is an error.
-func sheetImport(appDir, pkgDir string, args api.OnResolveArgs) (result api.OnResolveResult, ok bool, err error) {
+func sheetImport(appDir, pkgDir string, packages []npm.Package, args api.OnResolveArgs) (result api.OnResolveResult, ok bool, err error) {
 	rel, err := filepath.Rel(appDir, args.Importer)
 	if err != nil || !filepath.IsLocal(rel) {
 		return api.OnResolveResult{}, false, nil
@@ -91,7 +92,7 @@ func sheetImport(appDir, pkgDir string, args api.OnResolveArgs) (result api.OnRe
 	}
 	if packageImport(app, name, args.Path) {
 		if pkgDir != "" {
-			if info, err := os.Stat(filepath.Join(pkgDir, filepath.FromSlash(PackageName(args.Path)))); err != nil || !info.IsDir() {
+			if info, err := os.Stat(filepath.Join(pkgDir, filepath.FromSlash(packageOf(args.Path, packages)))); err != nil || !info.IsDir() {
 				return external, true, fmt.Errorf("%s imports %q, which is neither a file beside it nor a sheet of a locked package", name, args.Path)
 			}
 		}

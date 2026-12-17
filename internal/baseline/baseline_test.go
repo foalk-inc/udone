@@ -178,9 +178,10 @@ func TestRequirements(t *testing.T) {
 	assert.Nil(t, none[0].By, "nothing used, nothing needed")
 }
 
-func TestRequirements_Finishes(t *testing.T) {
+func TestRequirements_Skipped(t *testing.T) {
 	tests := map[string]struct {
 		key     string
+		guarded bool
 		counted bool
 	}{
 		"a finishing value":                     {key: "css.properties.text-wrap.pretty"},
@@ -190,11 +191,12 @@ func TestRequirements_Finishes(t *testing.T) {
 		"a property named like a finishing one": {key: "css.properties.cursors", counted: true},
 		"an HTML attribute":                     {key: "html.elements.iframe.loading"},
 		"neither CSS nor HTML":                  {key: "api.Navigation.navigate", counted: true},
+		"a use the app guards":                  {key: "api.Navigation.navigate", guarded: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			d := load(t)
-			u := baseline.Use{File: "src/app.css", Line: 1, Col: 1, Status: baseline.Status{Key: tt.key, Support: map[string]string{"chrome": "117"}}}
+			u := baseline.Use{File: "src/app.css", Line: 1, Col: 1, Guarded: tt.guarded, Status: baseline.Status{Key: tt.key, Support: map[string]string{"chrome": "117"}}}
 
 			reqs, err := d.Requirements([]baseline.Use{u})
 			violations := d.Violations(baseline.Target{Level: baseline.Widely}, []baseline.Use{u})
@@ -259,36 +261,37 @@ func TestRequirements_VersionNotNumbers(t *testing.T) {
 
 func TestName(t *testing.T) {
 	tests := map[string]string{
-		"api.Document.startViewTransition":                   "Document.startViewTransition",
-		"javascript.builtins.Array.at":                       "Array.at",
-		"api.ResizeObserver.ResizeObserver":                  "ResizeObserver()",
-		"api.structuredClone":                                "structuredClone",
-		"css.properties.display":                             "display",
-		"css.properties.display.grid":                        "display: grid",
-		"css.at-rules.starting-style":                        "@starting-style",
-		"css.at-rules.media.prefers-color-scheme":            "@media prefers-color-scheme",
-		"css.at-rules.font-face.font-display":                "@font-face font-display",
-		"css.selectors.has":                                  ":has",
-		"css.selectors.nesting":                              "&",
-		"css.types.color.color-mix":                          "color-mix()",
-		"css.types.clamp":                                    "clamp()",
-		"css.types.length.rem":                               "rem unit",
-		"css.types.length.Q":                                 "Q unit",
-		"css.types.length.viewport_percentage_units_dynamic": "dv* units",
-		"css.types.angle.turn":                               "turn unit",
-		"css.types.flex":                                     "fr unit",
-		"css.at-rules.media.color-gamut.p3":                  "@media (color-gamut: p3)",
-		"css.at-rules.media.range_syntax":                    "@media range syntax",
-		"html.elements.dialog":                               "<dialog>",
-		"html.elements.img.loading":                          "<img loading>",
-		"html.elements.script.type.importmap":                `<script type="importmap">`,
-		"html.elements.input.type_date":                      `<input type="date">`,
-		"html.elements.input.type_color.list":                `<input type="color" list>`,
-		"html.elements.link.rel.preload.as-fetch":            "html.elements.link.rel.preload.as-fetch",
-		"html.global_attributes.popover":                     "popover",
-		"html.global_attributes.hidden.until-found":          `hidden="until-found"`,
-		"html.elements.a.b.c.d":                              "html.elements.a.b.c.d",
-		"css.something-new.x":                                "css.something-new.x",
+		"api.Document.startViewTransition":                         "Document.startViewTransition",
+		"javascript.builtins.Array.at":                             "Array.at",
+		"api.ResizeObserver.ResizeObserver":                        "ResizeObserver()",
+		"api.structuredClone":                                      "structuredClone",
+		"css.properties.display":                                   "display",
+		"css.properties.display.grid":                              "display: grid",
+		"css.at-rules.starting-style":                              "@starting-style",
+		"css.at-rules.media.prefers-color-scheme":                  "@media prefers-color-scheme",
+		"css.at-rules.font-face.font-display":                      "@font-face font-display",
+		"css.selectors.has":                                        ":has",
+		"css.selectors.nesting":                                    "&",
+		"css.types.color.color-mix":                                "color-mix()",
+		"css.types.clamp":                                          "clamp()",
+		"css.types.length.rem":                                     "rem unit",
+		"css.types.length.Q":                                       "Q unit",
+		"css.types.length.viewport_percentage_units_dynamic":       "dv* units",
+		"css.types.angle.turn":                                     "turn unit",
+		"css.types.flex":                                           "fr unit",
+		"css.at-rules.media.color-gamut.p3":                        "@media (color-gamut: p3)",
+		"css.at-rules.media.range_syntax":                          "@media range syntax",
+		"html.elements.dialog":                                     "<dialog>",
+		"html.elements.img.loading":                                "<img loading>",
+		"html.elements.script.type.importmap":                      `<script type="importmap">`,
+		"html.elements.input.type_date":                            `<input type="date">`,
+		"html.elements.input.type_color.list":                      `<input type="color" list>`,
+		"html.elements.link.rel.preload.as-fetch":                  "html.elements.link.rel.preload.as-fetch",
+		"html.global_attributes.popover":                           "popover",
+		"html.global_attributes.hidden.until-found":                `hidden="until-found"`,
+		"html.elements.a.b.c.d":                                    "html.elements.a.b.c.d",
+		"javascript.statements.import.import_attributes.type_json": `with { type: "json" }`,
+		"css.something-new.x":                                      "css.something-new.x",
 	}
 	for key, want := range tests {
 		t.Run(key, func(t *testing.T) {

@@ -18,23 +18,39 @@ import (
 
 func TestParseSpec(t *testing.T) {
 	tests := map[string]struct {
-		text    string
-		want    Spec
-		wantErr string
+		name, declared string
+		want           Spec
+		wantString     string
+		wantErr        string
 	}{
-		"tag":            {text: "github:acme/greet#v1.2.0", want: Spec{Host: "github", Owner: "acme", Repo: "greet", Tag: "v1.2.0"}},
-		"npm's range":    {text: "github:acme/greet#semver:^1.2.0", want: Spec{Host: "github", Owner: "acme", Repo: "greet", Range: "^1.2.0"}},
-		"short range":    {text: "github:acme/greet#~1.2.0", want: Spec{Host: "github", Owner: "acme", Repo: "greet", Range: "~1.2.0"}},
-		".git":           {text: "github:acme/greet.git#v1.0.0", want: Spec{Host: "github", Owner: "acme", Repo: "greet", Tag: "v1.0.0"}},
-		"no ref":         {text: "github:acme/greet", wantErr: "a branch is not a version"},
-		"other host":     {text: "gitlab:acme/greet#v1.0.0", wantErr: "git host udone knows"},
-		"range unread":   {text: "github:acme/greet#semver:1.x || 2", wantErr: "only ^x.y.z"},
-		"no owner":       {text: "github:greet#v1.0.0", wantErr: "want github:owner/repo#ref"},
-		"npm dependency": {text: "^1.2.0", wantErr: "git host udone knows"},
+		"canonical caret":         {name: "github.com/acme/greet", declared: "git:^1.2.0", want: Spec{Host: "github.com", Path: "acme/greet", Range: "^1.2.0"}, wantString: "git:^1.2.0"},
+		"canonical tilde":         {name: "github.com/acme/greet", declared: "git:~1.2.0", want: Spec{Host: "github.com", Path: "acme/greet", Range: "~1.2.0"}, wantString: "git:~1.2.0"},
+		"canonical gte":           {name: "github.com/acme/greet", declared: "git:>=1.2.0", want: Spec{Host: "github.com", Path: "acme/greet", Range: ">=1.2.0"}, wantString: "git:>=1.2.0"},
+		"canonical star":          {name: "github.com/acme/greet", declared: "git:*", want: Spec{Host: "github.com", Path: "acme/greet", Range: "*"}, wantString: "git:*"},
+		"canonical exact num":     {name: "github.com/acme/greet", declared: "git:1.2.0", want: Spec{Host: "github.com", Path: "acme/greet", Range: "1.2.0"}, wantString: "git:1.2.0"},
+		"canonical tag":           {name: "github.com/acme/greet", declared: "git:v1.2.0", want: Spec{Host: "github.com", Path: "acme/greet", Tag: "v1.2.0"}, wantString: "git:v1.2.0"},
+		"canonical prerelease":    {name: "github.com/acme/greet", declared: "git:v1.2.0-rc.1", want: Spec{Host: "github.com", Path: "acme/greet", Tag: "v1.2.0-rc.1"}, wantString: "git:v1.2.0-rc.1"},
+		"gitlab nested":           {name: "gitlab.com/org/team/repo", declared: "git:^1.0.0", want: Spec{Host: "gitlab.com", Path: "org/team/repo", Range: "^1.0.0"}, wantString: "git:^1.0.0"},
+		"self-hosted":             {name: "git.example.com/team/internal", declared: "git:v2.0.0", want: Spec{Host: "git.example.com", Path: "team/internal", Tag: "v2.0.0"}, wantString: "git:v2.0.0"},
+		"localhost host":          {name: "localhost/team/repo", declared: "git:v1.0.0", want: Spec{Host: "localhost", Path: "team/repo", Tag: "v1.0.0"}, wantString: "git:v1.0.0"},
+		"legacy github":           {name: "greet", declared: "github:acme/greet#v1.2.0", wantErr: `"github.com/acme/greet": "git:v1.2.0"`},
+		"legacy github matching":  {name: "github.com/acme/greet", declared: "github:acme/greet#v1.2.0", wantErr: `"github.com/acme/greet": "git:v1.2.0"`},
+		"legacy git+https":        {name: "greet", declared: "git+https://github.com/acme/greet.git#semver:^1.2.0", wantErr: `"github.com/acme/greet": "git:^1.2.0"`},
+		"legacy gitlab":           {name: "gitlab.com/org/team/repo", declared: "gitlab:org/team/repo#semver:^1.0.0", wantErr: `"gitlab.com/org/team/repo": "git:^1.0.0"`},
+		"legacy github shorthand": {name: "acme/greet", declared: "github:^1.2.0", wantErr: `"github.com/acme/greet": "git:^1.2.0"`},
+		"non-canonical key":       {name: "greet", declared: "git:^1.2.0", wantErr: "canonical host/path name"},
+		"trailing .git":           {name: "github.com/acme/greet.git", declared: "git:^1.2.0", wantErr: "canonical host/path name"},
+		"traversal":               {name: "github.com/../etc", declared: "git:^1.2.0", wantErr: "canonical host/path name"},
+		"branch rejected":         {name: "github.com/acme/greet", declared: "git:main", wantErr: "a branch is not a version"},
+		"empty ref":               {name: "github.com/acme/greet", declared: "git:", wantErr: "a branch is not a version"},
+		"no hash":                 {name: "github.com/acme/greet", declared: "github:acme/greet", wantErr: `declare a git package as "<host>/<path>": "git:<version>"`},
+		"range unread":            {name: "github.com/acme/greet", declared: "git:^1.0.0 || ^2.0.0", wantErr: "only ^x.y.z"},
+		"semver range unread":     {name: "github.com/acme/greet", declared: "git:semver:1.x || 2", wantErr: "only ^x.y.z"},
+		"npm dependency":          {name: "greet", declared: "^1.2.0", wantErr: `declare a git package as "<host>/<path>": "git:<version>"`},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := ParseSpec(tt.text)
+			got, err := ParseSpec(tt.name, tt.declared)
 
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)
@@ -42,6 +58,7 @@ func TestParseSpec(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.wantString, got.String())
 		})
 	}
 }
@@ -52,23 +69,23 @@ func TestSpec_Pick(t *testing.T) {
 		"v2.0.0": "c200", "latest": "cl", "v1.3": "c13",
 	}
 	tests := map[string]struct {
-		spec              string
+		declared          string
 		tag, commit, want string
 		wantErr           string
 	}{
-		"exact tag":               {spec: "github:a/b#v1.1.0", tag: "v1.1.0", commit: "c110", want: "1.1.0"},
-		"caret: newest of 1":      {spec: "github:a/b#semver:^1.0.0", tag: "v1.1.5", commit: "c115", want: "1.1.5"},
-		"tilde":                   {spec: "github:a/b#~1.0.0", tag: "v1.0.0", commit: "c100", want: "1.0.0"},
-		"caret below 1":           {spec: "github:a/b#^0.9.0", tag: "v0.9.0", commit: "c09", want: "0.9.0"},
-		"any":                     {spec: "github:a/b#semver:*", tag: "v2.0.0", commit: "c200", want: "2.0.0"},
-		"exact prerelease by tag": {spec: "github:a/b#v1.2.0-rc.1", tag: "v1.2.0-rc.1", commit: "crc", want: "1.2.0-rc.1"},
-		"no such tag":             {spec: "github:a/b#v9.0.0", wantErr: "no tag v9.0.0"},
-		"tag not a version":       {spec: "github:a/b#latest", wantErr: "not a semver version"},
-		"none in range":           {spec: "github:a/b#^3.0.0", wantErr: "no tag in the range"},
+		"exact tag":               {declared: "git:v1.1.0", tag: "v1.1.0", commit: "c110", want: "1.1.0"},
+		"exact numeric":           {declared: "git:1.1.0", tag: "v1.1.0", commit: "c110", want: "1.1.0"},
+		"caret: newest of 1":      {declared: "git:^1.0.0", tag: "v1.1.5", commit: "c115", want: "1.1.5"},
+		"tilde":                   {declared: "git:~1.0.0", tag: "v1.0.0", commit: "c100", want: "1.0.0"},
+		"caret below 1":           {declared: "git:^0.9.0", tag: "v0.9.0", commit: "c09", want: "0.9.0"},
+		"any":                     {declared: "git:*", tag: "v2.0.0", commit: "c200", want: "2.0.0"},
+		"exact prerelease by tag": {declared: "git:v1.2.0-rc.1", tag: "v1.2.0-rc.1", commit: "crc", want: "1.2.0-rc.1"},
+		"no such tag":             {declared: "git:v9.0.0", wantErr: "no tag v9.0.0"},
+		"none in range":           {declared: "git:^3.0.0", wantErr: "no tag in the range"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			spec, err := ParseSpec(tt.spec)
+			spec, err := ParseSpec("github.com/a/b", tt.declared)
 			require.NoError(t, err)
 
 			tag, commit, version, err := spec.Pick(tags)

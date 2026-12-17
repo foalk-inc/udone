@@ -129,13 +129,13 @@ func Install(file string, binary []byte) (err error) {
 	if err := os.Chmod(next.Name(), 0o755); err != nil {
 		return err
 	}
-	if renameErr := os.Rename(next.Name(), file); renameErr == nil || runtime.GOOS != "windows" {
+	renameErr := os.Rename(next.Name(), file)
+	if renameErr == nil || runtime.GOOS != "windows" {
 		return renameErr
 	}
 	// A running program cannot be written over on Windows, but it can be
 	// renamed: aside, to a name of its own, as the one an earlier upgrade
 	// moved aside may still run.
-	removeOld(file)
 	aside, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".*.old")
 	if err != nil {
 		return err
@@ -144,7 +144,7 @@ func Install(file string, binary []byte) (err error) {
 		return errors.Join(err, os.Remove(aside.Name()))
 	}
 	if err := os.Rename(file, aside.Name()); err != nil {
-		return errors.Join(err, os.Remove(aside.Name()))
+		return errors.Join(renameErr, err, os.Remove(aside.Name()))
 	}
 	if err := os.Rename(next.Name(), file); err != nil {
 		return errors.Join(err, os.Rename(aside.Name(), file))
