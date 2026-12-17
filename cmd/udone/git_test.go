@@ -122,7 +122,7 @@ func archiveOf(top string, files map[string]string) ([]byte, error) {
 func greetAt(version string) map[string]string {
 	return map[string]string{
 		"package.json": `{
-  "name": "greet",
+  "name": "github.com/acme/greet",
   "exports": { ".": "./src/index.ts", "./format": "./src/format.ts" },
   "sideEffects": false
 }
@@ -168,11 +168,11 @@ func TestGitDependency(t *testing.T) {
 		"package.json": `{
   "name": "app",
   "udone": { "experiments": ["packages"] },
-  "dependencies": { "greet": "github:acme/greet#semver:^1.0.0" }
+  "dependencies": { "github.com/acme/greet": "git:^1.0.0" }
 }
 `,
 		"index.html":  `<!doctype html><html><head><!-- importmap --></head><body><script type="module" src="/src/main.ts"></script></body></html>`,
-		"src/main.ts": "import { greet, type Options } from \"greet\";\nimport { shout } from \"greet/format\";\nconst o: Options = { loud: true };\ndocument.body.textContent = greet(\"app\", o) + shout(\"x\");\n",
+		"src/main.ts": "import { greet, type Options } from \"github.com/acme/greet\";\nimport { shout } from \"github.com/acme/greet/format\";\nconst o: Options = { loud: true };\ndocument.body.textContent = greet(\"app\", o) + shout(\"x\");\n",
 	})
 	cache := t.TempDir()
 
@@ -187,7 +187,7 @@ func TestGitDependency(t *testing.T) {
 	assert.Equal(t, `{
   "version": "5",
   "git": {
-    "greet@github:acme/greet#semver:^1.0.0": {
+    "github.com/acme/greet@git:^1.0.0": {
       "version": "1.1.0",
       "repo": "`+srv.URL+`/acme/greet.git",
       "tag": "v1.1.0",
@@ -203,7 +203,7 @@ func TestGitDependency(t *testing.T) {
 	require.Equal(t, 0, cli([]string{"build", "-cache", cache, "-out", out, app}), "build")
 	page, err := os.ReadFile(filepath.Join(out, "index.html"))
 	require.NoError(t, err)
-	entry := builtModule(t, out, string(page), "greet")
+	entry := builtModule(t, out, string(page), "github.com/acme/greet")
 	assert.Contains(t, entry.code, "hello, ", "the package's code")
 	assert.Contains(t, entry.code, "(1.1.0)", "at the locked tag")
 	assert.NotContains(t, entry.code, ": string", "compiled: no types left")
@@ -222,15 +222,15 @@ func TestGitDependency(t *testing.T) {
 	assert.Contains(t, stderr, "are not those js.lock recorded")
 }
 
-// TestGitDependency_Gated: without "packages" in udone.experiments, a github:
+// TestGitDependency_Gated: without "packages" in udone.experiments, a git:
 // dependency is an error that says how to turn it on.
 func TestGitDependency_Gated(t *testing.T) {
 	wasmFile := filepath.Join(t.TempDir(), "unused.wasm")
 	require.NoError(t, os.WriteFile(wasmFile, []byte("\x00asm\x01\x00\x00\x00"), 0o644))
 	t.Setenv("UDONE_WASM", wasmFile)
 	app := apptest.App(t, map[string]string{
-		"package.json": `{"dependencies": {"greet": "github:acme/greet#v1.0.0"}}`,
-		"src/main.ts":  "import { greet } from \"greet\";\ngreet(\"app\");\n",
+		"package.json": `{"dependencies": {"github.com/acme/greet": "git:v1.0.0"}}`,
+		"src/main.ts":  "import { greet } from \"github.com/acme/greet\";\ngreet(\"app\");\n",
 	})
 
 	stderr := captureStderr(t, func() {
@@ -238,6 +238,49 @@ func TestGitDependency_Gated(t *testing.T) {
 	})
 
 	assert.Contains(t, stderr, "udone.experiments")
+}
+
+func TestGitDependency_RejectsAliasAndNameMismatch(t *testing.T) {
+	host := &fakeGitHost{
+		tags: map[string]string{"v1.0.0": commit100},
+		commits: map[string]map[string]string{commit100: {
+			"package.json": `{"name": "other-pkg", "exports": "./src/index.ts"}`,
+			"src/index.ts": "export const x = 1;\n",
+		}},
+	}
+	srv := httptest.NewServer(host)
+	t.Cleanup(srv.Close)
+	t.Setenv("UDONE_GITHUB_GIT", srv.URL)
+	t.Setenv("UDONE_GITHUB_ARCHIVE", srv.URL+"/archive")
+	wasmFile := filepath.Join(t.TempDir(), "unused.wasm")
+	require.NoError(t, os.WriteFile(wasmFile, []byte("\x00asm\x01\x00\x00\x00"), 0o644))
+	t.Setenv("UDONE_WASM", wasmFile)
+
+	tests := map[string]struct {
+		pkgJSON string
+		mainTS  string
+		wantErr string
+	}{
+		"alias": {
+			pkgJSON: `{"name": "app", "udone": {"experiments": ["packages"]}, "dependencies": {"greet": "github:acme/greet#v1.0.0"}}`,
+			mainTS:  "import { x } from \"greet\";\nconsole.log(x);\n",
+			wantErr: `"github.com/acme/greet": "git:v1.0.0"`,
+		},
+		"name mismatch": {
+			pkgJSON: `{"name": "app", "udone": {"experiments": ["packages"]}, "dependencies": {"github.com/acme/greet": "git:v1.0.0"}}`,
+			mainTS:  "import { x } from \"github.com/acme/greet\";\nconsole.log(x);\n",
+			wantErr: `declares "name": "other-pkg", want "github.com/acme/greet"`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := apptest.App(t, map[string]string{"package.json": tt.pkgJSON, "src/main.ts": tt.mainTS})
+			stderr := captureStderr(t, func() {
+				assert.Equal(t, 1, cli([]string{"tidy", "-cache", t.TempDir(), app}))
+			})
+			assert.Contains(t, stderr, tt.wantErr)
+		})
+	}
 }
 
 // TestCheck_PackageWithoutLock verifies that a zero-dependency package with

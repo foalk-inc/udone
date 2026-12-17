@@ -16,15 +16,15 @@ import (
 	"github.com/foalk-inc/udone/internal/ghpkg"
 )
 
-// Dependencies on a git host's tags ("github:owner/repo#v1.2.0") are an
-// experiment: the client resolves them only once EnableGit gave it a source.
-// They are kept in js.lock beside the npm packages, in a "git" section the
-// npm resolver never sees: it is cut off before the lock goes to the
+// Dependencies on git repositories ("github.com/owner/repo": "git:^1.2.0")
+// are an experiment: the client resolves them only once EnableGit gave it a
+// source. They are kept in js.lock beside the npm packages, in a "git" section
+// the npm resolver never sees: it is cut off before the lock goes to the
 // resolver and put back after.
 
 // gitEntry is one dependency in js.lock's "git" section, keyed by the
-// requirement as package.json has it ("name@github:owner/repo#^1.2.0"). Nothing
-// in it is GitHub's: another host's entry has the same fields.
+// requirement as package.json has it ("github.com/owner/repo@git:^1.2.0").
+// Nothing in it is GitHub's: another host's entry has the same fields.
 type gitEntry struct {
 	Version string `json:"version"`
 	Repo    string `json:"repo"` // the git URL the tags were listed from
@@ -122,7 +122,7 @@ func (c *Client) resolveGit(ctx context.Context, reqs []string, locked map[strin
 				return nil, nil, nil, fmt.Errorf("%s: dependencies on git hosts are an experiment: add %q to udone.experiments in package.json", req, "packages")
 			}
 			var err error
-			entry, err = c.lockGit(ctx, text, tags)
+			entry, err = c.lockGit(ctx, name, text, tags)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -145,8 +145,8 @@ func (c *Client) resolveGit(ctx context.Context, reqs []string, locked map[strin
 
 // lockGit finds the tag text asks for, fetches the files at its commit and
 // makes their entry.
-func (c *Client) lockGit(ctx context.Context, text string, tags map[string]map[string]string) (gitEntry, error) {
-	spec, err := ghpkg.ParseSpec(text)
+func (c *Client) lockGit(ctx context.Context, name, text string, tags map[string]map[string]string) (gitEntry, error) {
+	spec, err := ghpkg.ParseSpec(name, text)
 	if err != nil {
 		return gitEntry{}, err
 	}
@@ -176,14 +176,18 @@ func (c *Client) lockGit(ctx context.Context, text string, tags map[string]map[s
 		return gitEntry{}, fmt.Errorf("%s: %w", spec, err)
 	}
 	var m struct {
+		Name         string            `json:"name"`
 		Version      string            `json:"version"`
 		Dependencies map[string]string `json:"dependencies"`
 	}
 	if err := json.Unmarshal(manifest, &m); err != nil {
-		return gitEntry{}, fmt.Errorf("%s: package.json: %w", spec, err)
+		return gitEntry{}, fmt.Errorf("%s: package.json: %w", spec.CanonicalName(), err)
+	}
+	if m.Name != name {
+		return gitEntry{}, fmt.Errorf("%s: package.json declares \"name\": %q, want %q", name, m.Name, name)
 	}
 	if m.Version != "" && m.Version != version {
-		c.log.Warn("package.json's version is not the tag's; the tag is the version", "package", spec.String(), "version", m.Version, "tag", tag)
+		c.log.Warn("package.json's version is not the tag's; the tag is the version", "package", spec.CanonicalName(), "version", m.Version, "tag", tag)
 	}
 	c.keepArchive(sum, archive)
 	return gitEntry{
