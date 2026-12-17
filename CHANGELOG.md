@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `udone.proxy` takes `"changeOrigin": false`, Vite's default, in a target's object form: the backend then gets the page's `Host`, as behind a reverse proxy that keeps it, rather than its own. A backend that decides by `Host`, such as one that checks a return URL after login is on its own host, works in `dev` as in production. Before, `false` was an error. `X-Forwarded-Host` carries the page's host either way, and a target written as a string still gets the backend's own `Host`.
+
 ## [v0.5.0] - 2026-12-18
 
 ### Added

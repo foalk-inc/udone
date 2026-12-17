@@ -88,9 +88,15 @@ export default function DevServer() {
         <li>
           A target may also be written as Vite writes it,{" "}
           <code>{'{"target": "http://127.0.0.1:8080", "changeOrigin": true}'}</code>, with{" "}
-          <code>changeOrigin</code> and <code>ws</code>, which udone always does, true if at all. Any
-          other of Vite's options, such as <code>rewrite</code>, is an error that names it: the
-          backend gets the path as the page asked for it.
+          <code>ws</code>, which udone always does, true if at all. Any other of Vite's options, such
+          as <code>rewrite</code>, is an error that names it: the backend gets the path as the page
+          asked for it.
+        </li>
+        <li data-since="0.5.1">
+          With <code>"changeOrigin": false</code>, the backend gets the page's{" "}
+          <code>Host</code> instead, as behind a reverse proxy that keeps it, such as a CDN in front
+          of your server. Use it when the backend decides by <code>Host</code>, as when it checks
+          that a return URL after login is its own.
         </li>
         <li>
           A prefix may not take <code>/src/</code> or <code>/@udone/</code>, which dev serves itself.
