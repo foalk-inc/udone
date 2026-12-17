@@ -150,6 +150,64 @@ func TestCheck_Features(t *testing.T) {
 	}
 }
 
+func TestCheck_GuardedFeatures(t *testing.T) {
+	tests := map[string]struct {
+		main string
+		want []string // "line:col key", with " guarded" when the use is
+	}{
+		"an if's test, and what runs when it passes": {
+			main: `if (document.startViewTransition) { document.startViewTransition(); }`,
+			want: []string{"1:14 api.Document.startViewTransition guarded", "1:46 api.Document.startViewTransition guarded"},
+		},
+		"what the test does not test": {
+			main: `if (document.startViewTransition) { [1].at(0); }`,
+			want: []string{"1:14 api.Document.startViewTransition guarded", "1:41 javascript.builtins.Array.at"},
+		},
+		"what runs when the test fails": {
+			main: `if (document.startViewTransition) { } else { document.startViewTransition(); }`,
+			want: []string{"1:14 api.Document.startViewTransition guarded", "1:55 api.Document.startViewTransition"},
+		},
+		"typeof and &&, which covers the constructor": {
+			main: `typeof ResizeObserver !== "undefined" && new ResizeObserver(() => {});`,
+			want: []string{"1:8 api.ResizeObserver guarded", "1:46 api.ResizeObserver.ResizeObserver guarded"},
+		},
+		"a member tested with in": {
+			main: `if ("startViewTransition" in document) { document.startViewTransition(); }`,
+			want: []string{"1:51 api.Document.startViewTransition guarded"},
+		},
+		"a call through ?.": {
+			main: `document.startViewTransition?.();`,
+			want: []string{"1:10 api.Document.startViewTransition guarded"},
+		},
+		"a conditional expression": {
+			main: `export const c = structuredClone ? structuredClone(1) : 1;`,
+			want: []string{"1:18 api.structuredClone guarded", "1:36 api.structuredClone guarded"},
+		},
+		"a use the app does not test": {
+			main: `document.startViewTransition();`,
+			want: []string{"1:10 api.Document.startViewTransition"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := apptest.App(t, map[string]string{"src/main.ts": tt.main + "\nexport {};"})
+
+			got, err := check.Check(t.Context(), check.Config{AppDir: app, PkgDir: t.TempDir(), Features: features(t)})
+
+			require.NoError(t, err)
+			var uses []string
+			for _, u := range got.Uses {
+				use := fmt.Sprintf("%d:%d %s", u.Line, u.Col, u.Key)
+				if u.Guarded {
+					use += " guarded"
+				}
+				uses = append(uses, use)
+			}
+			assert.Equal(t, tt.want, uses)
+		})
+	}
+}
+
 func TestCheck_FeaturesOfAnAppInNodeModules(t *testing.T) {
 	app := filepath.Join(t.TempDir(), "node_modules", "app")
 	apptest.Write(t, filepath.Join(app, "src", "main.ts"), "fetch(\"/\");\nexport {};")
