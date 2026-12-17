@@ -103,6 +103,10 @@ func TestParse(t *testing.T) {
 			args: []string{"check", "my-app"},
 			want: config{command: "check", app: "my-app", cache: "/cache", minAge: 24 * time.Hour},
 		},
+		"test, its own flags and the common ones": {
+			args: []string{"test", "-run", "^adds$", "-timeout", "5s", "-parallel", "2", "-v", "my-app"},
+			want: config{command: "test", app: "my-app", cache: "/cache", minAge: 24 * time.Hour, run: "^adds$", timeout: 5 * time.Second, parallel: 2, verbose: true},
+		},
 		"shot of the app here": {
 			args: []string{"shot"},
 			want: config{command: "shot", app: ".", cache: "/cache", minAge: 24 * time.Hour, shot: shotConfig{routes: []string{"/"}, width: 1280, height: 800, scale: 2}},
