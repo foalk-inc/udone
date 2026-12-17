@@ -25,7 +25,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/foalk-inc/udone/internal/browser"
@@ -144,12 +143,15 @@ type crawled struct {
 }
 
 // crawl renders the pages at seeds, then those their links point at, and so
-// on, until there is no new one or max have been rendered, a few at once.
-// A link to a file below dir that is not index.html is not a page.
+// on, until there is no new one or max have been taken, a few at once. Each
+// page's links are followed as soon as it is rendered, so a slow page holds
+// up no other. A link to a file below dir that is not index.html is not a
+// page. The results are in the order of their paths.
 func crawl(ctx context.Context, seeds []string, maxPages int, renderPage func(context.Context, string) (pageResult, error), origin, dir string) ([]crawled, []string) {
-	var warnings []string
 	seen := map[string]bool{}
 	var queue []string
+	taken := 0 // pages queued or rendered
+	cut := false
 	add := func(p string) {
 		if seen[p] {
 			return
@@ -158,50 +160,44 @@ func crawl(ctx context.Context, seeds []string, maxPages int, renderPage func(co
 		if p != "/" && isFile(dir, p) {
 			return
 		}
+		if taken == maxPages {
+			cut = true
+			return
+		}
+		taken++
 		queue = append(queue, p)
 	}
 	for _, p := range seeds {
 		add(p)
 	}
 	workers := min(4, runtime.NumCPU())
+	done := make(chan crawled)
 	var results []crawled
-	cut := false
-	for len(queue) > 0 && ctx.Err() == nil {
-		// One round renders every page found so far, a few at once; the
-		// links they have lead to the next round.
-		round := queue
-		queue = nil
-		if room := maxPages - len(results); len(round) > room {
-			round, cut = round[:room], true
-		}
-		done := make([]crawled, len(round))
-		var wg sync.WaitGroup
-		slots := make(chan struct{}, workers)
-		for i, p := range round {
-			wg.Go(func() {
-				slots <- struct{}{}
-				defer func() { <-slots }()
+	for running := 0; running > 0 || (len(queue) > 0 && ctx.Err() == nil); {
+		for running < workers && len(queue) > 0 && ctx.Err() == nil {
+			p := queue[0]
+			queue = queue[1:]
+			running++
+			go func() {
 				r, err := renderPage(ctx, p)
-				done[i] = crawled{path: p, result: r, err: err}
-			})
+				done <- crawled{path: p, result: r, err: err}
+			}()
 		}
-		wg.Wait()
-		results = append(results, done...)
-		for _, c := range done {
-			links := slices.Clone(c.result.links)
-			slices.Sort(links)
-			for _, href := range links {
-				if p, ok := pageLink(href, origin); ok {
-					add(p)
-				}
+		c := <-done
+		running--
+		results = append(results, c)
+		links := slices.Clone(c.result.links)
+		slices.Sort(links)
+		for _, href := range links {
+			if p, ok := pageLink(href, origin); ok {
+				add(p)
 			}
 		}
-		if cut {
-			break
-		}
 	}
+	slices.SortFunc(results, func(a, b crawled) int { return strings.Compare(a.path, b.path) })
+	var warnings []string
 	if cut {
-		warnings = append(warnings, fmt.Sprintf("prerender: the app has more than %d pages; the first %d were rendered", maxPages, maxPages))
+		warnings = append(warnings, fmt.Sprintf("prerender: the app has more than %d pages; the first %d found were rendered", maxPages, maxPages))
 	}
 	return results, warnings
 }
