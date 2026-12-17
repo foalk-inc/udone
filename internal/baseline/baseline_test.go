@@ -178,9 +178,10 @@ func TestRequirements(t *testing.T) {
 	assert.Nil(t, none[0].By, "nothing used, nothing needed")
 }
 
-func TestRequirements_Finishes(t *testing.T) {
+func TestRequirements_Skipped(t *testing.T) {
 	tests := map[string]struct {
 		key     string
+		guarded bool
 		counted bool
 	}{
 		"a finishing value":                     {key: "css.properties.text-wrap.pretty"},
@@ -190,11 +191,12 @@ func TestRequirements_Finishes(t *testing.T) {
 		"a property named like a finishing one": {key: "css.properties.cursors", counted: true},
 		"an HTML attribute":                     {key: "html.elements.iframe.loading"},
 		"neither CSS nor HTML":                  {key: "api.Navigation.navigate", counted: true},
+		"a use the app guards":                  {key: "api.Navigation.navigate", guarded: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			d := load(t)
-			u := baseline.Use{File: "src/app.css", Line: 1, Col: 1, Status: baseline.Status{Key: tt.key, Support: map[string]string{"chrome": "117"}}}
+			u := baseline.Use{File: "src/app.css", Line: 1, Col: 1, Guarded: tt.guarded, Status: baseline.Status{Key: tt.key, Support: map[string]string{"chrome": "117"}}}
 
 			reqs, err := d.Requirements([]baseline.Use{u})
 			violations := d.Violations(baseline.Target{Level: baseline.Widely}, []baseline.Use{u})

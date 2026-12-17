@@ -419,6 +419,12 @@ type Use struct {
 	// By is what needs the feature when no file uses it, such as "the
 	// tailwind plugin", in place of File, Line and Col.
 	By string
+	// Guarded reports whether the app tests that the browser has the
+	// feature before it uses it, as inside @supports (display: grid) or
+	// if (document.startViewTransition): a browser without it skips the
+	// use, so it counts neither toward the browsers that run the app nor
+	// against a Baseline.
+	Guarded bool
 	Status
 }
 
@@ -449,7 +455,7 @@ func (d *Data) Needs(by string, keys ...string) ([]Use, error) {
 func (d *Data) Violations(t Target, uses []Use) []string {
 	var lines []string
 	for _, u := range uses {
-		if t.Allows(u.Status) || finish(u.Key) {
+		if t.Allows(u.Status) || u.Guarded || finish(u.Key) {
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("%s: %s is %s, beyond the baseline of %s: %s",
@@ -531,7 +537,7 @@ func (d *Data) Requirements(uses []Use) ([]Requirement, error) {
 		r := Requirement{Browser: b}
 		var newest []int
 		for i, u := range uses {
-			if finish(u.Key) {
+			if u.Guarded || finish(u.Key) {
 				continue
 			}
 			v, ok := u.Support[b.ID]

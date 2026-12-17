@@ -49,7 +49,7 @@ func features(ctx context.Context, program *compiler.Program, app string, d *bas
 			if ast.IsIdentifier(n) {
 				if s, ok := f.status(n); ok {
 					line, character := scanner.GetECMALineAndUTF16CharacterOfPosition(file, scanner.GetTokenPosOfNode(n, file, false))
-					uses = append(uses, baseline.Use{File: name, Line: line + 1, Col: int(character) + 1, Status: s})
+					uses = append(uses, baseline.Use{File: name, Line: line + 1, Col: int(character) + 1, Guarded: f.guarded(n, s.Key), Status: s})
 				}
 			}
 			n.ForEachChild(visit)
@@ -189,6 +189,109 @@ func (f finder) status(id *ast.Node) (baseline.Status, bool) {
 		}
 	}
 	return baseline.Status{}, false
+}
+
+// guarded reports whether id, which uses the feature key, is behind a test
+// that the browser has it: in the test itself, or in what runs only when
+// the test passes, as in if (document.startViewTransition) { … },
+// typeof ResizeObserver !== "undefined" && new ResizeObserver(…) or
+// cond ? use : fallback; or called through ?., as
+// document.startViewTransition?.(). A test of an interface, such as
+// window.ResizeObserver, covers its constructor and members.
+func (f finder) guarded(id *ast.Node, key string) bool {
+	callee := id
+	if ast.IsPropertyAccessExpression(id.Parent) && id.Parent.Name() == id {
+		callee = id.Parent
+	}
+	if ast.IsCallExpression(callee.Parent) && callee.Parent.Expression() == callee && callee.Parent.AsCallExpression().QuestionDotToken != nil {
+		return true
+	}
+	for child, n := id, id.Parent; n != nil; child, n = n, n.Parent {
+		var test *ast.Node
+		switch {
+		case ast.IsIfStatement(n):
+			if s := n.AsIfStatement(); child == s.Expression || child == s.ThenStatement {
+				test = s.Expression
+			}
+		case ast.IsConditionalExpression(n):
+			if c := n.AsConditionalExpression(); child == c.Condition || child == c.WhenTrue {
+				test = c.Condition
+			}
+		case ast.IsBinaryExpression(n) && n.AsBinaryExpression().OperatorToken.Kind == ast.KindAmpersandAmpersandToken:
+			test = n.AsBinaryExpression().Left
+		}
+		for _, tested := range f.tested(test) {
+			if key == tested || strings.HasPrefix(key, tested+".") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// tested are the keys of the features that test, an expression, checks the
+// browser has: document.startViewTransition, typeof ResizeObserver !==
+// "undefined", "startViewTransition" in document, or each of a chain of &&.
+func (f finder) tested(test *ast.Node) []string {
+	if test == nil {
+		return nil
+	}
+	test = ast.SkipParentheses(test)
+	var id *ast.Node
+	switch {
+	case ast.IsIdentifier(test):
+		id = test
+	case ast.IsPropertyAccessExpression(test):
+		id = test.Name()
+	case ast.IsBinaryExpression(test):
+		b := test.AsBinaryExpression()
+		switch b.OperatorToken.Kind {
+		case ast.KindAmpersandAmpersandToken:
+			return append(f.tested(b.Left), f.tested(b.Right)...)
+		case ast.KindInKeyword:
+			if ast.IsStringLiteral(b.Left) {
+				return f.memberKey(b.Right, b.Left.Text())
+			}
+		case ast.KindExclamationEqualsEqualsToken, ast.KindExclamationEqualsToken:
+			if operand := typeofUndefined(b); operand != nil {
+				return f.tested(operand)
+			}
+		}
+	}
+	if id == nil {
+		return nil
+	}
+	if s, ok := f.status(id); ok {
+		return []string{s.Key}
+	}
+	return nil
+}
+
+// memberKey is the key of name, a member of object, as "name" in object
+// tests it, if one of TypeScript's own declarations declares it.
+func (f finder) memberKey(object *ast.Node, name string) []string {
+	symbol := f.checker.GetPropertyOfType(f.checker.GetTypeAtLocation(object), name)
+	if symbol == nil || !f.inLib(symbol) {
+		return nil
+	}
+	for _, key := range f.memberKeys(object, name, symbol) {
+		if s, ok := f.data.Lookup(key); ok {
+			return []string{s.Key}
+		}
+	}
+	return nil
+}
+
+// typeofUndefined is the operand of typeof in b, a comparison such as
+// typeof X !== "undefined", or nil when b is not one.
+func typeofUndefined(b *ast.BinaryExpression) *ast.Node {
+	for _, pair := range [][2]*ast.Node{{b.Left, b.Right}, {b.Right, b.Left}} {
+		typeOf, literal := ast.SkipParentheses(pair[0]), pair[1]
+		if ast.IsTypeOfExpression(typeOf) && ast.IsStringLiteral(literal) && literal.Text() == "undefined" {
+			return typeOf.AsTypeOfExpression().Expression
+		}
+	}
+	return nil
 }
 
 // keys are those that may name what id refers to, most specific first.
