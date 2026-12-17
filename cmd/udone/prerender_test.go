@@ -120,7 +120,8 @@ func buildPrerendered(t *testing.T, example, main string) string {
 	manifest, err = json.Marshal(m)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(app, "package.json"), manifest, 0o644))
-	cfg, err := parse([]string{"build", "-wasm", wasm, "-cache", browsertest.Cache(t), app}, os.Stderr)
+	t.Setenv("UDONE_WASM", wasm)
+	cfg, err := parse([]string{"build", "-cache", browsertest.Cache(t), app}, os.Stderr)
 	require.NoError(t, err)
 
 	err = run(t.Context(), cfg, slog.New(slog.DiscardHandler))
