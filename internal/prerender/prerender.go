@@ -40,7 +40,7 @@ type Options struct {
 	// holds, as React and Preact do; else what was written is removed once
 	// the app adds to it.
 	RendersInPlace bool
-	Browser browser.Options
+	Browser        browser.Options
 }
 
 // maxPages is how many pages Run renders at most.
