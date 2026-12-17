@@ -44,7 +44,7 @@ func (d *Data) ValueUses(file string, doc []byte, start, end int, property strin
 	for i := range toks {
 		toks[i].pos += start
 	}
-	p := cssParser{data: d, file: file, src: doc, lines: lineStarts(doc), toks: toks, guarded: map[string]int{}}
+	p := cssParser{data: d, file: file, src: doc, lines: lineStarts(doc), toks: toks}
 	p.value(property, "")
 	return p.uses
 }
@@ -237,11 +237,11 @@ func (p *cssParser) atRule() {
 	}
 	if name == "supports" {
 		tested := p.supported()
-		for key := range tested {
+		for _, key := range tested {
 			p.guarded[key]++
 		}
 		p.skipPrelude()
-		for key := range tested {
+		for _, key := range tested {
 			p.guarded[key]--
 		}
 		return
@@ -307,20 +307,18 @@ func (p *cssParser) atRule() {
 // such as css.properties.display and css.properties.display.grid for
 // (display: grid), or css.selectors.has for selector(:has(a)), but for
 // those it tests under not.
-func (p *cssParser) supported() map[string]bool {
+func (p *cssParser) supported() []string {
 	end := p.i + 1
 	for end < len(p.toks) && p.toks[end].kind != tokLeftBrace && p.toks[end].kind != tokSemicolon {
 		end++
 	}
 	cond := p.toks[p.i+1 : end]
 	q := cssParser{data: p.data, file: p.file, src: p.src, lines: p.lines}
-	keys := map[string]bool{}
 	for i := 0; i < len(cond); i++ {
 		t := cond[i]
 		switch {
 		case t.kind == tokIdent && t.value == "not" && i+1 < len(cond):
 			i = closing(cond, i+1)
-			continue
 		case t.kind == tokFunction && t.value == "selector":
 			close := closing(cond, i)
 			q.toks, q.i = cond[i+1:close], 0
@@ -333,8 +331,9 @@ func (p *cssParser) supported() map[string]bool {
 			i = close
 		}
 	}
-	for _, u := range q.uses {
-		keys[u.Key] = true
+	keys := make([]string, len(q.uses))
+	for i, u := range q.uses {
+		keys[i] = u.Key
 	}
 	return keys
 }
