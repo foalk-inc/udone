@@ -124,8 +124,10 @@ func Run(ctx context.Context, o Options) (rep Report, err error) {
 	results, crawlWarnings := crawl(ctx, seeds, maxPages, func(ctx context.Context, p string) (pageResult, error) {
 		return render(ctx, b, origin+p, s.mounts)
 	}, origin, o.OutDir)
+	// The pages are rendered: a browser that does not stop cleanly is worth
+	// a warning, not a failed build.
 	if err := b.Stop(); err != nil {
-		return rep, err
+		rep.Warnings = append(rep.Warnings, "prerender: the browser did not stop cleanly: "+err.Error())
 	}
 	if err := ctx.Err(); err != nil {
 		return rep, err
