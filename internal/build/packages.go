@@ -1,8 +1,8 @@
 package build
 
 import (
+	"context"
 	"crypto/sha256"
-	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -44,11 +44,14 @@ import (
 //
 // Minifying keeps what esbuild calls legal comments, such as React's
 // @license header. Files that are not JavaScript are copied as they are.
-func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackages, error) {
+func hostPackages(ctx context.Context, pkgDir string, m minifier, made *importmap.Map) (*hostedPackages, error) {
 	files := slices.Sorted(maps.Keys(made.Integrity))
 	codes := make(map[string][]byte, len(files))
 	bodies := map[string][]byte{} // each CommonJS file's code, minified
 	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		treePath, err := importmap.TreePath(file)
 		if err != nil {
 			return nil, fmt.Errorf("package file %s: %w", file, err)
@@ -57,7 +60,7 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 		if err != nil {
 			return nil, fmt.Errorf("package file %s: %w", file, err)
 		}
-		if integrity(source) != made.Integrity[file] {
+		if importmap.Integrity(source) != made.Integrity[file] {
 			return nil, fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and build again", file, pkgDir)
 		}
 		_, commonJS := made.Requires[file]
@@ -89,7 +92,8 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 			delete(hosted.Requires, f)
 		}
 	}
-	removed, err := joinESModules(codes, hosted)
+	hosted.Barrels = maps.Clone(hosted.Barrels) // joinESModules writes files into wrappers
+	removed, err := joinESModules(ctx, codes, hosted)
 	if err != nil {
 		return nil, err
 	}
@@ -642,9 +646,11 @@ func exported(made *importmap.Map, file string) bool {
 	})
 }
 
-// integrity is the Subresource Integrity hash of content, as the record
-// writes it.
+// integrity is the Subresource Integrity hash of a file build writes, which
+// index.html carries for the browser to check: a sha256 of content, shorter
+// than the record's sha384 of the file as published, which importmap.Integrity
+// gives and which build checks only against the cache.
 func integrity(content []byte) string {
-	sum := sha512.Sum384(content)
-	return "sha384-" + base64.StdEncoding.EncodeToString(sum[:])
+	sum := sha256.Sum256(content)
+	return "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
 }

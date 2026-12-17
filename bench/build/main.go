@@ -2,6 +2,13 @@
 // and by Vite: how long the build takes, what it writes, and how fast the
 // result loads in headless Chrome over an emulated network.
 //
+// One more returning visit comes after a deploy: one component's text is
+// changed, each tool builds the app again, and the server swaps the new output
+// in at the same URLs between the first visit and the second.
+//
+// Every load is timed twice: with text gzipped, and with it compressed with
+// brotli, which most hosts and CDNs send to a browser.
+//
 // The udone app is examples/react, the Vite app bench/worktree/vite-react,
 // installed with npm before anything is timed. Both outputs hold everything
 // the page loads, served by the same server.
@@ -9,7 +16,13 @@
 // Vite keeps nothing between builds but node_modules, so "udone" builds with
 // only its package trees kept, the equivalent: what it compiled, minified and
 // resolved is removed before each build. "udone-cached" keeps all of it, a
-// rebuild of an app that has not changed.
+// rebuild of an app that has not changed. "udone-prerender" is "udone" with
+// the prerender experiment, which writes the page's first render into its
+// HTML; Vite builds as it does by default, with no plugin that does that.
+//
+// Each load also times when the page answers a click on its first button
+// ("interactive"), for prerendered HTML shows content before its scripts
+// can answer.
 //
 //	go build -o udone ./cmd/udone
 //	go run ./bench/build -udone ./udone -wasm udone-solid.wasm
@@ -22,6 +35,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,12 +62,16 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
+	// udone takes the Solid compiler from UDONE_WASM, in every command run here.
+	if err := os.Setenv("UDONE_WASM", *wasm); err != nil {
+		log.Fatal(err)
+	}
 	ctx := context.Background()
 	root, err := lab.Output(ctx, ".", "git", "rev-parse", "--show-toplevel")
 	if err != nil {
 		log.Fatal(err)
 	}
-	cfg := config{root: root, bin: *bin, wasm: *wasm, chrome: *chrome, port: *port, builds: *builds, loads: *loads, modules: *modules}
+	cfg := config{root: root, bin: *bin, chrome: *chrome, port: *port, builds: *builds, loads: *loads, modules: *modules}
 	rep, err := run(ctx, cfg)
 	if err != nil {
 		log.Fatal(err)
@@ -73,9 +91,9 @@ func main() {
 }
 
 type config struct {
-	root, bin, wasm, chrome string
-	port, builds, loads     int
-	modules                 int // 0: the counter as committed
+	root, bin, chrome   string
+	port, builds, loads int
+	modules             int // 0: the counter as committed
 }
 
 // build is what one tool's production build costs and writes.
@@ -94,7 +112,7 @@ type report struct {
 	Machine   string       `json:"machine"`
 	Modules   int          `json:"modules"` // 0: the counter
 	Builds    []build      `json:"builds"`
-	PageLoads []lab.Report `json:"pageLoads"` // a is vite, b is udone
+	PageLoads []lab.Report `json:"pageLoads"` // a is vite, b is udone or udone-prerender
 	Versions  []string     `json:"versions"`
 }
 
@@ -107,15 +125,22 @@ func run(ctx context.Context, cfg config) (report, error) {
 	defer func() { _ = os.RemoveAll(work) }() // not actionable: a temporary directory
 
 	cache := filepath.Join(work, "cache")
-	udoneApp, viteApp, err := app.Ready(ctx, cfg.root, work, cfg.bin, cfg.wasm, cache, cfg.modules)
+	udoneApp, viteApp, err := app.Ready(ctx, cfg.root, work, cfg.bin, cache, cfg.modules)
 	if err != nil {
 		return rep, err
 	}
 	rep.Modules = cfg.modules
-	site := filepath.Join(work, "site")
-	udone := func(out string) *exec.Cmd {
-		return exec.CommandContext(ctx, cfg.bin, "build", "-wasm", cfg.wasm, "-cache", cache, "-out", out, udoneApp)
+	prerenderApp, err := withPrerender(udoneApp, filepath.Join(work, "udone-prerender-app"))
+	if err != nil {
+		return rep, err
 	}
+	site := filepath.Join(work, "site")
+	udoneBuild := func(app string) func(out string) *exec.Cmd {
+		return func(out string) *exec.Cmd {
+			return exec.CommandContext(ctx, cfg.bin, "build", "-cache", cache, "-out", out, app)
+		}
+	}
+	udone := udoneBuild(udoneApp)
 	tools := []struct {
 		name string
 		cold bool // the build caches are removed before each build
@@ -128,6 +153,7 @@ func run(ctx context.Context, cfg config) (report, error) {
 		}},
 		{"udone", true, udone},
 		{"udone-cached", false, udone},
+		{"udone-prerender", true, udoneBuild(prerenderApp)},
 	}
 	for _, t := range tools {
 		out := filepath.Join(site, t.name)
@@ -156,6 +182,26 @@ func run(ctx context.Context, cfg config) (report, error) {
 		rep.Builds = append(rep.Builds, build{Tool: t.name, Runs: len(times), MedianMs: st.Median, CV: st.CV, Files: files, Bytes: bytes})
 	}
 
+	// The app changed in one component, built again by vite and udone into
+	// next, as a deploy would: for the returning visit after a change.
+	next := filepath.Join(work, "next")
+	// A host revalidates the page by its date, which counts seconds: the new
+	// page must be at least a second newer than the one it replaces.
+	time.Sleep(time.Second)
+	for _, a := range []string{viteApp, udoneApp} {
+		if err := app.Change(a, cfg.modules); err != nil {
+			return rep, err
+		}
+	}
+	for _, t := range tools {
+		if t.name == "udone-cached" || t.name == "udone-prerender" {
+			continue // the same output as udone's, or not loaded after a deploy
+		}
+		if b, err := t.cmd(filepath.Join(next, t.name)).CombinedOutput(); err != nil {
+			return rep, fmt.Errorf("%s build after a change: %w\n%s", t.name, err, b)
+		}
+	}
+
 	cert, trust, err := lab.Certificate()
 	if err != nil {
 		return rep, err
@@ -170,27 +216,79 @@ func run(ctx context.Context, cfg config) (report, error) {
 	}
 	// The connections the outputs load over.
 	networks := []lab.Network{
-		{RTT: 50, Mbps: 20},
-		{RTT: 100, Mbps: 20},
-		{RTT: 100, Mbps: 20, HTTP1: true},
-		{RTT: 0, Mbps: 0},
-		{RTT: 50, Mbps: 20, Repeat: true},
+		{RTT: 50, Mbps: 20, Interactive: true},
+		{RTT: 100, Mbps: 20, Interactive: true},
+		{RTT: 100, Mbps: 20, HTTP1: true, Interactive: true},
+		{RTT: 0, Mbps: 0, Interactive: true},
+		{RTT: 50, Mbps: 20, Repeat: true, Interactive: true},
 	}
-	for _, n := range networks {
-		// The protocol is the server's, so each network has its own.
-		srv, err := lab.Serve(site, "", cfg.port, n.HTTP1, cert)
+	// compare loads each udone output against Vite's on srv, then closes it.
+	compare := func(srv *http.Server, n lab.Network, udones ...string) error {
+		defer func() {
+			_ = srv.Close() // not actionable: the next network starts its own server
+		}()
+		for _, udone := range udones {
+			r, err := lab.Compare(ctx, b, url("vite"), url(udone), cfg.loads, n)
+			if err != nil {
+				return err
+			}
+			rep.PageLoads = append(rep.PageLoads, r)
+		}
+		return nil
+	}
+	// Gzip first, then every network again with brotli.
+	for _, br := range []bool{false, true} {
+		for _, n := range networks {
+			n.Brotli = br
+			// The protocol is the server's, so each network has its own.
+			srv, err := lab.Serve(site, "", cfg.port, n.HTTP1, n.Brotli, cert)
+			if err != nil {
+				return rep, err
+			}
+			if err := compare(srv, n, "udone", "udone-prerender"); err != nil {
+				return rep, err
+			}
+		}
+		// The returning visit again, but the second load comes after the deploy
+		// of the changed app, at the same URLs and with the same headers.
+		srv, deploy, err := lab.ServeDeploy(site, next, cfg.port, false, br, cert)
 		if err != nil {
 			return rep, err
 		}
-		r, err := lab.Compare(ctx, b, url("vite"), url("udone"), cfg.loads, n)
-		_ = srv.Close() // not actionable: the next network starts its own server
-		if err != nil {
+		if err := compare(srv, lab.Network{RTT: 50, Mbps: 20, Brotli: br, Repeat: true, Deploy: deploy, Interactive: true}, "udone"); err != nil {
 			return rep, err
 		}
-		rep.PageLoads = append(rep.PageLoads, r)
 	}
 	rep.Versions = lab.Versions(ctx, viteApp)
 	return rep, nil
+}
+
+// withPrerender copies the udone app into dir with the prerender experiment
+// turned on in its package.json, and returns dir.
+func withPrerender(udoneApp, dir string) (string, error) {
+	if err := os.CopyFS(dir, os.DirFS(udoneApp)); err != nil {
+		return "", err
+	}
+	manifest := filepath.Join(dir, "package.json")
+	content, err := os.ReadFile(manifest)
+	if err != nil {
+		return "", err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(content, &m); err != nil {
+		return "", err
+	}
+	settings, _ := m["udone"].(map[string]any)
+	if settings == nil {
+		settings = map[string]any{}
+		m["udone"] = settings
+	}
+	settings["experiments"] = []string{"prerender"}
+	content, err = json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return dir, os.WriteFile(manifest, append(content, '\n'), 0o644)
 }
 
 // clearBuildCaches removes from the cache what only builds keep there: the

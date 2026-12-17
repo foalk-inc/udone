@@ -2,7 +2,10 @@ name: Bench
 
 # The numbers on the Benchmarks page come from this workflow, so anyone can
 # see how they were made and run it again. Run it by hand for numbers; they go
-# to the site by a pull request that copies them in.
+# to the site by a pull request that copies them in. Runners differ in speed
+# from one to the next, so a run by hand runs every benchmark on three, at
+# once, and publishes for each number the median of the three and their
+# range (bench/combine), in the artifact named bench.
 on:
   workflow_dispatch:
     inputs:
@@ -32,9 +35,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-${{ runner.os }}-1.95-${{ hashFiles('Cargo.lock') }}
-      - run: rustup toolchain install 1.95 --profile minimal --target wasm32-wasip1
-      - run: cargo +1.95 build --locked --release --target wasm32-wasip1
+          key: cargo-${{ runner.os }}-1.100-${{ hashFiles('Cargo.lock') }}
+      - run: rustup toolchain install 1.100 --profile minimal --target wasm32-wasip1
+      - run: cargo +1.100 build --locked --release --target wasm32-wasip1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: udone-solid.wasm
@@ -43,6 +46,11 @@ jobs:
 
   bench:
     needs: wasm
+    name: bench (${{ matrix.replica }})
+    strategy:
+      matrix:
+        # Three runners when run for numbers, one to check the benchmarks work.
+        replica: ${{ fromJSON(inputs.runs && '[1, 2, 3]' || '[1]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -135,8 +143,8 @@ jobs:
         run: |
           cache="$RUNNER_TEMP/cache"
           # tidy fetches the locked packages into the cache, where the server finds them.
-          "$RUNNER_TEMP/udone" tidy -wasm "$WASM" -cache "$cache" site
-          "$RUNNER_TEMP/udone" build -wasm "$WASM" -cache "$cache" -out "$RUNNER_TEMP/dist" site
+          UDONE_WASM="$WASM" "$RUNNER_TEMP/udone" tidy -cache "$cache" site
+          UDONE_WASM="$WASM" "$RUNNER_TEMP/udone" build -cache "$cache" -out "$RUNNER_TEMP/dist" site
           tree=$(ls -d "$cache"/trees/* | head -1)
           for args in "-rtt 20" "-rtt 50" "-rtt 100" "-rtt 100 -http1" "-rtt 0 -mbps 0" "-rtt 50 -repeat"; do
             name=$(echo "$args" | tr -c 'a-z0-9' '-')
@@ -158,8 +166,41 @@ jobs:
             -n "$PLAY_RUNS" -edits "$PLAY_EDITS" \
             -commit "$(git rev-parse --short HEAD)" \
             -json "$RUNNER_TEMP/playground.json"
+      - name: Which replica
+        env:
+          REPLICA: ${{ matrix.replica }}
+        run: |
+          cpu=$(lscpu | sed -n 's/^Model name: *//p')
+          jq -n --argjson replica "$REPLICA" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg runner "$RUNNER_NAME" --arg cpu "$cpu" \
+            '{replica: $replica, run: $run, attempt: $attempt, runner: $runner, cpu: $cpu}' > "$RUNNER_TEMP/replica.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-${{ matrix.replica }}
+          path: ${{ runner.temp }}/*.json
+          if-no-files-found: error
+
+  # One report per benchmark from the replicas': each number the median of
+  # theirs, with its range. The site's numbers are copied from this artifact.
+  combine:
+    needs: bench
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bench-*
+          path: ${{ runner.temp }}/replicas
+      # One artifact is unpacked into the path itself, several each into a
+      # directory of its name: find the replicas by their replica.json.
+      - run: |
+          mapfile -t dirs < <(find "$RUNNER_TEMP/replicas" -name replica.json -printf '%h\n' | sort)
+          go run ./bench/combine -out "$RUNNER_TEMP/bench" "${dirs[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench
-          path: ${{ runner.temp }}/*.json
+          path: ${{ runner.temp }}/bench/*.json
           if-no-files-found: error

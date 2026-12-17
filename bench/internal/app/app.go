@@ -82,7 +82,7 @@ export default function C%[2]d(props: Props) {
 // replaces their source with a generated app if modules is above 0, and
 // readies both alike before anything is timed: udone's packages fetched into
 // cache, Vite's installed by npm. It returns the two apps.
-func Ready(ctx context.Context, root, dir, bin, wasm, cache string, modules int) (udoneApp, viteApp string, err error) {
+func Ready(ctx context.Context, root, dir, bin, cache string, modules int) (udoneApp, viteApp string, err error) {
 	udoneApp, viteApp = filepath.Join(dir, "udone-app"), filepath.Join(dir, "vite-app")
 	if err := os.CopyFS(udoneApp, os.DirFS(filepath.Join(root, "examples", "react"))); err != nil {
 		return "", "", err
@@ -97,11 +97,33 @@ func Ready(ctx context.Context, root, dir, bin, wasm, cache string, modules int)
 			}
 		}
 	}
-	if _, err := lab.Output(ctx, root, bin, "tidy", "-wasm", wasm, "-cache", cache, udoneApp); err != nil {
+	if _, err := lab.Output(ctx, root, bin, "tidy", "-cache", cache, udoneApp); err != nil {
 		return "", "", err
 	}
 	if _, err := lab.Output(ctx, viteApp, "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"); err != nil {
 		return "", "", err
 	}
 	return udoneApp, viteApp, nil
+}
+
+// Change edits the text one component shows in the app at dir, as a change
+// that is then deployed would: the counter's heading, or with modules above 0
+// the label of the last generated component, a leaf. Both tools' apps get the
+// same edit.
+func Change(dir string, modules int) error {
+	file := filepath.Join(dir, "src", "Counter.tsx")
+	old, changed := "<h1>{props.title}</h1>", "<h1>{props.title} (new)</h1>"
+	if modules > 0 {
+		name := fmt.Sprintf("C%d", modules-1)
+		file = filepath.Join(dir, "src", "c", name+".tsx")
+		old, changed = `"`+name+`"`, `"`+name+` (new)"`
+	}
+	src, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	if strings.Count(string(src), old) != 1 {
+		return fmt.Errorf("%s does not have %s once", file, old)
+	}
+	return os.WriteFile(file, []byte(strings.Replace(string(src), old, changed, 1)), 0o644)
 }

@@ -26,8 +26,18 @@ var builtIn = []builtInPlugin{
 	{viteenv.Plugin, "read import.meta.env as Vite defines it: the VITE_ variables of .env files, MODE, DEV and PROD"},
 }
 
+// builtInSince050 are the plugins of 0.4.0 whose work udone does with no
+// plugin from 0.5.0, with what that is.
+var builtInSince050 = map[string]string{
+	"css-import": "a module imports a style sheet",
+	"ts-resolve": "an import leaves out the extension, or names a folder for its index file",
+}
+
 // unknownPlugin is the error for a plugin udone does not have.
 func unknownPlugin(name string) error {
+	if does, ok := builtInSince050[name]; ok {
+		return fmt.Errorf("package.json: udone does what the %s plugin did with no plugin since 0.5.0 (%s); take %q out of udone.plugins", name, does, name)
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "package.json: unknown plugin %q in udone.plugins; the plugins are:", name)
 	for _, p := range builtIn {

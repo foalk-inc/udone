@@ -1,0 +1,65 @@
+name: Moving from Vite
+description: A Vite app does not move to udone cleanly.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying udone on a Vite app. First check [Moving from Vite](https://docs.udone.dev/from-vite) and [What udone does](https://docs.udone.dev/scope): some of Vite, such as its plugins and server-side rendering, stays behind on purpose. When udone stops, its error should say why; if it does not, or what it says is wrong, that is worth an issue too.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What did not move?
+      description: The step of the guide you were on, what udone did, and what you expected.
+      placeholder: |
+        After `udone tidy`, `udone dev` shows a blank page and the console says "…".
+    validations:
+      required: true
+  - type: textarea
+    id: vite-config
+    attributes:
+      label: vite.config
+      description: Your `vite.config.ts` (or `.js`), or the parts that matter, such as its plugins, `resolve.alias` and `server.proxy`.
+      render: ts
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: udone version
+      description: The output of `udone version`.
+      placeholder: udone 0.4.0 (2026-12-11)
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      multiple: true
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: A link to the app, or a small one that shows the same, or paste `package.json` and the fewest source files that show it.
+      placeholder: https://github.com/you/vite-app
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The full output of `udone tidy`, `dev` or `build`, as text, and for a page bug the browser console's errors.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I read [Moving from Vite](https://docs.udone.dev/from-vite) and searched the [existing issues](https://github.com/udone-dev/udone/issues?q=is%3Aissue).
+          required: true

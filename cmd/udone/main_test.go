@@ -1,8 +1,13 @@
 package main
 
 import (
+	"flag"
 	"io"
+	"log/slog"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +15,7 @@ import (
 	"github.com/foalk-inc/udone/internal/jsx"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/wasm"
+	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -62,7 +68,6 @@ func TestCompilerFor(t *testing.T) {
 
 func TestParse(t *testing.T) {
 	t.Setenv("UDONE_CACHE", "/cache")
-	t.Setenv("UDONE_WASM", "")
 	tests := map[string]struct {
 		args    []string
 		want    config
@@ -98,10 +103,13 @@ func TestParse(t *testing.T) {
 			args: []string{"check", "my-app"},
 			want: config{command: "check", app: "my-app", cache: "/cache", minAge: 24 * time.Hour},
 		},
-		"new without a directory":  {args: []string{"new"}, wantErr: "usage: udone new"},
-		"flag after the directory": {args: []string{"build", "my-app", "-out", "x"}, wantErr: "flags before it"},
-		"flag of another command":  {args: []string{"build", "-addr", ":1"}, wantErr: "-addr"},
-		"cdn, which only dev uses": {args: []string{"build", "-cdn", "https://cdn.test/"}, wantErr: "-cdn"},
+		"check with a bad baseline": {args: []string{"check", "-baseline", "wide", "app"}, wantErr: `not "wide"`},
+		"new without a directory":   {args: []string{"new"}, wantErr: "usage: udone new"},
+		"flag after the directory":  {args: []string{"build", "my-app", "-out", "x"}, wantErr: "flags before it"},
+		"flag of another command":   {args: []string{"build", "-addr", ":1"}, wantErr: "-addr"},
+		"cdn, which only dev uses":  {args: []string{"build", "-cdn", "https://cdn.test/"}, wantErr: "-cdn"},
+		"wasm, now UDONE_WASM":      {args: []string{"build", "-wasm", "x.wasm"}, wantErr: "set UDONE_WASM"},
+		"common flags":              {args: []string{"tidy", "-cache", "/c", "-min-age", "1h", "-offline", "-v"}, want: config{command: "tidy", app: ".", cache: "/c", minAge: time.Hour, offline: true, verbose: true}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -115,6 +123,72 @@ func TestParse(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// The help lists the commands in their groups, the app's steps first and env
+// apart, and the flags every command takes once.
+func TestUsage(t *testing.T) {
+	help := usage()
+
+	groups := []struct {
+		heading  string
+		commands []string
+	}{
+		{"The app:", []string{"new", "dev", "build", "check"}},
+		{"Packages:", []string{"tidy"}},
+		{"udone itself:", []string{"upgrade", "version"}},
+		{"For editors and tools:", []string{"env"}},
+		{"Flags of every command but upgrade and version:", []string{"-cache", "-min-age", "-offline", "-v"}},
+		{"Environment:", []string{"UDONE_CACHE", "UDONE_VERSION", "UDONELS", "UDONE_WASM"}},
+	}
+	var listed []string
+	rest := help
+	for i, g := range groups {
+		start := strings.Index(rest, "\n"+g.heading+"\n")
+		require.NotEqual(t, -1, start, "%q, after the groups before it", g.heading)
+		rest = rest[start+len(g.heading)+2:]
+		section := rest
+		if i+1 < len(groups) {
+			section = rest[:strings.Index(rest, "\n"+groups[i+1].heading+"\n")]
+		}
+		var names []string
+		for _, line := range strings.Split(section, "\n") {
+			if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "   ") {
+				names = append(names, strings.Fields(line)[0])
+			}
+		}
+		assert.Equal(t, g.commands, names, g.heading)
+		if !strings.HasPrefix(g.commands[0], "-") && !strings.HasPrefix(g.commands[0], "UDONE") {
+			listed = append(listed, names...)
+		}
+	}
+	// Every command is in a group, once.
+	assert.ElementsMatch(t, append(slices.Clone(commands), "upgrade", "version"), listed)
+	assert.NotContains(t, help, "-wasm")
+}
+
+// A command's -h lists its own flags and points at the help for the common
+// ones.
+func TestParse_CommandHelp(t *testing.T) {
+	var out strings.Builder
+
+	_, err := parse([]string{"dev", "-h"}, &out)
+
+	assert.ErrorIs(t, err, flag.ErrHelp)
+	assert.Contains(t, out.String(), "Usage: udone dev [flags] [DIR]")
+	assert.Contains(t, out.String(), "-addr")
+	assert.Contains(t, out.String(), `see "udone help"`)
+	for _, common := range []string{"-cache ", "-min-age ", "-offline\n", "-v\t", "-wasm"} {
+		assert.NotContains(t, out.String(), "  "+common)
+	}
+}
+
+// A bad -baseline is a usage error, as a bad flag is: status 2, before the
+// app is read.
+func TestCLI_BadBaseline(t *testing.T) {
+	t.Setenv("UDONE_CACHE", t.TempDir())
+
+	assert.Equal(t, 2, cli([]string{"check", "-baseline", "wide", t.TempDir()}))
 }
 
 func TestSolidCompiler_Flag(t *testing.T) {
@@ -142,6 +216,30 @@ func TestParse_Update(t *testing.T) {
 	assert.ErrorContains(t, err, "udone tidy -u")
 }
 
+func TestWrittenByUdone(t *testing.T) {
+	tests := map[string]struct {
+		content *string
+		want    bool
+	}{
+		"as 0.4.0 wrote it": {content: ptr("// Written by udone from package.json: set compilerOptions in \"udone\" there.\n{}"), want: true},
+		"the app's own":     {content: ptr(`{"compilerOptions": {"strict": true}}`)},
+		"empty":             {content: ptr("")},
+		"none":              {},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "tsconfig.json")
+			if tt.content != nil {
+				require.NoError(t, os.WriteFile(path, []byte(*tt.content), 0o644))
+			}
+
+			assert.Equal(t, tt.want, writtenByUdone(path))
+		})
+	}
+}
+
+func ptr(s string) *string { return &s }
+
 func TestMissingRuntime(t *testing.T) {
 	tests := map[string]struct {
 		runtime      string
@@ -161,4 +259,39 @@ func TestMissingRuntime(t *testing.T) {
 			assert.Equal(t, tt.want, missingRuntime(tt.runtime, npm.Manifest{Dependencies: tt.dependencies}))
 		})
 	}
+}
+
+func TestLeftOutNote(t *testing.T) {
+	tests := map[string]struct {
+		leftOut []string
+		want    string
+	}{
+		"a few": {
+			leftOut: []string{"README.md", "deps/"},
+			want:    "left out, as the page does not refer to them: README.md, deps/",
+		},
+		"more than it prints": {
+			leftOut: []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"},
+			want:    "left out, as the page does not refer to them: a, b, c, d, e, f, g, h and 2 more",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, leftOutNote(tt.leftOut))
+		})
+	}
+}
+
+// env, which an editor's udonels starts with, does not need the Tailwind
+// that the plugin runs: it works before tidy has pinned it.
+func TestRun_EnvWithoutTailwindPin(t *testing.T) {
+	binary, _ := wasmtest.Paths(t)
+	t.Setenv("UDONE_WASM", binary) // the release has it built in
+	app := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(app, "package.json"), []byte(`{"udone":{"plugins":["tailwind"]}}`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(app, "js.lock"), []byte(`{"version":"5"}`), 0o644))
+
+	err := run(t.Context(), config{command: "env", app: app, cache: t.TempDir()}, slog.New(slog.DiscardHandler))
+
+	assert.NoError(t, err)
 }

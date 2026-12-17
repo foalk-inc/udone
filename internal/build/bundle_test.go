@@ -2,11 +2,15 @@ package build
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/foalk-inc/udone/internal/jsx"
+	"github.com/foalk-inc/udone/internal/wasm"
+	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -84,6 +88,47 @@ func TestCachedCompiler_Compile_Kept(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.expected, code)
+		})
+	}
+}
+
+func TestCachedCompiler_Compile_Solid(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	path, _ := wasmtest.Paths(t)
+	binary, err := os.ReadFile(path)
+	require.NoError(t, err)
+	source := []byte(`export const App = (props: { n: number }) => <p>{props.n}</p>;`)
+	pack := filepath.Join(t.TempDir(), "app.pack")
+	first := &cachedCompiler{c: wasmtest.Helper(t).Production(), pack: pack, esbuild: "v1"}
+	compiled, err := first.Compile(ctx, "App.tsx", source)
+	require.NoError(t, err)
+	first.keep()
+	// A closed helper compiles nothing: what it gives, it read from the pack.
+	closed := func(binary []byte) wasm.Production {
+		h := wasm.New(ctx, binary, "", slog.New(slog.DiscardHandler))
+		require.NoError(t, h.Close(ctx))
+		return h.Production()
+	}
+	tests := map[string]struct {
+		c       wasm.Production
+		name    string
+		wantErr bool
+	}{
+		"same module":    {c: closed(binary), name: "App.tsx"},
+		"another module": {c: closed(append(binary[:len(binary):len(binary)], 0)), name: "App.tsx", wantErr: true},
+		"another file":   {c: closed(binary), name: "Other.tsx", wantErr: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			code, err := (&cachedCompiler{c: tt.c, pack: pack, esbuild: "v1"}).Compile(ctx, tt.name, source)
+
+			if tt.wantErr {
+				assert.Error(t, err, "nothing kept for it, so the closed helper must compile")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, compiled, code)
 		})
 	}
 }

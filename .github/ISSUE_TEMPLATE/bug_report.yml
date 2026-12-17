@@ -1,0 +1,83 @@
+name: Bug report
+description: udone does something wrong, or stops with an error it should not.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. A small reproduction is what gets it fixed quickest.
+
+        Moving an app from Vite? The **Moving from Vite** form asks for what helps there. Questions go to [Discussions](https://github.com/udone-dev/udone/discussions/categories/q-a).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+      placeholder: |
+        `udone build` stops with "…". I expected it to write dist/ as `udone dev` serves the app.
+    validations:
+      required: true
+  - type: dropdown
+    id: command
+    attributes:
+      label: Command
+      description: The command that goes wrong. Pick every one that does.
+      multiple: true
+      options:
+        - tidy
+        - dev
+        - build
+        - check
+        - new
+        - upgrade
+        - the editor (udonels)
+        - the installer
+        - other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: udone version
+      description: The output of `udone version`. Does it still happen after `udone upgrade`?
+      placeholder: udone 0.4.0 (2026-12-11)
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      multiple: true
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser
+      description: For a bug in `dev` or in the built page. Name and version.
+      placeholder: Chrome 143
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: |
+        A link to a small repository, or paste `package.json`, `js.lock` and the fewest source files that show it. A compiler bug may fit in a [play.udone.dev](https://play.udone.dev) link.
+      placeholder: https://github.com/you/udone-repro
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The full output of the command, as text. Running it with `-v` logs every request and fetched package. For a page bug, the browser console's errors too.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched the [existing issues](https://github.com/udone-dev/udone/issues?q=is%3Aissue) and found none about this.
+          required: true
