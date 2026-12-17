@@ -36,10 +36,10 @@ type Options struct {
 	OutDir string // the built app
 	// Paths are pages to render though no link may reach them, as "/404".
 	Paths []string
-	// Runtime is the app's runtime plugin, such as "react", or "". It says
-	// how the app takes over the page: React and Preact draw in place of
-	// what an element holds, others add to it.
-	Runtime string
+	// RendersInPlace says that the app draws in place of what its element
+	// holds, as React and Preact do; else what was written is removed once
+	// the app adds to it.
+	RendersInPlace bool
 	Browser browser.Options
 }
 
@@ -222,7 +222,7 @@ func isFile(dir, p string) bool {
 // as it was built, with a warning.
 func write(o Options, s shell, results []crawled, rep *Report) error {
 	takeOver := ""
-	if o.Runtime != "react" && o.Runtime != "preact" {
+	if !o.RendersInPlace {
 		sum := sha256.Sum256([]byte(takeOverScript))
 		takeOver = "udone/prerender." + hex.EncodeToString(sum[:4]) + ".js"
 	}
