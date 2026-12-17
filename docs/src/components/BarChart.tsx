@@ -21,6 +21,11 @@ export function range(
   return { low: span[0], high: span[1], text: `${format(span[0])} to ${format(span[1])}` };
 }
 
+/** A time in milliseconds as a chart prints it: "240 ms", "1.93 s". */
+export function duration(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms.toFixed(0)} ms`;
+}
+
 /** A value's text for a tooltip, with its range when it has one. */
 function withRange(text: string, r: Range | undefined): string {
   return r ? `${text} (range ${r.text} across runs)` : text;
@@ -49,31 +54,6 @@ export interface GroupedRow {
   readonly values: readonly number[];
   readonly details?: readonly string[];
   readonly ranges?: readonly (Range | undefined)[];
-  /** More for the tooltip, such as how the two compare. */
-  readonly note?: string;
-}
-
-export interface SegmentMeta {
-  readonly label: string;
-  readonly colorVar: string;
-}
-
-export interface StackedRow {
-  readonly label: string;
-  readonly highlight?: boolean;
-  readonly values: readonly number[];
-  readonly detail?: string;
-}
-
-export interface BadgeItem {
-  readonly label: string;
-  readonly value: string;
-  readonly highlight?: boolean;
-}
-
-function pct(value: number, max: number): string {
-  if (value <= 0 || max <= 0) return "0%";
-  return `${Math.min((value / max) * 100, 100).toFixed(2)}%`;
 }
 
 interface Tick {
@@ -176,14 +156,14 @@ function plain(n: number): string {
 function ChartCard(props: {
   readonly title: string;
   readonly cue: string;
-  readonly scale?: LogScale;
+  readonly scale: LogScale;
   readonly children: JSX.Element;
 }) {
   return (
     <section
       class="chart-card"
       aria-label={props.title}
-      style={props.scale ? { "--chart-lines": props.scale.lines } : undefined}
+      style={{ "--chart-lines": props.scale.lines }}
     >
       <header class="chart-head">
         <h4 class="chart-title">{props.title}</h4>
@@ -293,10 +273,9 @@ export function GroupedBarChart(props: {
           {(row) => {
             const side = (i: number) =>
               withRange(row.details?.[i] ?? plain(row.values[i] ?? 0), row.ranges?.[i]);
-            const values = row.details || row.ranges
+            const summary = row.details || row.ranges
               ? `${row.label} — ${props.series.map((s, i) => `${s.label}: ${side(i)}`).join(", ")}`
               : row.label;
-            const summary = row.note ? `${values}; ${row.note}` : values;
             return (
               <div
                 class={["chart-row", "chart-row-grouped", { "is-udone": Boolean(row.highlight) }]}
@@ -331,82 +310,5 @@ export function GroupedBarChart(props: {
         <Axis scale={scale()} />
       </div>
     </ChartCard>
-  );
-}
-
-export function StackedBarChart(props: {
-  readonly title: string;
-  readonly cue: string;
-  readonly segments: readonly SegmentMeta[];
-  readonly rows: readonly StackedRow[];
-}) {
-  const max = () =>
-    Math.max(
-      ...props.rows.map((r) => r.values.reduce((sum, v) => sum + v, 0)),
-      0,
-    );
-
-  return (
-    <ChartCard title={props.title} cue={props.cue}>
-      <div class="chart-legend" aria-hidden="true">
-        <For each={props.segments}>
-          {(seg) => (
-            <span class="chart-legend-item">
-              <span class="chart-swatch" style={{ background: `var(${seg.colorVar})` }} />
-              {seg.label}
-            </span>
-          )}
-        </For>
-      </div>
-      <div class="chart-rows">
-        <For each={props.rows}>
-          {(row) => {
-            const label = row.detail ? `${row.label}: ${row.detail}` : row.label;
-            return (
-              <div
-                class={["chart-row", { "is-udone": Boolean(row.highlight) }]}
-                title={label}
-                aria-label={label}
-              >
-                <span class="chart-label">{row.label}</span>
-                <div class="chart-track chart-track-stacked">
-                  <For each={row.values}>
-                    {(val, idx) => (
-                      <Show when={val > 0}>
-                        <div
-                          class="chart-seg"
-                          style={{
-                            width: pct(val, max()),
-                            background: `var(${props.segments[idx()]?.colorVar ?? "--chart-other"})`,
-                          }}
-                        />
-                      </Show>
-                    )}
-                  </For>
-                </div>
-              </div>
-            );
-          }}
-        </For>
-      </div>
-    </ChartCard>
-  );
-}
-
-export function ChartBadges(props: {
-  readonly title?: string;
-  readonly items: readonly BadgeItem[];
-}) {
-  return (
-    <div class="chart-badges" aria-label={props.title}>
-      <For each={props.items}>
-        {(item) => (
-          <div class={["chart-badge", { "is-udone": Boolean(item.highlight) }]}>
-            <span class="chart-badge-label">{item.label}</span>
-            <span class="chart-badge-value">{item.value}</span>
-          </div>
-        )}
-      </For>
-    </div>
   );
 }
