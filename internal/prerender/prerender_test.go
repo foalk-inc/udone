@@ -226,13 +226,11 @@ func TestRun_BadPath(t *testing.T) {
 
 func TestWrite(t *testing.T) {
 	tests := map[string]struct {
-		runtime  string
+		inPlace  bool
 		takeOver bool
 	}{
-		"react":  {runtime: "react"},
-		"preact": {runtime: "preact"},
-		"solid":  {runtime: "solid", takeOver: true},
-		"none":   {takeOver: true},
+		"in place, as React": {inPlace: true},
+		"adding, as Solid":   {takeOver: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -246,7 +244,7 @@ func TestWrite(t *testing.T) {
 			}
 			var rep Report
 
-			require.NoError(t, write(Options{OutDir: dir, Runtime: tt.runtime}, s, results, &rep))
+			require.NoError(t, write(Options{OutDir: dir, RendersInPlace: tt.inPlace}, s, results, &rep))
 
 			assert.Equal(t, 2, rep.Rendered)
 			assert.Equal(t, []string{"prerender: /broken was not rendered, so it is written as it was built: the page threw: x"}, rep.Warnings)

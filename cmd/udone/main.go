@@ -692,7 +692,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 // prerenderPages renders the pages of the app built into outDir into their
 // HTML: the prerender experiment.
 func prerenderPages(ctx context.Context, outDir, cacheDir, runtime string, paths []string) error {
-	o := prerender.Options{OutDir: outDir, Paths: paths, Runtime: runtime, Browser: browser.Options{
+	o := prerender.Options{OutDir: outDir, Paths: paths, RendersInPlace: importmap.RendersInPlace(runtime), Browser: browser.Options{
 		CacheDir: cacheDir,
 		Notef: func(format string, args ...any) {
 			fmt.Fprintf(os.Stderr, "udone build: "+format+"\n", args...)
