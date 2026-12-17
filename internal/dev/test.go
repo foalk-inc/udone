@@ -124,12 +124,12 @@ func (s *server) servesTest(name string) bool {
 
 // wrapWorkerPrelude wraps a worker script with an implicit import (or
 // importScripts for classic workers) of the same-origin module named by
-// __udone_prelude on the first line (preserving line numbers). It returns
-// "", nil when __udone_prelude is absent.
+// __udone_prelude on the first line (preserving line numbers). Without
+// __udone_prelude, it returns code as it is.
 func wrapWorkerPrelude(code string, q url.Values) (string, error) {
 	prelude := q.Get("__udone_prelude")
 	if prelude == "" {
-		return "", nil
+		return code, nil
 	}
 	if !validPreludePath(prelude) {
 		return "", errors.New("invalid __udone_prelude parameter")

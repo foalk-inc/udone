@@ -289,7 +289,7 @@ func TestWrapWorkerPrelude(t *testing.T) {
 		want    string
 		wantErr bool
 	}{
-		"absent":         {query: url.Values{}, want: ""},
+		"absent":         {query: url.Values{}, want: "body"},
 		"module":         {query: url.Values{"__udone_prelude": {"/src/p.js"}}, want: `import "/src/p.js";body`},
 		"scoped package": {query: url.Values{"__udone_prelude": {"/@udone/npm/@scope/pkg@1.0.0/src/p.js"}}, want: `import "/@udone/npm/@scope/pkg@1.0.0/src/p.js";body`},
 		"classic":        {query: url.Values{"__udone_prelude": {"/src/p.js"}, "__udone_prelude_classic": {"1"}}, want: `importScripts("/src/p.js");body`},
