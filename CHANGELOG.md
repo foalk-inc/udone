@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `udone check -browsers` counts JSON modules, which a browser needs from Chrome 123, Firefox 138 and Safari 17.2: when the `commonjs` plugin loads a package's `require` of a `.json` file as one, and in your source, as `import data from "./data.json" with { type: "json" }`, which `-baseline` reports too. It said Firefox 128 for an app whose build Firefox before 138 cannot load. Hovering over `type: "json"` shows its Baseline.
+- `udone new` prints the next commands, `cd my-app` and `udone dev`, one a line. It printed them as `cd my-app && udone dev`, which Windows PowerShell 5.1, the one Windows ships, cannot run.
 
 ## [v0.5.0] - 2026-12-18
 

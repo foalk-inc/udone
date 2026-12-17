@@ -471,7 +471,8 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		cfg.command = "tidy" // adds what the app imports, at the newest versions
 		defer func() {
 			if err == nil {
-				fmt.Printf("next: cd %s && udone dev\n", cfg.app)
+				// One command a line: Windows PowerShell 5.1 has no &&.
+				fmt.Printf("next:\n  cd %s\n  udone dev\n", cfg.app)
 			}
 		}()
 	}
