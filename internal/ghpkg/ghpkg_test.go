@@ -219,6 +219,7 @@ func TestPrepare(t *testing.T) {
 		"src/a.ts":          "export * from \"./deep\";\nexport const a = 1;\n",
 		"src/deep/index.ts": "export const d = 1;\n",
 		"src/t.ts":          "export type T = number;\n",
+		"src/index_test.ts": "import \"udone:test\";\n",
 		"src/style.css":     "body {}\n",
 	})
 
@@ -247,6 +248,7 @@ func TestPrepare(t *testing.T) {
 	assert.Contains(t, index, `from "./a.js"`)
 	assert.NotContains(t, index, `"./t"`, "a type-only import is gone")
 	assert.Contains(t, readFile(t, dir, "src/a.js"), `from "./deep/index.js"`)
+	assert.NoFileExists(t, filepath.Join(dir, "src", "index_test.js"))
 }
 
 func TestPrepare_Solid(t *testing.T) {

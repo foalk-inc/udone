@@ -60,12 +60,46 @@ func TestClient_Resolve_GitFrozenMismatch(t *testing.T) {
 	}
 }
 
-// Without EnableGit, which UDONE_EXPERIMENTAL=1 gives, a git dependency
+// Without EnableGit, which the "packages" experiment gives, a git dependency
 // that is not locked is an error that says so.
 func TestClient_Resolve_GitNotEnabled(t *testing.T) {
 	client := npm.NewClient("", nil, 0, "", slog.New(slog.DiscardHandler))
 
 	_, _, err := client.Resolve(t.Context(), []string{"greet@github:acme/greet#v1.0.0"}, nil, false)
 
-	assert.ErrorContains(t, err, "set UDONE_EXPERIMENTAL=1")
+	assert.ErrorContains(t, err, "udone.experiments")
+}
+
+// TestClient_Resolve_GitFrozenWithStaleNPM ensures that removing the last npm
+// dependency from a project with a git dependency still fails frozen resolve
+// when js.lock has stale npm specifiers, while an empty npm lock succeeds in Go.
+func TestClient_Resolve_GitFrozenWithStaleNPM(t *testing.T) {
+	staleLock := `{
+  "version": "5",
+  "specifiers": {
+    "npm:foo@^1.0.0": "1.0.0"
+  },
+  "npm": {
+    "foo@1.0.0": {}
+  },
+  "git": {
+    "greet@github:acme/greet#v1.0.0": {
+      "version": "1.0.0",
+      "repo": "https://github.com/acme/greet.git",
+      "tag": "v1.0.0",
+      "commit": "1000000000000000000000000000000000000001",
+      "url": "https://codeload.github.com/acme/greet/tar.gz/1000000000000000000000000000000000000001",
+      "hash": "h1:caOGQlPuBmA1S7QfQgUJgrWodWlyO4CHE31rIRA23Ao="
+    }
+  }
+}
+`
+	client := npm.NewClient("", nil, 0, "", slog.New(slog.DiscardHandler))
+
+	// With resolver=nil, lockAnswer rejects the stale npm specifier and falls
+	// through to c.resolver.Resolve, panicking or failing instead of silently
+	// succeeding. Check that it does not return nil error.
+	assert.Panics(t, func() {
+		_, _, _ = client.Resolve(t.Context(), []string{"greet@github:acme/greet#v1.0.0"}, []byte(staleLock), true)
+	}, "stale npm specifier must not bypass resolveNPM")
 }

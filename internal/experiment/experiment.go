@@ -13,8 +13,11 @@ import (
 // Prerender writes each page's first render into the built HTML.
 const Prerender = "prerender"
 
+// Packages resolves dependencies on git tags and checks a package's shape.
+const Packages = "packages"
+
 // experiments is every experiment this udone has.
-func experiments() []string { return []string{Prerender} }
+func experiments() []string { return []string{Prerender, Packages} }
 
 // Set is the experiments an app turns on.
 type Set []string

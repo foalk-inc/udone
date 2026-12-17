@@ -100,7 +100,7 @@ func (c *Client) Resolve(ctx context.Context, reqs []string, lock []byte, frozen
 	npmReqs = slices.Compact(slices.Sorted(slices.Values(append(npmReqs, own...))))
 	var packages []Package
 	written := []byte(emptyLock)
-	if len(npmReqs) > 0 {
+	if len(npmReqs) > 0 || (frozen && npmLock != nil) {
 		if packages, written, err = c.resolveNPM(ctx, npmReqs, npmLock, frozen); err != nil {
 			return nil, nil, err
 		}

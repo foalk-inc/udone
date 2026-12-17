@@ -403,9 +403,6 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	h := wasm.New(ctx, binary, filepath.Join(cacheDir, "wazero"), log)
 	defer func() { err = errors.Join(err, h.Close(context.WithoutCancel(ctx))) }()
 	client := npm.NewClient(npm.Registry, h, cfg.minAge, filepath.Join(cacheDir, "resolved"), log)
-	if experimental() {
-		client.EnableGit(ghpkg.NewSource(gitHub()))
-	}
 
 	manifestPath := filepath.Join(appDir, "package.json")
 	content, err := os.ReadFile(manifestPath)
@@ -431,8 +428,12 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	for _, w := range experimentWarnings {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
 	}
+	if experiments.On(experiment.Packages) {
+		client.EnableGit(ghpkg.NewSource(gitHub()))
+	}
+	isPkg := experiments.On(experiment.Packages) && declaresExports(content)
 	// A package's own shape first: what would keep an app from using it.
-	if cfg.command == "check" && experimental() && declaresExports(content) {
+	if cfg.command == "check" && isPkg {
 		problems, err := ghpkg.Check(appDir)
 		if err != nil {
 			return err
@@ -446,7 +447,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	}
 	// A zero-dependency package has no js.lock of its own; let check and env
 	// answer from an empty lock in Go without invoking the WASM resolver.
-	if locked == nil && len(declared.Reqs()) == 0 && (cfg.command == "check" || cfg.command == "env") && experimental() && declaresExports(content) {
+	if locked == nil && len(declared.Reqs()) == 0 && (cfg.command == "check" || cfg.command == "env") && isPkg {
 		locked = []byte("{\n  \"version\": \"5\"\n}\n")
 	}
 	// From the plugins, which tidy leaves as they are.
@@ -739,13 +740,6 @@ func prerenderPages(ctx context.Context, outDir, cacheDir, runtime string, paths
 	}
 	fmt.Printf("prerendered %d pages in %s\n", rep.Rendered, time.Since(start).Round(time.Millisecond))
 	return nil
-}
-
-// experimental reports whether UDONE_EXPERIMENTAL=1 turns on what is being
-// tried out: dependencies on git hosts' tags, and check's report on a
-// package.
-func experimental() bool {
-	return os.Getenv("UDONE_EXPERIMENTAL") == "1"
 }
 
 // gitHub is github.com, or, for tests, what UDONE_GITHUB_GIT (the git

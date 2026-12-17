@@ -134,16 +134,16 @@ func TestGitDependency(t *testing.T) {
 	}
 	srv := httptest.NewServer(host)
 	t.Cleanup(srv.Close)
-	t.Setenv("UDONE_EXPERIMENTAL", "1")
 	t.Setenv("UDONE_GITHUB_GIT", srv.URL)
 	t.Setenv("UDONE_GITHUB_ARCHIVE", srv.URL+"/archive")
 	wasmFile := filepath.Join(t.TempDir(), "unused.wasm") // nothing here needs the resolver or the Solid compiler
-	require.NoError(t, os.WriteFile(wasmFile, []byte("\x00asm"), 0o644))
+	require.NoError(t, os.WriteFile(wasmFile, []byte("\x00asm\x01\x00\x00\x00"), 0o644))
 	t.Setenv("UDONE_WASM", wasmFile)
 
 	app := apptest.App(t, map[string]string{
 		"package.json": `{
   "name": "app",
+  "udone": { "experiments": ["packages"] },
   "dependencies": { "greet": "github:acme/greet#semver:^1.0.0" }
 }
 `,
@@ -196,12 +196,11 @@ func TestGitDependency(t *testing.T) {
 	assert.Contains(t, stderr, "are not those js.lock recorded")
 }
 
-// TestGitDependency_Gated: without UDONE_EXPERIMENTAL=1, a github:
+// TestGitDependency_Gated: without "packages" in udone.experiments, a github:
 // dependency is an error that says how to turn it on.
 func TestGitDependency_Gated(t *testing.T) {
-	t.Setenv("UDONE_EXPERIMENTAL", "")
 	wasmFile := filepath.Join(t.TempDir(), "unused.wasm")
-	require.NoError(t, os.WriteFile(wasmFile, []byte("\x00asm"), 0o644))
+	require.NoError(t, os.WriteFile(wasmFile, []byte("\x00asm\x01\x00\x00\x00"), 0o644))
 	t.Setenv("UDONE_WASM", wasmFile)
 	app := apptest.App(t, map[string]string{
 		"package.json": `{"dependencies": {"greet": "github:acme/greet#v1.0.0"}}`,
@@ -212,14 +211,13 @@ func TestGitDependency_Gated(t *testing.T) {
 		assert.Equal(t, 1, cli([]string{"tidy", "-cache", t.TempDir(), app}))
 	})
 
-	assert.Contains(t, stderr, "set UDONE_EXPERIMENTAL=1")
+	assert.Contains(t, stderr, "udone.experiments")
 }
 
 // TestCheck_PackageWithoutLock verifies that a zero-dependency package with
 // "exports" can run udone check and udone env without a js.lock, while a
 // zero-dependency app (no "exports") still requires js.lock.
 func TestCheck_PackageWithoutLock(t *testing.T) {
-	t.Setenv("UDONE_EXPERIMENTAL", "1")
 	exe, err := os.Executable()
 	require.NoError(t, err)
 	t.Setenv("UDONELS", exe)
@@ -229,17 +227,20 @@ func TestCheck_PackageWithoutLock(t *testing.T) {
 	t.Setenv("UDONE_WASM", wasmFile)
 
 	pkg := apptest.App(t, map[string]string{
-		"package.json": `{"name": "synctest", "type": "module", "exports": "./src/index.ts"}`,
+		"package.json": `{"name": "synctest", "type": "module", "udone": {"experiments": ["packages"]}, "exports": "./src/index.ts"}`,
 		"src/index.ts": "export const answer = 42;\n",
 	})
 	assert.Equal(t, 0, cli([]string{"check", "-cache", t.TempDir(), pkg}), "check on zero-dep package without js.lock")
 	assert.Equal(t, 0, cli([]string{"env", "-cache", t.TempDir(), pkg}), "env on zero-dep package without js.lock")
 
 	brokenPkg := apptest.App(t, map[string]string{
-		"package.json": `{"name": "broken", "type": "module", "exports": "./src/missing.ts"}`,
+		"package.json": `{"name": "broken", "type": "module", "udone": {"experiments": ["packages"]}, "exports": "./src/missing.ts"}`,
 		"src/index.ts": "export const answer = 42;\n",
 	})
-	assert.Equal(t, 1, cli([]string{"check", "-cache", t.TempDir(), brokenPkg}), "check reports broken export without js.lock")
+	stdout := captureOutput(t, &os.Stdout, func() {
+		assert.Equal(t, 1, cli([]string{"check", "-cache", t.TempDir(), brokenPkg}), "check reports broken export without js.lock")
+	})
+	assert.Contains(t, stdout, "is not a file of the package")
 
 	app := apptest.App(t, map[string]string{
 		"package.json": `{"name": "app"}`,
@@ -286,17 +287,23 @@ func builtModule(t *testing.T, out, page, specifier string) built {
 // captureStderr returns what f writes to os.Stderr.
 func captureStderr(t *testing.T, f func()) string {
 	t.Helper()
+	return captureOutput(t, &os.Stderr, f)
+}
+
+// captureOutput returns what f writes to *target (os.Stdout or os.Stderr).
+func captureOutput(t *testing.T, target **os.File, f func()) string {
+	t.Helper()
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
-	old := os.Stderr
-	os.Stderr = w
+	old := *target
+	*target = w
 	done := make(chan string)
 	go func() {
 		var b bytes.Buffer
 		_, _ = b.ReadFrom(r)
 		done <- b.String()
 	}()
-	defer func() { os.Stderr = old }()
+	defer func() { *target = old }()
 	f()
 	require.NoError(t, w.Close())
 	return <-done

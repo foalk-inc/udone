@@ -48,6 +48,9 @@ func Prepare(dir string) error {
 			}
 			return nil
 		}
+		if isTest(entry.Name()) {
+			return nil
+		}
 		if _, ok := compiledName(name); !ok {
 			return nil
 		}

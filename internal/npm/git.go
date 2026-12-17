@@ -119,7 +119,7 @@ func (c *Client) resolveGit(ctx context.Context, reqs []string, locked map[strin
 		}
 		if !ok {
 			if c.git == nil {
-				return nil, nil, nil, fmt.Errorf("%s: dependencies on git hosts are an experiment: set UDONE_EXPERIMENTAL=1", req)
+				return nil, nil, nil, fmt.Errorf("%s: dependencies on git hosts are an experiment: add %q to udone.experiments in package.json", req, "packages")
 			}
 			var err error
 			entry, err = c.lockGit(ctx, text, tags)
