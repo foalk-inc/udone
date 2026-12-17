@@ -236,3 +236,80 @@ export const x: string = logo + import.meta.env.MODE + styles.title;
 	require.NoError(t, err)
 	assert.Empty(t, got.Errors)
 }
+
+func TestCheck_TestAPI(t *testing.T) {
+	app := apptest.App(t, map[string]string{
+		"src/a_test.ts": `import { test } from "udone:test";
+test("a", () => {});
+test({ name: "b", ignore: true, fn: async (t) => { const ok: boolean = await t.step("c", () => {}); console.log(ok); } });
+test("d", { only: true }, () => {});
+test(function named() {});
+test("e", 1);
+`,
+	})
+
+	got, err := check.Check(t.Context(), check.Config{AppDir: filepath.ToSlash(app), PkgDir: filepath.ToSlash(t.TempDir())})
+
+	require.NoError(t, err)
+	require.Len(t, got.Errors, 1, "a test imports udone:test with no runner's types: %v", got.Errors)
+	assert.Contains(t, got.Errors[0], "src/a_test.ts:6:")
+}
+
+func TestCheck_MultiSegmentGitPackages(t *testing.T) {
+	tree := apptest.App(t, map[string]string{
+		"github.com/acme/greet/package.json": `{
+  "name": "github.com/acme/greet",
+  "type": "module",
+  "exports": {
+    ".": {"types": "./src/index.ts", "default": "./src/index.js"},
+    "./format": {"types": "./src/format.ts", "default": "./src/format.js"}
+  }
+}`,
+		"github.com/acme/greet/src/index.ts":  `export function greet(name: string): string { return "hi " + name; }`,
+		"github.com/acme/greet/src/format.ts": `export function shout(s: string): string { return s.toUpperCase(); }`,
+		"gitlab.com/org/team/repo/package.json": `{
+  "name": "gitlab.com/org/team/repo",
+  "type": "module",
+  "exports": "./src/index.ts"
+}`,
+		"gitlab.com/org/team/repo/src/index.ts": `export const version: number = 1;`,
+	})
+
+	tests := map[string]struct {
+		main string
+		want []string
+	}{
+		"clean github and gitlab nested": {
+			main: `import { greet } from "github.com/acme/greet";
+import { shout } from "github.com/acme/greet/format";
+import { version } from "gitlab.com/org/team/repo";
+export const out: string = greet(shout("ok")) + String(version);
+`,
+		},
+		"type error reported": {
+			main: `import { greet } from "github.com/acme/greet";
+export const out: string = greet(123);
+`,
+			want: []string{"src/main.ts:2:34: Argument of type 'number' is not assignable to parameter of type 'string'."},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := apptest.App(t, map[string]string{
+				"package.json": `{
+  "name": "app",
+  "dependencies": {
+    "github.com/acme/greet": "git:^1.0.0",
+    "gitlab.com/org/team/repo": "git:^1.0.0"
+  }
+}`,
+				"src/main.ts": tt.main,
+			})
+
+			got, err := check.Check(t.Context(), check.Config{AppDir: app, PkgDir: tree})
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.Errors)
+		})
+	}
+}

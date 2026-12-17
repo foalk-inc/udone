@@ -359,8 +359,8 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	var missing []string
 	for specifier := range app.Imports {
 		if _, ok := cur.Imports[specifier]; !ok {
-			if name := importmap.PackageName(specifier); !m.declared.Declares(name) && !importmap.Provided(m.declared.Udone.Plugins, specifier) {
-				return false, fmt.Errorf("%q: %s is not in package.json; run tidy and restart dev", specifier, name)
+			if _, ok := m.declared.DeclaredPackage(specifier); !ok && !importmap.Provided(m.declared.Udone.Plugins, specifier) {
+				return false, fmt.Errorf("%q: %s is not in package.json; run tidy and restart dev", specifier, importmap.PackageName(specifier))
 			}
 			missing = append(missing, specifier)
 		}

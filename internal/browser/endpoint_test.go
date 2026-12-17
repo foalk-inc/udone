@@ -84,6 +84,27 @@ func TestBrowser_Open_DisposedOnDetach(t *testing.T) {
 	assert.JSONEq(t, `{"url":"http://127.0.0.1:1/page"}`, string(f.Called("Page.navigate")[0]))
 }
 
+func TestPage_Call(t *testing.T) {
+	f := newFakeBrowser(t)
+	u, err := browser.ParseEndpoint(f.server.URL)
+	require.NoError(t, err)
+	b, err := browser.Launch(t.Context(), browser.Options{Endpoint: u})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, b.Stop()) }()
+	page, err := b.Open(t.Context(), "about:blank", "", nil)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, page.Close()) }()
+	var version struct {
+		Product string `json:"product"`
+	}
+
+	err = page.Call(t.Context(), "Emulation.setDeviceMetricsOverride", map[string]any{"width": 400}, &version)
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"width":400}`, string(f.Called("Emulation.setDeviceMetricsOverride")[0]))
+	assert.Equal(t, "HeadlessChrome/159.0.8154.59", version.Product, "the result, decoded")
+}
+
 func TestConnectBrowser_Offline(t *testing.T) {
 	f := newFakeBrowser(t)
 	saved := http.DefaultTransport

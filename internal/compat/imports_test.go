@@ -411,3 +411,13 @@ func TestImports_Rewrite_Test(t *testing.T) {
 		})
 	}
 }
+
+func TestImports_Rewrite_TestImportsTest(t *testing.T) {
+	app := testApp(t)
+	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "fake_test.ts"), nil, 0o644))
+
+	code, err := Rewrite(app, "src/a_test.ts", `import "./fake_test.ts";`, false)
+
+	require.NoError(t, err)
+	assert.Contains(t, code, `"./fake_test.ts"`)
+}
