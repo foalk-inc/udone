@@ -32,6 +32,13 @@ const frameworks = [
   { name: "Hono", note: "hono/jsx/dom", class: "fw-hono" },
 ] as const;
 
+// Projects built with udone, as listed in ADOPTERS.md.
+const adopters = [
+  { name: "udone.dev", href: "https://udone.dev" },
+  { name: "docs.udone.dev", href: "https://docs.udone.dev" },
+  { name: "foalk", href: "https://foalk.app" },
+] as const;
+
 const features: readonly Feature[] = [
   {
     icon: "bolt",
@@ -232,6 +239,22 @@ export default function Home() {
             Discussions
           </ButtonLink>
         </div>
+      </section>
+
+      <section class="adopters" aria-labelledby="adopters-title">
+        <p id="adopters-title">Used by</p>
+        <ul>
+          <For each={adopters}>
+            {(adopter) => (
+              <li>
+                <a href={adopter.href}>{adopter.name}</a>
+              </li>
+            )}
+          </For>
+        </ul>
+        <a class="adopters-add" href={`${repo}/blob/main/ADOPTERS.md`}>
+          Add your project
+        </a>
       </section>
 
       <section class="cta" aria-labelledby="cta-title">
