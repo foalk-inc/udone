@@ -1,0 +1,251 @@
+package npm
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/foalk-inc/udone/internal/ghpkg"
+)
+
+// Dependencies on a git host's tags ("github:owner/repo#v1.2.0") are an
+// experiment: the client resolves them only once EnableGit gave it a source.
+// They are kept in js.lock beside the npm packages, in a "git" section the
+// npm resolver never sees: it is cut off before the lock goes to the
+// resolver and put back after.
+
+// gitEntry is one dependency in js.lock's "git" section, keyed by the
+// requirement as package.json has it ("name@github:owner/repo#^1.2.0"). Nothing
+// in it is GitHub's: another host's entry has the same fields.
+type gitEntry struct {
+	Version string `json:"version"`
+	Repo    string `json:"repo"` // the git URL the tags were listed from
+	Tag     string `json:"tag"`
+	Commit  string `json:"commit"`
+	// URL is where the files are fetched from, and Hash is the h1 hash of
+	// those files (not of the archive's bytes), checked at every fetch.
+	URL  string `json:"url"`
+	Hash string `json:"hash"`
+	// Dependencies are the package's own, from its package.json, resolved
+	// with the app's npm packages.
+	Dependencies map[string]string `json:"dependencies,omitempty"`
+}
+
+// EnableGit lets the client resolve dependencies on git hosts through s.
+func (c *Client) EnableGit(s *ghpkg.Source) { c.git = s }
+
+// gitMarker starts the git section, which udone writes last.
+const gitMarker = ",\n  \"git\": "
+
+// emptyLock is the lock the resolver writes for no requirements.
+const emptyLock = "{\n  \"version\": \"5\"\n}\n"
+
+// splitGitReqs separates the requirements on git hosts from npm's.
+func splitGitReqs(reqs []string) (git, rest []string) {
+	for _, req := range reqs {
+		if _, spec, ok := splitNameAt(req); ok && ghpkg.IsSpec(spec) {
+			git = append(git, req)
+		} else {
+			rest = append(rest, req)
+		}
+	}
+	return git, rest
+}
+
+// splitLock separates js.lock's git section from the rest, which is what the
+// resolver wrote.
+func splitLock(lock []byte) (npmLock []byte, git map[string]gitEntry, err error) {
+	if lock == nil {
+		return nil, nil, nil
+	}
+	text := strings.ReplaceAll(string(lock), "\r\n", "\n")
+	i := strings.Index(text, gitMarker)
+	if i < 0 {
+		return lock, nil, nil
+	}
+	var parsed struct {
+		Git map[string]gitEntry `json:"git"`
+	}
+	if err := json.Unmarshal([]byte(text), &parsed); err != nil {
+		return nil, nil, fmt.Errorf("js.lock: %w", err)
+	}
+	return []byte(text[:i] + "\n}\n"), parsed.Git, nil
+}
+
+// joinLock puts the git section back, last.
+func joinLock(npmLock []byte, git map[string]gitEntry) ([]byte, error) {
+	if len(git) == 0 {
+		return npmLock, nil
+	}
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false) // ">=" in a range stays readable
+	e.SetIndent("  ", "  ")
+	if err := e.Encode(git); err != nil {
+		return nil, err
+	}
+	text := strings.TrimSuffix(string(npmLock), "\n}\n")
+	return []byte(text + gitMarker + strings.TrimSuffix(b.String(), "\n") + "\n}\n"), nil
+}
+
+// resolveGit resolves the requirements on git hosts, from locked where it has
+// them; frozen forbids anything else. It returns their packages, the lock's
+// git section and the npm requirements of their own.
+func (c *Client) resolveGit(ctx context.Context, reqs []string, locked map[string]gitEntry, frozen bool) ([]Package, map[string]gitEntry, []string, error) {
+	if frozen {
+		for _, key := range slices.Sorted(maps.Keys(locked)) {
+			if !slices.Contains(reqs, key) {
+				return nil, nil, nil, fmt.Errorf("js.lock has %s, which package.json does not: run udone tidy", key)
+			}
+		}
+	}
+	section := map[string]gitEntry{}
+	tags := map[string]map[string]string{} // by repository, listed once
+	var packages []Package
+	var npmReqs []string
+	for _, req := range reqs {
+		name, text, _ := splitNameAt(req)
+		entry, ok := locked[req]
+		if !ok && frozen {
+			return nil, nil, nil, fmt.Errorf("js.lock has no %s: run udone tidy", req)
+		}
+		if !ok {
+			if c.git == nil {
+				return nil, nil, nil, fmt.Errorf("%s: dependencies on git hosts are an experiment: add %q to udone.experiments in package.json", req, "packages")
+			}
+			var err error
+			entry, err = c.lockGit(ctx, text, tags)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			c.log.Info("resolved", "package", req, "tag", entry.Tag, "commit", entry.Commit)
+		}
+		section[req] = entry
+		var p Package
+		p.ID, p.Name, p.Version = name+"@"+entry.Version, name, entry.Version
+		p.Dist.Tarball, p.Dist.Integrity = entry.URL, entry.Hash
+		packages = append(packages, p)
+		for _, dep := range slices.Sorted(maps.Keys(entry.Dependencies)) {
+			if ghpkg.IsSpec(entry.Dependencies[dep]) {
+				return nil, nil, nil, fmt.Errorf("%s depends on %s from a git host, which this experiment does not follow", req, dep)
+			}
+			npmReqs = append(npmReqs, dep+"@"+entry.Dependencies[dep])
+		}
+	}
+	return packages, section, npmReqs, nil
+}
+
+// lockGit finds the tag text asks for, fetches the files at its commit and
+// makes their entry.
+func (c *Client) lockGit(ctx context.Context, text string, tags map[string]map[string]string) (gitEntry, error) {
+	spec, err := ghpkg.ParseSpec(text)
+	if err != nil {
+		return gitEntry{}, err
+	}
+	repo, err := c.git.RepoURL(spec)
+	if err != nil {
+		return gitEntry{}, err
+	}
+	if tags[repo] == nil {
+		if tags[repo], err = c.git.Tags(ctx, repo); err != nil {
+			return gitEntry{}, err
+		}
+	}
+	tag, commit, version, err := spec.Pick(tags[repo])
+	if err != nil {
+		return gitEntry{}, err
+	}
+	url, err := c.git.ArchiveURL(spec, commit)
+	if err != nil {
+		return gitEntry{}, err
+	}
+	archive, err := c.git.Get(ctx, url)
+	if err != nil {
+		return gitEntry{}, err
+	}
+	sum, manifest, err := ghpkg.Hash(archive)
+	if err != nil {
+		return gitEntry{}, fmt.Errorf("%s: %w", spec, err)
+	}
+	var m struct {
+		Version      string            `json:"version"`
+		Dependencies map[string]string `json:"dependencies"`
+	}
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		return gitEntry{}, fmt.Errorf("%s: package.json: %w", spec, err)
+	}
+	if m.Version != "" && m.Version != version {
+		c.log.Warn("package.json's version is not the tag's; the tag is the version", "package", spec.String(), "version", m.Version, "tag", tag)
+	}
+	c.keepArchive(sum, archive)
+	return gitEntry{
+		Version: version, Repo: repo, Tag: tag, Commit: commit, URL: url, Hash: sum,
+		Dependencies: m.Dependencies,
+	}, nil
+}
+
+// keepArchive holds an archive tidy fetched, so that Fetch, in the same
+// command, need not fetch it again.
+func (c *Client) keepArchive(sum string, archive []byte) {
+	c.archivesMu.Lock()
+	defer c.archivesMu.Unlock()
+	if c.archives == nil {
+		c.archives = map[string][]byte{}
+	}
+	c.archives[sum] = archive
+}
+
+// fetchGit writes p's files into dir, checked against its hash, ready to be
+// served as an npm package's: see ghpkg.Prepare. The archive is kept in
+// cacheDir/git once it passed.
+func (c *Client) fetchGit(ctx context.Context, cacheDir, dir string, p Package) error {
+	key := sha256.Sum256([]byte(p.Dist.Integrity))
+	file := filepath.Join(cacheDir, "git", hex.EncodeToString(key[:])+".tar.gz")
+	c.archivesMu.Lock()
+	archive, ok := c.archives[p.Dist.Integrity]
+	c.archivesMu.Unlock()
+	cached := false
+	if !ok {
+		var err error
+		if archive, err = os.ReadFile(file); err == nil {
+			cached = true
+		} else if archive, err = c.get(ctx, p.Dist.Tarball, "application/gzip"); err != nil {
+			return err
+		}
+	}
+	sum, err := ghpkg.Unpack(archive, dir)
+	if err != nil {
+		return fmt.Errorf("%s: %w", p.ID, err)
+	}
+	if sum != p.Dist.Integrity {
+		return fmt.Errorf("%s: the files at %s are not those js.lock recorded: got %s, want %s", p.ID, p.Dist.Tarball, sum, p.Dist.Integrity)
+	}
+	if !cached && os.MkdirAll(filepath.Dir(file), 0o755) == nil {
+		keep(file, archive)
+	}
+	problems, err := ghpkg.Check(dir)
+	if err != nil {
+		return fmt.Errorf("%s: %w", p.ID, err)
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%s is not a package udone can use from its source:\n  %s", p.ID, strings.Join(problems, "\n  "))
+	}
+	if err := ghpkg.Prepare(dir); err != nil {
+		return fmt.Errorf("%s: %w", p.ID, err)
+	}
+	return nil
+}
+
+// IsGit reports whether p comes from a git host, as source: dev must then
+// serve it from the cache, as no CDN has it compiled.
+func IsGit(p Package) bool {
+	return strings.HasPrefix(p.Dist.Integrity, "h1:")
+}

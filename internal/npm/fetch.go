@@ -54,6 +54,16 @@ func (c *Client) Fetch(ctx context.Context, cacheDir, pkgDir string, packages []
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	for _, p := range packages {
+		if IsGit(p) {
+			if p.Name == "." || !filepath.IsLocal(p.Name) {
+				return fmt.Errorf("unsafe package name %q", p.Name)
+			}
+			if err := c.fetchGit(ctx, cacheDir, filepath.Join(tmp, filepath.FromSlash(p.Name)), p); err != nil {
+				return err
+			}
+			c.log.Debug("fetched", "package", p.ID)
+			continue
+		}
 		body, err := c.tarball(ctx, tarballDir, p)
 		if err != nil {
 			return err
