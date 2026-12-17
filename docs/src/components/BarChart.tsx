@@ -42,9 +42,16 @@ export interface BarItem {
 /** A series' color: udone's, udone's second variant, or another tool's. */
 export type Tone = "udone" | "udone-alt" | "other";
 
+/**
+ * A series of a grouped chart. With a tone, the series is a tool and its bars
+ * wear that tool's color. Without one, the rows are the tools: each bar wears
+ * its row's color, udone's for a highlighted row, and a striped series is
+ * told apart from a solid one by its stripes.
+ */
 export interface SeriesMeta {
   readonly label: string;
   readonly tone?: Tone;
+  readonly striped?: boolean;
 }
 
 /** A row of a grouped chart: one value, detail and range per series, in order. */
@@ -262,7 +269,7 @@ export function GroupedBarChart(props: {
         <For each={props.series}>
           {(s) => (
             <span class="chart-legend-item">
-              <span class={`chart-swatch ${toneClass(s.tone)}`} />
+              <span class={["chart-swatch", toneClass(s.tone), { "is-striped": Boolean(s.striped) }]} />
               {s.label}
             </span>
           )}
@@ -288,7 +295,11 @@ export function GroupedBarChart(props: {
                     {(s, i) => (
                       <div class="chart-track chart-track-thin">
                         <div
-                          class={["chart-bar", toneClass(s.tone), { "is-zero": (row.values[i()] ?? 0) <= 0 }]}
+                          class={[
+                            "chart-bar",
+                            toneClass(s.tone ?? (row.highlight ? "udone" : "other")),
+                            { "is-striped": Boolean(s.striped), "is-zero": (row.values[i()] ?? 0) <= 0 },
+                          ]}
                           style={{ width: scale().width(row.values[i()] ?? 0) }}
                         />
                         <RangeMark scale={scale()} range={row.ranges?.[i()]} />

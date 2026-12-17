@@ -24,8 +24,8 @@ export default function Large() {
         title={`Dev server start to first page, ${modules} components`}
         cue="Shorter is better"
         series={[
-          { label: "First start", tone: "other" },
-          { label: "Second start", tone: "udone" },
+          { label: "First start" },
+          { label: "Second start", striped: true },
         ]}
         rows={[row("udone", "udone"), row("Vite", "vite")]}
       />

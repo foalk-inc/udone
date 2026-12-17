@@ -683,6 +683,16 @@ td:first-child {
   background: var(--chart-udone-alt);
 }
 
+/* A second series in rows of one tool: its color, striped with the track's. */
+.chart-bar.is-striped,
+.chart-swatch.is-striped {
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 3px,
+    var(--chart-track) 3px 5px
+  );
+}
+
 @media (max-width: 30rem) {
   .chart-row {
     grid-template-columns: minmax(5.2rem, 7rem) minmax(0, 1fr);

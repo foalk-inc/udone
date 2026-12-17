@@ -20,8 +20,8 @@ export default function Playground() {
         title="Browser playground"
         cue="Shorter is better"
         series={[
-          { label: "Cold load", tone: "other" },
-          { label: "Live edit", tone: "udone" },
+          { label: "Cold load" },
+          { label: "Live edit", striped: true },
         ]}
         rows={playground.engines.map((e) => ({
           label: engineNames[e.name] ?? e.name,

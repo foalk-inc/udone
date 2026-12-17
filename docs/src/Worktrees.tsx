@@ -22,8 +22,8 @@ export default function Worktrees() {
         title="New worktree to first page"
         cue="Shorter is better"
         series={[
-          { label: "Warm cache", tone: "udone" },
-          { label: "Cold cache", tone: "other" },
+          { label: "Warm cache" },
+          { label: "Cold cache", striped: true },
         ]}
         rows={tools.map((tool) => {
           const runs = [find("warm", tool), find("cold", tool)];
