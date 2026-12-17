@@ -691,28 +691,33 @@ func clearOut(appDir, outDir string) error {
 	return os.MkdirAll(outDir, 0o755)
 }
 
-// Root-relative URLs in src and href attributes, in double or single quotes
-// and in any case, as importmap.Entries reads them.
-var rootURL = regexp.MustCompile(`(?i)\b(src|href)\s*=\s*(?:"/([^"/][^"]*)"|'/([^'/][^']*)')`)
+// URLs in src and href attributes, in double or single quotes or none and in
+// any case, as importmap.PageEntries reads them.
+var attrURL = regexp.MustCompile(`(?i)\b(src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+))`)
 
-// builtPage inserts head and makes the page's own URLs relative, pointing
-// those of hashed, the entries and style sheets, at the files named by their
-// content.
+// builtPage inserts head and makes the page's own root-relative URLs
+// relative, pointing those of hashed, the entries and style sheets, at the
+// files named by their content, however the page writes them.
 func builtPage(page, head string, hashed map[string]string) (string, error) {
 	if !strings.Contains(page, "<!-- importmap -->") {
 		return "", errors.New(`index.html has no <!-- importmap --> marker; add <!-- importmap --> inside <head>, before any <script type="module">`)
 	}
-	page = rootURL.ReplaceAllStringFunc(page, func(attr string) string {
-		m := rootURL.FindStringSubmatch(attr)
+	page = attrURL.ReplaceAllStringFunc(page, func(attr string) string {
+		m := attrURL.FindStringSubmatch(attr)
 		url, quote := m[2], `"`
 		if m[3] != "" {
 			url, quote = m[3], `'`
+		} else if m[4] != "" {
+			url = m[4]
 		}
-		built, ok := hashed[url]
-		if !ok {
-			built = builtName(url)
+		if file, ok := compat.ResolveURL("index.html", url); ok && hashed[file] != "" {
+			return m[1] + `=` + quote + href(hashed[file]) + quote
 		}
-		return m[1] + `=` + quote + href(built) + quote
+		root, ok := strings.CutPrefix(url, "/")
+		if !ok || root == "" || root[0] == '/' {
+			return attr // relative already, or another origin's
+		}
+		return m[1] + `=` + quote + href(builtName(root)) + quote
 	})
 	return strings.Replace(page, "<!-- importmap -->", head, 1), nil
 }
