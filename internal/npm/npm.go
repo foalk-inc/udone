@@ -28,6 +28,13 @@ import (
 // Registry is the public npm registry.
 const Registry = "https://registry.npmjs.org/"
 
+// GitDist locates a package fetched from a git repository.
+type GitDist struct {
+	Repo   string `json:"repo"`
+	Commit string `json:"commit"`
+	Ref    string `json:"ref,omitempty"`
+}
+
 // Package is one resolved package version.
 type Package struct {
 	ID      string `json:"id"`
@@ -37,6 +44,7 @@ type Package struct {
 		Tarball   string `json:"tarball"`
 		Integrity string `json:"integrity"`
 	} `json:"dist"`
+	Git *GitDist `json:"git,omitempty"`
 }
 
 // resolver answers one JSON request; quick says that it holds no
