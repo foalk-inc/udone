@@ -246,7 +246,7 @@ export default function Home() {
         <p class="kicker">Safe by default</p>
         <h2 id="safe-title" class="section-title">Nothing runs that you did not write</h2>
         <p class="section-lead">Package code runs only in the browser, after the browser checks it.</p>
-        <FeatureGrid items={safety} />
+        <FeatureGrid items={safety} cards />
       </section>
 
       <section class="section oss" aria-labelledby="oss-title">
