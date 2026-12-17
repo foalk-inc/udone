@@ -8,7 +8,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"path"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -117,6 +120,48 @@ func testPage(head, file, run string) string {
 // test's does.
 func (s *server) servesTest(name string) bool {
 	return s.tests != nil && slices.Contains(s.tests.Files, name)
+}
+
+// wrapWorkerPrelude wraps a worker script with an implicit import (or
+// importScripts for classic workers) of the same-origin module named by
+// __udone_prelude on the first line (preserving line numbers). It returns
+// "", nil when __udone_prelude is absent.
+func wrapWorkerPrelude(code string, q url.Values) (string, error) {
+	prelude := q.Get("__udone_prelude")
+	if prelude == "" {
+		return "", nil
+	}
+	if !validPreludePath(prelude) {
+		return "", errors.New("invalid __udone_prelude parameter")
+	}
+	stmt := `import ` + quote(prelude) + `;`
+	if q.Get("__udone_prelude_classic") == "1" {
+		stmt = `importScripts(` + quote(prelude) + `);`
+	}
+	return stmt + code, nil
+}
+
+func validPreludePath(p string) bool {
+	if len(p) > 256 {
+		return false
+	}
+	if !strings.HasPrefix(p, "/src/") && !strings.HasPrefix(p, "/@udone/npm/") {
+		return false
+	}
+	if strings.Contains(p, "..") || path.Clean(p) != p {
+		return false
+	}
+	if !strings.HasSuffix(p, ".js") && !strings.HasSuffix(p, ".mjs") && !strings.HasSuffix(p, ".ts") {
+		return false
+	}
+	for i := range len(p) {
+		c := p[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '.' && c != '_' && c != '/' && c != '@' && c != '+' && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 // failures logs the requests answered with an error, and those abandoned.
