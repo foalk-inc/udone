@@ -40,6 +40,7 @@ udone check             # type errors; -baseline widely also reports newer web f
 - Docs: [docs.udone.dev](https://docs.udone.dev)
 - Try it in the browser: [play.udone.dev](https://play.udone.dev)
 - Roadmap: [udone.dev/milestones](https://udone.dev/milestones)
+- Who uses udone: [ADOPTERS.md](ADOPTERS.md)
 
 ## Contributing
 
