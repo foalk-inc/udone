@@ -8,7 +8,9 @@ package check
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -58,9 +60,11 @@ type Result struct {
 	// knows, in order.
 	Uses []baseline.Use
 	// Needs are the features the app needs though its source does not use
-	// them: import maps, and what Tailwind's output uses with the tailwind
-	// plugin. They count for the browsers the app runs in, not against its
-	// baseline: what udone and Tailwind need is not the app's to change.
+	// them: import maps, what Tailwind's output uses with the tailwind
+	// plugin, and JSON modules when a CommonJS package requires a .json
+	// file. They count for the browsers the app runs in, not against its
+	// baseline: what udone, Tailwind and packages need is not the app's to
+	// change.
 	Needs []baseline.Use
 }
 
@@ -122,6 +126,18 @@ func needs(c Config) ([]baseline.Use, error) {
 			return nil, err
 		}
 		uses = append(uses, tw...)
+	}
+	// Not tidied yet, the app has no record, and no CommonJS file to require JSON.
+	made, err := importmap.Read(filepath.Join(c.AppDir, "js.importmap.json"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if made.RequiresJSON() {
+		modules, err := c.Features.Needs("the commonjs plugin", importmap.JSONModules)
+		if err != nil {
+			return nil, err
+		}
+		uses = append(uses, modules...)
 	}
 	return uses, nil
 }

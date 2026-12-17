@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `packages` experiment now uses canonical host/path names with `"git:<version>"` (such as `"github.com/owner/repo": "git:^0.1.0"`), matching `jsr:`'s `"canonical name": "platform:version"` convention and rejecting aliases whose key does not match the repository's canonical name or `package.json` `"name"`.
 - `build` takes the license comments of the packages, those esbuild calls legal comments (`/*! … */`, `//!`, and comments with `@license` or `@preserve`), out of the files the page loads, and writes them into one file, `udone/licenses.txt`, under the name and version of each package, each once; there is none when no package has any. The page does not load it, so it downloads less: the React counter 0.7 kB less gzipped (77.2 kB to 76.5; Vite: 71.4) and 0.3 kB less with brotli, and the notices still ship with the app. The app's own modules keep none, as before.
 
+### Fixed
+
+- `udone check -browsers` counts JSON modules, which a browser needs from Chrome 123, Firefox 138 and Safari 17.2: when the `commonjs` plugin loads a package's `require` of a `.json` file as one, and in your source, as `import data from "./data.json" with { type: "json" }`, which `-baseline` reports too. It said Firefox 128 for an app whose build Firefox before 138 cannot load. Hovering over `type: "json"` shows its Baseline.
+
 ## [v0.5.0] - 2026-12-18
 
 ### Added

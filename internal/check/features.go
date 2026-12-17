@@ -40,6 +40,12 @@ func features(ctx context.Context, program *compiler.Program, app string, d *bas
 			if ast.IsJsxAttribute(n) {
 				uses = append(uses, jsxStyleUses(d, name, file, text, n)...)
 			}
+			if ast.IsImportAttribute(n) {
+				if s, ok := d.Lookup(importAttributeKey(n)); ok {
+					line, character := scanner.GetECMALineAndUTF16CharacterOfPosition(file, scanner.GetTokenPosOfNode(n.AsImportAttribute().Value, file, false))
+					uses = append(uses, baseline.Use{File: name, Line: line + 1, Col: int(character) + 1, Status: s})
+				}
+			}
 			if ast.IsIdentifier(n) {
 				if s, ok := f.status(n); ok {
 					line, character := scanner.GetECMALineAndUTF16CharacterOfPosition(file, scanner.GetTokenPosOfNode(n, file, false))
@@ -57,13 +63,17 @@ func features(ctx context.Context, program *compiler.Program, app string, d *bas
 
 // FeatureAt returns the status of the feature of the web platform that the
 // identifier at pos in file uses, or that the JSX at pos names, such as the
-// element <dialog> or the CSS of a style attribute, if any, for an editor to
+// element <dialog> or the CSS of a style attribute, or an import's
+// attribute at pos, such as with { type: "json" }, if any, for an editor to
 // show on hover.
 // program is the app's, as Check or a language server builds it; pos is a
 // byte offset into file's text.
 func FeatureAt(ctx context.Context, program *compiler.Program, file *ast.SourceFile, pos int, d *baseline.Data) (baseline.Status, bool) {
 	if s, ok := jsxAt(file, pos, d); ok {
 		return s, true
+	}
+	if token := astnav.GetTokenAtPosition(file, pos); token != nil && token.Parent != nil && ast.IsImportAttribute(token.Parent) {
+		return d.Lookup(importAttributeKey(token.Parent))
 	}
 	id := astnav.GetTouchingPropertyName(file, pos)
 	if id == nil || !ast.IsIdentifier(id) {
@@ -111,6 +121,17 @@ func jsxAt(file *ast.SourceFile, pos int, d *baseline.Data) (baseline.Status, bo
 		}
 	}
 	return baseline.Status{}, false
+}
+
+// importAttributeKey is the key in web-features of what attr, an attribute
+// of a static import or export, asks of the browser, such as JSON modules
+// for with { type: "json" }, or "" for any other attribute.
+func importAttributeKey(attr *ast.Node) string {
+	value := attr.AsImportAttribute().Value
+	if attr.Name() == nil || attr.Name().Text() != "type" || value == nil || !ast.IsStringLiteral(value) {
+		return ""
+	}
+	return "javascript.statements.import.import_attributes.type_" + value.Text()
 }
 
 // isNameByte reports whether c may be part of a name of CSS, such as
