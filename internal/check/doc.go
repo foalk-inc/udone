@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/foalk-inc/udone/internal/tsgo/ast"
@@ -293,7 +294,7 @@ func (d *docWriter) writeDoc(text string, tags []ls.JSDocTagInfo, indent int) {
 	}
 }
 
-func (d *docWriter) signatures(sym *ast.Symbol, kind checker.SignatureKind, decl *ast.Node) []*checker.Signature {
+func (d *docWriter) signatures(sym *ast.Symbol, kind checker.SignatureKind) []*checker.Signature {
 	t := d.valueType(sym)
 	if t == nil {
 		return nil
@@ -344,14 +345,14 @@ func (d *docWriter) symbol(sym *ast.Symbol, displayName string, expand bool, ind
 		d.line(indent, kind+displayName)
 		d.writeDoc(text, tags, indent+1)
 		if expand {
-			d.enumMembers(resolved, decl, loc, indent+1)
+			d.enumMembers(resolved, decl, indent+1)
 		}
 	case resolved.Flags&ast.SymbolFlagsTypeAlias != 0:
 		rhs := d.typeString(d.declaredType(resolved), decl, checker.TypeFormatFlagsInTypeAlias)
 		d.line(indent, "type "+displayName+d.typeParams(decl)+" = "+rhs)
 		d.writeDoc(text, tags, indent+1)
 	case resolved.Flags&ast.SymbolFlagsFunction != 0:
-		sigs := d.signatures(resolved, checker.SignatureKindCall, decl)
+		sigs := d.signatures(resolved, checker.SignatureKindCall)
 		if len(sigs) == 0 {
 			d.line(indent, "function "+displayName+d.typeParams(decl))
 		}
@@ -362,9 +363,9 @@ func (d *docWriter) symbol(sym *ast.Symbol, displayName string, expand bool, ind
 	case resolved.Flags&ast.SymbolFlagsMethod != 0 || isMethodDecl(decl):
 		d.methodMember(resolved, displayName, decl, loc, indent, false)
 	case resolved.Flags&(ast.SymbolFlagsBlockScopedVariable|ast.SymbolFlagsFunctionScopedVariable|ast.SymbolFlagsProperty) != 0:
-		d.valueMember(resolved, displayName, decl, loc, indent, false)
+		d.valueMember(resolved, displayName, decl, indent, false)
 	case resolved.Flags&ast.SymbolFlagsEnumMember != 0:
-		d.line(indent, d.enumMemberLine(resolved, displayName, loc))
+		d.line(indent, d.enumMemberLine(resolved, displayName))
 		d.writeDoc(text, tags, indent+1)
 	case resolved.Flags&(ast.SymbolFlagsNamespaceModule|ast.SymbolFlagsValueModule) != 0:
 		d.line(indent, "namespace "+displayName)
@@ -433,7 +434,7 @@ func (d *docWriter) writeMember(prop *ast.Symbol, loc *ast.Node, indent int, sta
 		d.methodMember(prop, prop.Name, pdecl, loc, indent, static)
 		return
 	}
-	d.valueMember(prop, prop.Name, pdecl, loc, indent, static)
+	d.valueMember(prop, prop.Name, pdecl, indent, static)
 }
 
 func (d *docWriter) nonPublic(decl *ast.Node) bool {
@@ -463,7 +464,7 @@ func (d *docWriter) methodMember(sym *ast.Symbol, name string, decl *ast.Node, l
 	if decl != nil && ast.GetCombinedModifierFlags(decl)&ast.ModifierFlagsAbstract != 0 {
 		prefix = "abstract " + prefix
 	}
-	sigs := d.signatures(sym, checker.SignatureKindCall, decl)
+	sigs := d.signatures(sym, checker.SignatureKindCall)
 	if len(sigs) == 0 {
 		d.line(indent, prefix)
 	} else {
@@ -475,7 +476,7 @@ func (d *docWriter) methodMember(sym *ast.Symbol, name string, decl *ast.Node, l
 	d.writeDoc(text, tags, indent+1)
 }
 
-func (d *docWriter) valueMember(sym *ast.Symbol, name string, decl *ast.Node, loc *ast.Node, indent int, static bool) {
+func (d *docWriter) valueMember(sym *ast.Symbol, name string, decl *ast.Node, indent int, static bool) {
 	var parts []string
 	if isVariableDecl(decl) {
 		switch {
@@ -604,7 +605,7 @@ func closingParen(s string) int {
 	return -1
 }
 
-func (d *docWriter) enumMembers(sym *ast.Symbol, decl, loc *ast.Node, indent int) {
+func (d *docWriter) enumMembers(sym *ast.Symbol, decl *ast.Node, indent int) {
 	var members []*ast.Symbol
 	if decl != nil && decl.Kind == ast.KindEnumDeclaration {
 		byName := map[string]*ast.Symbol{}
@@ -625,17 +626,17 @@ func (d *docWriter) enumMembers(sym *ast.Symbol, decl, loc *ast.Node, indent int
 		sortByName(members)
 	}
 	for _, m := range members {
-		d.enumMember(m, loc, indent)
+		d.enumMember(m, indent)
 	}
 }
 
-func (d *docWriter) enumMember(m *ast.Symbol, loc *ast.Node, indent int) {
-	d.line(indent, d.enumMemberLine(m, m.Name, loc))
+func (d *docWriter) enumMember(m *ast.Symbol, indent int) {
+	d.line(indent, d.enumMemberLine(m, m.Name))
 	text, tags := d.doc(m, nil)
 	d.writeDoc(text, tags, indent+1)
 }
 
-func (d *docWriter) enumMemberLine(m *ast.Symbol, name string, loc *ast.Node) string {
+func (d *docWriter) enumMemberLine(m *ast.Symbol, name string) string {
 	line := name
 	decl := d.firstDecl(m)
 	if decl != nil {
@@ -710,9 +711,5 @@ func (d *docWriter) sigString(sig *checker.Signature, loc *ast.Node) string {
 }
 
 func sortByName(syms []*ast.Symbol) {
-	for i := 1; i < len(syms); i++ {
-		for j := i; j > 0 && syms[j].Name < syms[j-1].Name; j-- {
-			syms[j], syms[j-1] = syms[j-1], syms[j]
-		}
-	}
+	slices.SortFunc(syms, func(a, b *ast.Symbol) int { return strings.Compare(a.Name, b.Name) })
 }

@@ -138,7 +138,6 @@ func doc(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	}
 	text, err := check.Doc(ctx, check.Config{
 		AppDir: env.App, PkgDir: env.Packages, JSXImportSource: env.JSXImportSource,
-		Plugins: env.Plugins,
 	}, set.Arg(0), set.Arg(1))
 	if err != nil {
 		return exitFailed, err

@@ -52,28 +52,19 @@ func (r *uriRemap) inward(path string) (string, bool) {
 	return r.replace(path, r.tree, r.app+"/node_modules")
 }
 
-// uri rewrites a file URI whose file is found by find.
+// uri rewrites a local file URI whose file is found by find.
 func (r *uriRemap) uri(s string, find func(string) (string, bool)) string {
 	u, err := url.Parse(s)
-	if err != nil || !strings.EqualFold(u.Scheme, "file") {
+	if err != nil || !strings.EqualFold(u.Scheme, "file") || u.Host != "" {
 		return s
 	}
 	path := u.Path
-	if u.Host != "" {
-		path = "//" + u.Host + path
-	} else if rest, ok := strings.CutPrefix(path, "/"); ok && len(rest) >= 2 && isLetter(rest[0]) && rest[1] == ':' {
+	if rest, ok := strings.CutPrefix(path, "/"); ok && len(rest) >= 2 && isLetter(rest[0]) && rest[1] == ':' {
 		path = rest // /C:/... is C:/... on Windows
 	}
 	to, ok := find(path)
 	if !ok {
 		return s
-	}
-	if u.Host != "" {
-		rest, ok := strings.CutPrefix(to, "//"+u.Host)
-		if !ok {
-			return s
-		}
-		return "file://" + u.Host + escapedPath(rest)
 	}
 	if len(to) >= 2 && isLetter(to[0]) && to[1] == ':' {
 		to = "/" + to
@@ -89,7 +80,7 @@ func escapedPath(path string) string {
 	return (&url.URL{Path: path}).EscapedPath()
 }
 
-// URIKeys are the fields of the protocol whose string value is a URI. A
+// uriKeys are the fields of the protocol whose string value is a URI. A
 // string anywhere else, such as hover text, is left as it is.
 var uriKeys = map[string]bool{
 	"uri":       true,
