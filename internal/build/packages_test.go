@@ -1,6 +1,7 @@
 package build
 
 import (
+	"context"
 	"maps"
 	"os"
 	"path/filepath"
@@ -160,6 +161,16 @@ func TestJoinESModules(t *testing.T) {
 			imports: map[string]string{"a": "a@1.0.0/index.js"},
 			entry:   `from"./f.js"`,
 		},
+		"an index.js and index.mjs side by side": {
+			codes: map[string]string{
+				"a@1.0.0/index.js":  `import{x}from"./x.js";export const a=x;`,
+				"a@1.0.0/index.mjs": `export const m=1;`,
+				"a@1.0.0/x.js":      `export const x=1;`,
+			},
+			imports: map[string]string{"a": "a@1.0.0/index.js", "a/mjs": "a@1.0.0/index.mjs"},
+			want:    []string{"a@1.0.0/x.js"},
+			entry:   "export",
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -170,7 +181,7 @@ func TestJoinESModules(t *testing.T) {
 				made.Integrity[file] = ""
 			}
 
-			removed, err := joinESModules(codes, made)
+			removed, err := joinESModules(t.Context(), codes, made)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, removed)
@@ -231,7 +242,7 @@ func TestJoinESModules_Barrel(t *testing.T) {
 				made.Integrity[file] = ""
 			}
 
-			removed, err := joinESModules(files, made)
+			removed, err := joinESModules(t.Context(), files, made)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, removed)
@@ -318,4 +329,36 @@ func TestHostFiles_Clash(t *testing.T) {
 	err := hostFiles(&importmap.Map{}, codes)
 
 	assert.ErrorContains(t, err, "would both be written as a/1.0.0/2.0.0/x.js")
+}
+
+// A build that returns early cancels the hosting of its packages, which
+// stops before the work that is left.
+func TestHostPackages_Canceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	made := &importmap.Map{
+		Imports:   map[string]string{"a": "a@1.0.0/index.js"},
+		Integrity: map[string]string{"a@1.0.0/index.js": "sha384-x"},
+	}
+
+	_, err := hostPackages(ctx, t.TempDir(), minifier{}, made)
+
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestJoinESModules_Canceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	codes := map[string][]byte{
+		"a@1.0.0/index.js": []byte(`import{x}from"./x.js";export const a=x;`),
+		"a@1.0.0/x.js":     []byte(`export const x=1;`),
+	}
+	made := &importmap.Map{
+		Imports:   map[string]string{"a": "a@1.0.0/index.js"},
+		Integrity: map[string]string{"a@1.0.0/index.js": "", "a@1.0.0/x.js": ""},
+	}
+
+	_, err := joinESModules(ctx, codes, made)
+
+	assert.ErrorIs(t, err, context.Canceled)
 }

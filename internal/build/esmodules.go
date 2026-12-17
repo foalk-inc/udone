@@ -2,10 +2,12 @@ package build
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -52,7 +54,7 @@ type esImport struct {
 // more than that. So does every file of a package that loads files by a
 // pattern, as import(`./locale/${name}.js`) does: the files it may load are
 // not known, and each must stay at its own URL.
-func joinESModules(codes map[string][]byte, made *importmap.Map) ([]string, error) {
+func joinESModules(ctx context.Context, codes map[string][]byte, made *importmap.Map) ([]string, error) {
 	var files []string
 	for file := range codes {
 		if _, commonJS := made.Requires[file]; !commonJS && isScript(file) {
@@ -140,6 +142,9 @@ func joinESModules(codes map[string][]byte, made *importmap.Map) ([]string, erro
 		joined := modules[module]
 		if len(joined) == 0 {
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		if specifier, ok := wrappers[module]; ok {
 			b := made.Barrels[specifier]
@@ -229,13 +234,19 @@ func relativeFile(made *importmap.Map, importer, specifier string) (string, bool
 func esImports(files []string, codes map[string][]byte, made *importmap.Map) (map[string][]esImport, map[string]bool, error) {
 	var mu sync.Mutex
 	imports := map[string][]esImport{}
+	// Each entry has an output of its own name: by their own, index.js and
+	// index.mjs would both be written as index.js, which esbuild refuses.
+	entries := make([]api.EntryPoint, len(files))
+	for i, file := range files {
+		entries[i] = api.EntryPoint{InputPath: file, OutputPath: strconv.Itoa(i)}
+	}
 	result := api.Build(api.BuildOptions{
-		EntryPoints: files,
-		Bundle:      true,
-		Write:       false,
-		Format:      api.FormatESModule,
-		Outdir:      "out",
-		LogLevel:    api.LogLevelSilent,
+		EntryPointsAdvanced: entries,
+		Bundle:              true,
+		Write:               false,
+		Format:              api.FormatESModule,
+		Outdir:              "out",
+		LogLevel:            api.LogLevelSilent,
 		Plugins: []api.Plugin{{Name: "udone-imports", Setup: func(b api.PluginBuild) {
 			b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				if args.Kind == api.ResolveEntryPoint {

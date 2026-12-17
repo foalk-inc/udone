@@ -284,6 +284,9 @@ func (h *Helper) Close(ctx context.Context) error {
 // code is cached. A request with packuments parses them, which the
 // interpreter does many times slower.
 func (h *Helper) Resolve(ctx context.Context, request []byte, quick bool) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err // before the module is compiled, which takes seconds
+	}
 	var runtime wazero.Runtime
 	var module wazero.CompiledModule
 	if quick && !h.machineCodeCached() {
@@ -345,6 +348,9 @@ func (h *Helper) compileSource(ctx context.Context, name string, source []byte, 
 	}
 	if !utf8.Valid(source) {
 		return "", fmt.Errorf("%s: invalid UTF-8", name)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err // before the module is compiled, which takes seconds
 	}
 	if err := h.load(); err != nil {
 		return "", err

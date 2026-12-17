@@ -94,7 +94,14 @@ func usesFile(app fs.FS, name string, seen map[string]bool) (bool, error) {
 		if !ok || seen[imported] {
 			continue
 		}
-		if info, err := fs.Stat(app, imported); err != nil || info.IsDir() {
+		info, err := fs.Stat(app, imported)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // Tailwind, or the browser, reports it
+		}
+		if err != nil {
+			return false, err
+		}
+		if info.IsDir() {
 			continue // Tailwind, or the browser, reports it
 		}
 		found, err := usesFile(app, imported, seen)
@@ -528,30 +535,35 @@ func (c *Compiler) Watch(ctx context.Context, file string, poll bool, built func
 // prints "Done in" after each build, after the error if it failed; on success
 // the CSS is in output.
 func follow(stderr io.Reader, file, output string, built func(css []byte), failed func(error)) error {
-	lines := bufio.NewScanner(stderr)
+	// Not a bufio.Scanner, which stops at a line too long for it: what
+	// Tailwind prints then fills the pipe, and it waits for a reader.
+	r := bufio.NewReader(stderr)
 	var report []string // what Tailwind said since the last build
-	for lines.Scan() {
-		line := strings.TrimSpace(escapes.ReplaceAllString(lines.Text(), ""))
+	for {
+		raw, err := r.ReadString('\n')
+		line := strings.TrimSpace(escapes.ReplaceAllString(raw, ""))
 		switch {
 		case strings.HasPrefix(line, "Done in "):
 			if len(report) > 0 {
 				failed(fmt.Errorf("tailwindcss %s: %s", file, strings.Join(report, "\n")))
 				report = nil
-				continue
-			}
-			css, err := os.ReadFile(output)
-			if err != nil {
+			} else if css, err := os.ReadFile(output); err != nil {
 				failed(err)
-				continue
+			} else {
+				built(css)
 			}
-			built(css)
 		case line == "" || line == "Error:" || line == "┌" || line == "└" || strings.HasPrefix(line, "≈ tailwindcss"):
 			// the frame of an error, and the banner
 		default:
 			report = append(report, strings.TrimSpace(strings.TrimPrefix(line, "│")))
 		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 	}
-	return lines.Err()
 }
 
 // escapes are the colours Tailwind may print.
@@ -573,6 +585,11 @@ func OpenInBackground(ctx context.Context, o Options) *Opening {
 		op.c, op.err = Open(ctx, o)
 	}()
 	return op
+}
+
+// Wait waits for the background Open to end, as it does once its ctx is done.
+func (op *Opening) Wait() {
+	<-op.done
 }
 
 // Watch waits for the Compiler to be ready, then watches as its Watch does.

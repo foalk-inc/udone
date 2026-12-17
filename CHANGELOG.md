@@ -68,6 +68,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `udone check`, and the type check of `udone dev`, fetch the packages of types, such as `@types/react`, themselves. Before, they reported React's types as missing on a fresh cache.
 - A style sheet of your own, under `src`, may `@import` a package's sheet by its name, as `@import "@fontsource/m-plus-rounded-1c/700.css"`: `tidy` records the sheet at its locked version, with the fonts it refers to, and `dev` and `build` point the `@import` at that file, which `build` hosts. Before, the browser asked for `/src/@fontsource/...`, beside your sheet, and the font never loaded. A CSS module may `@import` a package's sheet the same way: the sheet loads on its own, so its class names stay as the package's markup uses them, not made the module's own. A sheet Tailwind compiles keeps its `@import`s as written.
 - `dev` reloads the page when index.html changes, so a class added there gets its Tailwind style, and an edit to the page shows without reloading it yourself.
+- A `build` that fails leaves `dist` as the last one wrote it. Before, it emptied `dist` first, even when the app's code did not bundle.
+- `build` joins the files of a package that has both an `index.js` and an `index.mjs`. Before, it stopped with esbuild's "Two output files share the same path".
+- With the `tailwind` plugin, `dev` no longer stops getting Tailwind's builds after it prints a line longer than 64 KiB: the page went on waiting for its style sheets.
+- With the `tailwind` plugin, a page that asks for a style sheet before Tailwind's first build of it gets it when `dev` starts Tailwind again to poll, or stops it. Before, the request waited forever.
+- An error in a CSS module that imports Tailwind shows on the page in `dev`, as other errors do. Before, `dev` said nothing until the page was reloaded.
+- `udone check` and `udone env`, and so the editor, work in an app with the `tailwind` plugin that `tidy` has not pinned a Tailwind for: they compile no styles.
 
 ## [v0.4.0] - 2026-12-11
 

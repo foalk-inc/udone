@@ -1,6 +1,7 @@
 package build
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -43,11 +44,14 @@ import (
 //
 // Minifying keeps what esbuild calls legal comments, such as React's
 // @license header. Files that are not JavaScript are copied as they are.
-func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackages, error) {
+func hostPackages(ctx context.Context, pkgDir string, m minifier, made *importmap.Map) (*hostedPackages, error) {
 	files := slices.Sorted(maps.Keys(made.Integrity))
 	codes := make(map[string][]byte, len(files))
 	bodies := map[string][]byte{} // each CommonJS file's code, minified
 	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		treePath, err := importmap.TreePath(file)
 		if err != nil {
 			return nil, fmt.Errorf("package file %s: %w", file, err)
@@ -89,7 +93,7 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 		}
 	}
 	hosted.Barrels = maps.Clone(hosted.Barrels) // joinESModules writes files into wrappers
-	removed, err := joinESModules(codes, hosted)
+	removed, err := joinESModules(ctx, codes, hosted)
 	if err != nil {
 		return nil, err
 	}

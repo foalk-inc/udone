@@ -1585,3 +1585,43 @@ func TestBuiltPage_RootURLs(t *testing.T) {
 		})
 	}
 }
+
+// A build that fails leaves the output of the last one as it was.
+func TestBuild_FailedBuildKeepsOutDir(t *testing.T) {
+	tests := map[string]struct {
+		main     string
+		tampered bool // the package in the cache does not match the record
+		wantErr  string
+	}{
+		"the bundle fails": {
+			main:    `import "greet"; console.log(import.meta.env.VITE_X);`,
+			wantErr: "import.meta.env",
+		},
+		"hosting the packages fails": {
+			main:     `import { file } from "greet"; console.log(file);`,
+			tampered: true,
+			wantErr:  "does not match js.importmap.json",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := testBuildApp(t, map[string]string{
+				"index.html":  `<script type="module" src="/src/main.ts"></script><!-- importmap -->`,
+				"src/main.ts": tt.main,
+				"dist/keep":   "keep",
+			})
+			pkgDir := packageTree(t, app, nil)
+			if tt.tampered {
+				treePath, err := importmap.TreePath("greet@1.0.0/index.js")
+				require.NoError(t, err)
+				apptest.Write(t, filepath.Join(pkgDir, filepath.FromSlash(treePath)), "tampered")
+			}
+			out := filepath.Join(app, "dist")
+
+			_, _, err := Build(t.Context(), jsx.Compiler{ImportSource: "react", Production: true}, nil, app, out, pkgDir, "", importmap.LockID([]byte(testLock)), nil)
+
+			assert.ErrorContains(t, err, tt.wantErr)
+			assert.FileExists(t, filepath.Join(out, "keep"))
+		})
+	}
+}
