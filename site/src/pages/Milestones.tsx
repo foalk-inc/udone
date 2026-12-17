@@ -55,6 +55,7 @@ interface Release {
 // the top. The newest is the "you are here" mark at the start of the road; the
 // two newest are listed under it, with a link to all, and none is a stop.
 const releases: readonly [Release, ...Release[]] = [
+  { version: "0.5.0", date: "2026-12-18" },
   { version: "0.4.0", date: "2026-12-11" },
   { version: "0.3.0", date: "2026-12-10" },
   { version: "0.2.0", date: "2026-12-10" },
@@ -107,45 +108,8 @@ const direction: readonly Principle[] = [
 // plan does.
 const milestones: readonly Milestone[] = [
   {
-    title: "0.5.0",
-    stage: "next",
-    link: issues(1),
-    summary: "Bring your Vite app over as it is.",
-    items: [
-      {
-        name: "Move from Vite in minutes",
-        body:
-          "Your folders, your @/ imports and your dev workflow keep working. A step-by-step guide shows the way.",
-        links: [{ href: "https://docs.udone.dev/from-vite", label: "Guide" }],
-      },
-      {
-        name: "Types everywhere, without Node.js",
-        body:
-          "Type errors in CI with udone check, as you edit in udone dev, and in your editor, plus which browsers support the features you use.",
-      },
-      {
-        name: "CSS the way you write it",
-        body: "Style sheets from packages, @import, and CSS modules, out of the box.",
-      },
-      {
-        name: "A dev server that fits your stack",
-        body: "Proxy API calls to your backend, and keep working offline from the cache.",
-      },
-      {
-        name: "Leaner builds",
-        body: "Ship only what the page uses, and load only the parts of a package your app needs.",
-      },
-      {
-        name: "Upgrading from 0.4",
-        body:
-          "A few setups change: @/ replaces aliases, and the framework is a plugin you turn on. The release notes list each step.",
-        links: [{ href: `${repo}/blob/main/CHANGELOG.md`, label: "Release notes" }],
-      },
-    ],
-  },
-  {
     title: "0.6.0",
-    stage: "building",
+    stage: "next",
     link: issues(2),
     summary: "More of the ecosystem, lighter pages, and the browser as your tool.",
     items: [

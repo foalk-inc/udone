@@ -5,14 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [v0.6.0] - unreleased
-
-### Added
-
-- An experiment is something udone can do that is not settled yet, turned on by its name in `"udone": {"experiments": [...]}` in `package.json`, as Go's `GOEXPERIMENT` does; it may change or go in any release. A name udone does not know is a warning, never an error, as one that udone has since come to do for every app will be. See [Experiments](https://docs.udone.dev/experiments).
-- The `prerender` experiment: `build` writes each page's first render into its HTML, so the page shows as soon as the HTML arrives, before its scripts have run. `build` serves what it wrote, opens `/` in chrome-headless-shell, at a version udone pins and fetches into its cache (or in the Chromium whose DevTools endpoint `UDONE_BROWSER` names), where the app's own router renders it, follows its links to the app's other pages, and renders those too, and the paths `"udone": {"prerender": ["/404"]}` lists, which no link may reach; each goes into `dist/<path>/index.html`, and `/` into `dist/index.html`. The import map, its integrity and the `modulepreload` links are the build's. This is not hydration: React and Preact draw in place of what was written, and for Solid a script of udone's removes it once the app has drawn, so the page never shows empty, but a click or what is typed before the scripts run does nothing. A page that does not render, or every page when there is no browser, is written as without the experiment, with a warning; the build does not fail.
-
 ## [Unreleased]
+
+## [v0.5.0] - 2026-12-18
 
 ### Added
 
@@ -28,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `udone dev` checks the types too, in the background, and prints the type errors whenever they change, as a block headed `type errors now:`, so the block printed last is where the app stands. It prints the browsers that run the app too, as `udone check -browsers` counts them, whenever they change, such as `Runs in Chrome 123, Edge 123, Firefox 120, Safari 17.5`; when it cannot fetch web-features, as offline with an empty cache, it says so once and checks the types alone. The page never waits for it; `-check=false` turns it off.
 - `udone dev` proxies path prefixes to a backend, as Vite's `server.proxy` does: with `"udone": {"proxy": {"/api": "http://127.0.0.1:8080"}}` in `package.json`, a request whose path starts with `/api` goes to that origin, path and query kept, so the app fetches `/api/users` with no CORS in development. The longest prefix wins, WebSocket upgrades pass through, and the backend gets its own `Host` with the page's in `X-Forwarded-Host`. An origin written `"$DEV_API_BASE"` comes from that environment variable, and its prefix is not proxied while the variable is unset. `build` ignores it. A target may be written in Vite's object form too, as `{"target": "http://127.0.0.1:8080", "changeOrigin": true}`, as you would paste it from `vite.config.ts`; `changeOrigin` and `ws` may be `true`, which udone always does, and any other key, such as `rewrite`, is an error that names it.
 - `udone dev` serves the files beside `index.html` that the page refers to as they are, such as `/favicon.svg`. It never serves dotfiles and dot folders such as `.env*` and `.git`, `package.json`, the lockfiles, `js.importmap.json`, `vite.config.*`, or what is in `node_modules` and `dist`, not even through another name a file system takes for one, such as `ENV~1` for `.env` on Windows.
+- An experiment is something udone can do that is not settled yet, turned on by its name in `"udone": {"experiments": [...]}` in `package.json`, as Go's `GOEXPERIMENT` does; it may change or go in any release. A name udone does not know is a warning, never an error, as one that udone has since come to do for every app will be. See [Experiments](https://docs.udone.dev/experiments).
+- The `prerender` experiment: `build` writes each page's first render into its HTML, so the page shows as soon as the HTML arrives, before its scripts have run. `build` serves what it wrote, opens `/` in chrome-headless-shell, at a version udone pins and fetches into its cache (or in the Chromium whose DevTools endpoint `UDONE_BROWSER` names), where the app's own router renders it, follows its links to the app's other pages, and renders those too, and the paths `"udone": {"prerender": ["/404"]}` lists, which no link may reach; each goes into `dist/<path>/index.html`, and `/` into `dist/index.html`. The import map, its integrity and the `modulepreload` links are the build's. This is not hydration: React and Preact draw in place of what was written, and for Solid a script of udone's removes it once the app has drawn, so the page never shows empty, but a click or what is typed before the scripts run does nothing. A page that does not render, or every page when there is no browser, is written as without the experiment, with a warning; the build does not fail.
 
 ### Changed
 

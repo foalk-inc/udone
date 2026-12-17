@@ -317,8 +317,8 @@ export function LoadChart(props: { readonly report: BuildReport }) {
       </p>
 
       <Show when={paint().length > 0 || interactive().length > 0}>
-        <h4 data-since="0.6.0">Content first, then clicks</h4>
-        <p data-since="0.6.0">
+        <h4 data-since="0.5.0">Content first, then clicks</h4>
+        <p data-since="0.5.0">
           First content above waits for the page's scripts. With the{" "}
           <a href="/experiments">prerender experiment</a>, udone also writes the page's first
           render into its HTML, which shows before the scripts have run; the browser's largest
