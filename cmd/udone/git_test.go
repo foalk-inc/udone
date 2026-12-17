@@ -215,6 +215,44 @@ func TestGitDependency_Gated(t *testing.T) {
 	assert.Contains(t, stderr, "set UDONE_EXPERIMENTAL=1")
 }
 
+// TestCheck_PackageWithoutLock verifies that a zero-dependency package with
+// "exports" can run udone check and udone env without a js.lock, while a
+// zero-dependency app (no "exports") still requires js.lock.
+func TestCheck_PackageWithoutLock(t *testing.T) {
+	t.Setenv("UDONE_EXPERIMENTAL", "1")
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	t.Setenv("UDONELS", exe)
+	t.Setenv("UDONE_TEST_UDONELS_EXIT", "0")
+	wasmFile := filepath.Join(t.TempDir(), "unused.wasm")
+	require.NoError(t, os.WriteFile(wasmFile, []byte("\x00asm\x01\x00\x00\x00"), 0o644))
+	t.Setenv("UDONE_WASM", wasmFile)
+
+	pkg := apptest.App(t, map[string]string{
+		"package.json": `{"name": "synctest", "type": "module", "exports": "./src/index.ts"}`,
+		"src/index.ts": "export const answer = 42;\n",
+	})
+	assert.Equal(t, 0, cli([]string{"check", "-cache", t.TempDir(), pkg}), "check on zero-dep package without js.lock")
+	assert.Equal(t, 0, cli([]string{"env", "-cache", t.TempDir(), pkg}), "env on zero-dep package without js.lock")
+
+	brokenPkg := apptest.App(t, map[string]string{
+		"package.json": `{"name": "broken", "type": "module", "exports": "./src/missing.ts"}`,
+		"src/index.ts": "export const answer = 42;\n",
+	})
+	assert.Equal(t, 1, cli([]string{"check", "-cache", t.TempDir(), brokenPkg}), "check reports broken export without js.lock")
+
+	app := apptest.App(t, map[string]string{
+		"package.json": `{"name": "app"}`,
+		"src/main.ts":  "console.log(1);\n",
+	})
+	stderr := captureStderr(t, func() {
+		// Without "exports", check does not take the package bypass and reaches
+		// the (dummy) WASM resolver.
+		assert.Equal(t, 1, cli([]string{"check", "-cache", t.TempDir(), app}), "app without exports does not take package bypass")
+	})
+	assert.NotEmpty(t, stderr)
+}
+
 type built struct{ code, integrity string }
 
 var (

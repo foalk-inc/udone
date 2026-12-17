@@ -444,6 +444,11 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			return errReported
 		}
 	}
+	// A zero-dependency package has no js.lock of its own; let check and env
+	// answer from an empty lock in Go without invoking the WASM resolver.
+	if locked == nil && len(declared.Reqs()) == 0 && (cfg.command == "check" || cfg.command == "env") && experimental() && declaresExports(content) {
+		locked = []byte("{\n  \"version\": \"5\"\n}\n")
+	}
 	// From the plugins, which tidy leaves as they are.
 	runtime, err := importmap.Runtime(declared.Udone.Plugins)
 	if err != nil {
