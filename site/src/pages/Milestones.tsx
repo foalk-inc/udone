@@ -217,12 +217,12 @@ const milestones: readonly Milestone[] = [
       {
         name: "Ship your own packages",
         body:
-          "Tag a version and udone makes the release, ready for other udone apps, and for npm and JSR if you want them.",
+          "Push a tag and that is the release, as in Go. Other udone apps use it from GitHub, with a hash of its files in js.lock.",
         links: [{ href: `${repo}/discussions/375`, label: "Discussion" }],
       },
       {
         name: "Check a package before it ships",
-        body: "Catch broken exports, missing types and files that won't ship, with any build tool.",
+        body: "udone check on a package catches exports that point at nothing, CommonJS and undeclared dependencies before you tag.",
         links: [{ href: `${repo}/issues/377`, label: "Issue" }],
       },
     ],
