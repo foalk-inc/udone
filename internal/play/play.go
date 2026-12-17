@@ -144,7 +144,9 @@ func (b *Builder) Build(ctx context.Context, req Request) Response {
 		return fail(err.Error())
 	}
 
-	m, nodeEnv := selectMap(rec)
+	// The development map, as the dev server's, whose packages have the hot
+	// reload of each framework that has one.
+	m, nodeEnv := &rec.Map, "development"
 	names := slices.Sorted(maps.Keys(files))
 	mappable := make(map[string]bool, len(names))
 	for _, name := range names {
@@ -376,12 +378,6 @@ func loadRecord(framework string) (importmap.Record, error) {
 		return importmap.Record{}, fmt.Errorf("parse importmap for %s: %w", framework, err)
 	}
 	return rec, nil
-}
-
-// selectMap is the development map, as the dev server's, whose packages have
-// the hot reload of each framework that has one.
-func selectMap(rec importmap.Record) (*importmap.Map, string) {
-	return &rec.Map, "development"
 }
 
 func compileFile(ctx context.Context, framework, name, src string, precompiled map[string]string) (string, error) {
