@@ -695,51 +695,19 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			fmt.Println(leftOutNote(leftOut))
 		}
 		return nil
-	case "test":
-		files, err := testrun.Find(appDir)
-		if err != nil {
-			return err
-		}
-		if len(files) == 0 {
-			fmt.Println("no test files: tests are the files below src named as a_test.ts, a.test.tsx or a.spec.ts")
-			return nil
-		}
-		pkgDir := treeDir(cacheDir, lockID)
-		// Left nil, not a nil pointer, without the plugin.
-		var watched interface {
-			Watch(ctx context.Context, file string, poll bool, built func(css []byte), failed func(error)) error
-		}
-		if pin != nil {
-			// Tailwind reads the packages' style sheets.
-			if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
+	case "test", "shot":
+		var files []string
+		if cfg.command == "test" {
+			if files, err = testrun.Find(appDir); err != nil {
 				return err
 			}
-			// The page and its modules load meanwhile; only the style sheets
-			// wait. A download still going when the tests end is stopped.
-			openCtx, cancelOpen := context.WithCancel(ctx)
-			opening := tailwind.OpenInBackground(openCtx, tailwindOptions(pkgDir))
-			defer opening.Wait()
-			defer cancelOpen()
-			watched = opening
+			if len(files) == 0 {
+				fmt.Println("no test files: tests are the files below src named as a_test.ts, a.test.tsx or a.spec.ts")
+				return nil
+			}
 		}
-		// The server's own log: only what goes wrong, such as a module that
-		// does not compile.
-		quiet := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-		b, err := browserOptions("test", cacheDir)
-		if err != nil {
-			return err
-		}
-		return testrun.Run(ctx, testrun.Options{
-			Dev: dev.Options{
-				Compiler: development, Production: production, Styles: watched, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir,
-				PkgDir: pkgDir, LockID: lockID, Packages: packages, Declared: declared, Log: quiet,
-			},
-			Files: files, Run: cfg.run, Browser: b, Timeout: cfg.timeout, Parallel: cfg.parallel, Verbose: cfg.verbose,
-			Out: os.Stdout, Log: os.Stderr,
-		})
-	case "shot":
 		// Every package from the cache, so that the page loads nothing from
-		// the CDN.
+		// the CDN, and Tailwind reads the packages' style sheets.
 		pkgDir := treeDir(cacheDir, lockID)
 		if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 			return err
@@ -750,19 +718,30 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 		if pin != nil {
 			// The page and its modules load meanwhile; only the style sheets
-			// wait. A download still going when the shots are taken is stopped.
+			// wait. A download still going when the browser is done is stopped.
 			openCtx, cancelOpen := context.WithCancel(ctx)
 			opening := tailwind.OpenInBackground(openCtx, tailwindOptions(pkgDir))
 			defer opening.Wait()
 			defer cancelOpen()
 			watched = opening
 		}
-		return shoot(ctx, cfg, appDir, cacheDir, &dev.Options{
+		served := dev.Options{
 			Compiler: development, Production: production, Styles: watched, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir,
 			PkgDir: pkgDir, LockID: lockID, Packages: packages, Declared: declared,
 			// The server's own log: only what goes wrong, such as a module
 			// that does not compile.
 			Log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
+		}
+		if cfg.command == "shot" {
+			return shoot(ctx, cfg, appDir, cacheDir, &served)
+		}
+		b, err := browserOptions("test", cacheDir)
+		if err != nil {
+			return err
+		}
+		return testrun.Run(ctx, testrun.Options{
+			Dev: served, Files: files, Run: cfg.run, Browser: b, Timeout: cfg.timeout, Parallel: cfg.parallel, Verbose: cfg.verbose,
+			Out: os.Stdout, Log: os.Stderr,
 		})
 	case "dev":
 		pkgDir := treeDir(cacheDir, lockID)
