@@ -111,3 +111,18 @@ func (m Manifest) Declares(name string) bool {
 	_, dev := m.DevDependencies[name]
 	return dependency || dev
 }
+
+// DeclaredPackage returns the declared dependency name that specifier imports
+// (exact match or "<name>/..." subpath), choosing the longest match when
+// nested.
+func (m Manifest) DeclaredPackage(specifier string) (string, bool) {
+	best := ""
+	for _, deps := range []map[string]string{m.Dependencies, m.DevDependencies} {
+		for name := range deps {
+			if (specifier == name || strings.HasPrefix(specifier, name+"/")) && len(name) > len(best) {
+				best = name
+			}
+		}
+	}
+	return best, best != ""
+}
