@@ -187,6 +187,35 @@ func TestBuild_ThroughALink(t *testing.T) {
 	assert.Contains(t, main, "*2", "util.ts is bundled into main")
 }
 
+// An -out that is a link into the app is replaced, not emptied where it
+// leads: there, it would delete the app's own files.
+func TestBuild_OutIsALink(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":      testPage,
+		"src/main.tsx":    `console.log(1);`,
+		"public/keep.txt": "mine",
+	})
+	out := filepath.Join(app, "dist")
+	if err := os.Symlink(filepath.Join(app, "public"), out); err != nil {
+		t.Skip("cannot make a link here:", err)
+	}
+	made, err := importmap.Read(filepath.Join(app, "js.importmap.json"))
+	require.NoError(t, err)
+
+	_, _, err = Build(ctx, jsx.Compiler{ImportSource: "react", Production: true}, nil, app, out, packageTree(t, app, nil), "", made.Lock, made.Plugins)
+
+	require.NoError(t, err)
+	kept, err := os.ReadFile(filepath.Join(app, "public", "keep.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "mine", string(kept))
+	fi, err := os.Lstat(out)
+	require.NoError(t, err)
+	assert.True(t, fi.IsDir(), "dist is a directory of its own")
+	assert.FileExists(t, filepath.Join(out, "index.html"))
+}
+
 // React's JSX the bundle compiles itself, but for the modules it rewrites.
 func TestBuild_React(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
