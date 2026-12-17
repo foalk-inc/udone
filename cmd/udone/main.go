@@ -516,7 +516,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
 	}
 	if experiments.On(experiment.Packages) {
-		client.EnableGit(ghpkg.NewSource(gitHub()))
+		client.EnableGit(ghpkg.NewSource(gitHosts(), nil))
 	}
 	isPkg := experiments.On(experiment.Packages) && declaresExports(content)
 	// A package's own shape first: what would keep an app from using it.
@@ -891,15 +891,21 @@ func prerenderPages(ctx context.Context, outDir, cacheDir, runtime string, paths
 
 // gitHub is github.com, or, for tests, what UDONE_GITHUB_GIT (the git
 // server) and UDONE_GITHUB_ARCHIVE (the archives) point at.
-func gitHub() ghpkg.GitHub {
-	g := ghpkg.DefaultGitHub
+// gitHosts maps hostnames to base URLs for tests via UDONE_GIT_HOSTS
+// ("host=url,host2=url2") or UDONE_GITHUB_GIT.
+func gitHosts() map[string]string {
+	hosts := map[string]string{}
 	if v := os.Getenv("UDONE_GITHUB_GIT"); v != "" {
-		g.GitBase = v
+		hosts["github.com"] = v
 	}
-	if v := os.Getenv("UDONE_GITHUB_ARCHIVE"); v != "" {
-		g.ArchiveBase = v
+	if v := os.Getenv("UDONE_GIT_HOSTS"); v != "" {
+		for entry := range strings.SplitSeq(v, ",") {
+			if host, base, ok := strings.Cut(entry, "="); ok && host != "" && base != "" {
+				hosts[host] = base
+			}
+		}
 	}
-	return g
+	return hosts
 }
 
 // declaresExports reports whether package.json has "exports", as a package

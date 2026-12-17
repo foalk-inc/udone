@@ -106,7 +106,9 @@ export default function Experiments() {
         With <code>packages</code> in <code>udone.experiments</code>, an app can depend on an
         ESM package straight from a git tag, using its canonical host/path name:{" "}
         <code>"github.com/owner/repo": "git:^0.1.0"</code>, without publishing to npm.{" "}
-        <code>udone tidy</code> resolves the tag over git smart HTTP and records the commit and an{" "}
+        <code>udone tidy</code> resolves the tag and fetches the files over git smart HTTP (
+        <code>git-upload-pack</code>) from any HTTPS git host (GitHub, GitLab, Codeberg, or
+        self-hosted) and records the commit and an{" "}
         <code>h1:</code> hash of the extracted files in <code>js.lock</code>; <code>dev</code>{" "}
         and <code>build</code> compile its TypeScript on unpack while <code>udone check</code>{" "}
         reads its types from source. Running <code>udone check</code> in a package whose{" "}
