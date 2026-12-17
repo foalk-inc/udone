@@ -3,6 +3,7 @@ package importmap_test
 import (
 	"context"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -866,6 +867,31 @@ func TestTreePath_Validation(t *testing.T) {
 	}
 }
 
+func TestRecord_RequiresJSON(t *testing.T) {
+	tests := map[string]struct {
+		record importmap.Record
+		want   bool
+	}{
+		"no CommonJS": {},
+		"CommonJS that requires scripts only": {
+			record: importmap.Record{Map: importmap.Map{Requires: map[string]map[string]string{"a@1.0.0/index.js": {"./b": "a@1.0.0/b.js"}}}},
+		},
+		"CommonJS that requires a .json file, in dev": {
+			record: importmap.Record{Map: importmap.Map{Requires: map[string]map[string]string{"a@1.0.0/index.js": {"./data.json": "a@1.0.0/data.json"}}}},
+			want:   true,
+		},
+		"CommonJS that requires a .json file, in the build": {
+			record: importmap.Record{Production: importmap.Map{Requires: map[string]map[string]string{"a@1.0.0/index.js": {"./data": "a@1.0.0/data.json"}}}},
+			want:   true,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.record.RequiresJSON())
+		})
+	}
+}
+
 func TestMap_Head_Tests(t *testing.T) {
 	made := importmap.Map{Imports: map[string]string{}, Tests: true}
 
@@ -873,4 +899,55 @@ func TestMap_Head_Tests(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Contains(t, got, `"udone:test":"/@udone/test.js"`)
+}
+
+type fakeSourceCompiler struct{}
+
+func (fakeSourceCompiler) Compile(_ context.Context, _ string, source []byte) (string, error) {
+	return string(source), nil
+}
+
+func TestMake_MultiSegmentGitPackage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tree := t.TempDir()
+	pkgDir := filepath.Join(tree, "github.com", "acme", "greet")
+	require.NoError(t, os.MkdirAll(filepath.Join(pkgDir, "src"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(pkgDir, "package.json"), []byte(`{
+  "name": "github.com/acme/greet",
+  "version": "1.0.0",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.js",
+    "./format": "./src/format.js"
+  }
+}`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(pkgDir, "src", "index.js"), []byte(`export { greet } from "./greet.js";`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(pkgDir, "src", "greet.js"), []byte(`export const greet = (s) => "hi " + s;`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(pkgDir, "src", "format.js"), []byte(`export const shout = (s) => s.toUpperCase();`), 0o644))
+
+	app := apptest.App(t, map[string]string{
+		"index.html": mainPage,
+		"src/main.tsx": `import { greet } from "github.com/acme/greet";
+import { shout } from "github.com/acme/greet/format";
+console.log(greet("a"), shout("b"));
+`,
+	})
+	gitPkg := npm.Package{
+		ID:      "github.com/acme/greet@1.0.0",
+		Name:    "github.com/acme/greet",
+		Version: "1.0.0",
+	}
+	gitPkg.Dist.Integrity = "h1:test"
+	pkgs := []npm.Package{gitPkg}
+
+	made, err := importmap.Make(ctx, fakeSourceCompiler{}, fakeSourceCompiler{}, app, tree, pkgs, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, "github.com/acme/greet@1.0.0/src/index.js", made.Imports["github.com/acme/greet"])
+	assert.Equal(t, "github.com/acme/greet@1.0.0/src/format.js", made.Imports["github.com/acme/greet/format"])
+	assert.Contains(t, made.Barrels, "github.com/acme/greet")
+	assert.Contains(t, made.Integrity, "github.com/acme/greet@1.0.0/src/greet.js")
+	assert.Contains(t, made.Integrity, "github.com/acme/greet@1.0.0/src/format.js")
 }
