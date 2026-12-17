@@ -32,17 +32,19 @@ type fakeGitHost struct {
 	mu      sync.Mutex
 	tags    map[string]string            // tag to commit
 	commits map[string]map[string]string // commit to files
-	served  []string                     // the paths asked for
 }
+
+var _ http.Handler = (*fakeGitHost)(nil)
 
 func (f *fakeGitHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.served = append(f.served, r.URL.Path)
 	switch {
 	case r.URL.Path == "/acme/greet.git/info/refs" && r.URL.Query().Get("service") == "git-upload-pack":
 		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
-		_, _ = w.Write(advertisement(f.tags))
+		if _, err := w.Write(advertisement(f.tags)); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	case strings.HasPrefix(r.URL.Path, "/archive/acme/greet/tar.gz/"):
 		commit := strings.TrimPrefix(r.URL.Path, "/archive/acme/greet/tar.gz/")
 		files, ok := f.commits[commit]
@@ -50,7 +52,14 @@ func (f *fakeGitHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = w.Write(archiveOf("greet-"+commit, files))
+		data, err := archiveOf("greet-"+commit, files)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if _, err := w.Write(data); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	default:
 		http.NotFound(w, r)
 	}
@@ -59,6 +68,9 @@ func (f *fakeGitHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (f *fakeGitHost) setFiles(commit string, files map[string]string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.commits == nil {
+		f.commits = map[string]map[string]string{}
+	}
 	f.commits[commit] = files
 }
 
@@ -78,19 +90,31 @@ func advertisement(tags map[string]string) []byte {
 	return []byte(b.String())
 }
 
-func archiveOf(top string, files map[string]string) []byte {
+func archiveOf(top string, files map[string]string) ([]byte, error) {
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(zw)
-	_ = tw.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": top}})
-	_ = tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: top + "/", Mode: 0o755})
-	for _, name := range slices.Sorted(maps.Keys(files)) {
-		_ = tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: top + "/" + name, Mode: 0o644, Size: int64(len(files[name]))})
-		_, _ = tw.Write([]byte(files[name]))
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": top}}); err != nil {
+		return nil, err
 	}
-	_ = tw.Close()
-	_ = zw.Close()
-	return buf.Bytes()
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: top + "/", Mode: 0o755}); err != nil {
+		return nil, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: top + "/" + name, Mode: 0o644, Size: int64(len(files[name]))}); err != nil {
+			return nil, err
+		}
+		if _, err := tw.Write([]byte(files[name])); err != nil {
+			return nil, err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return nil, err
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // greetAt is the package at a version: TypeScript, imports without and with
@@ -154,7 +178,9 @@ func TestGitDependency(t *testing.T) {
 
 	require.Equal(t, 0, cli([]string{"tidy", "-cache", cache, app}), "tidy")
 
-	wantHash, _, err := ghpkg.Hash(archiveOf("anything", greetAt("1.1.0")))
+	wantArchive, err := archiveOf("anything", greetAt("1.1.0"))
+	require.NoError(t, err)
+	wantHash, _, err := ghpkg.Hash(wantArchive)
 	require.NoError(t, err)
 	lock, err := os.ReadFile(filepath.Join(app, "js.lock"))
 	require.NoError(t, err)
@@ -226,32 +252,63 @@ func TestCheck_PackageWithoutLock(t *testing.T) {
 	require.NoError(t, os.WriteFile(wasmFile, []byte("\x00asm\x01\x00\x00\x00"), 0o644))
 	t.Setenv("UDONE_WASM", wasmFile)
 
-	pkg := apptest.App(t, map[string]string{
-		"package.json": `{"name": "synctest", "type": "module", "udone": {"experiments": ["packages"]}, "exports": "./src/index.ts"}`,
-		"src/index.ts": "export const answer = 42;\n",
-	})
-	assert.Equal(t, 0, cli([]string{"check", "-cache", t.TempDir(), pkg}), "check on zero-dep package without js.lock")
-	assert.Equal(t, 0, cli([]string{"env", "-cache", t.TempDir(), pkg}), "env on zero-dep package without js.lock")
-
-	brokenPkg := apptest.App(t, map[string]string{
-		"package.json": `{"name": "broken", "type": "module", "udone": {"experiments": ["packages"]}, "exports": "./src/missing.ts"}`,
-		"src/index.ts": "export const answer = 42;\n",
-	})
-	stdout := captureOutput(t, &os.Stdout, func() {
-		assert.Equal(t, 1, cli([]string{"check", "-cache", t.TempDir(), brokenPkg}), "check reports broken export without js.lock")
-	})
-	assert.Contains(t, stdout, "is not a file of the package")
-
-	app := apptest.App(t, map[string]string{
-		"package.json": `{"name": "app"}`,
-		"src/main.ts":  "console.log(1);\n",
-	})
-	stderr := captureStderr(t, func() {
-		// Without "exports", check does not take the package bypass and reaches
-		// the (dummy) WASM resolver.
-		assert.Equal(t, 1, cli([]string{"check", "-cache", t.TempDir(), app}), "app without exports does not take package bypass")
-	})
-	assert.NotEmpty(t, stderr)
+	tests := map[string]struct {
+		files      map[string]string
+		command    string
+		wantExit   int
+		wantStdout string
+		wantStderr bool
+	}{
+		"zero-dep package check": {
+			files: map[string]string{
+				"package.json": `{"name": "synctest", "type": "module", "udone": {"experiments": ["packages"]}, "exports": "./src/index.ts"}`,
+				"src/index.ts": "export const answer = 42;\n",
+			},
+			command: "check",
+		},
+		"zero-dep package env": {
+			files: map[string]string{
+				"package.json": `{"name": "synctest", "type": "module", "udone": {"experiments": ["packages"]}, "exports": "./src/index.ts"}`,
+				"src/index.ts": "export const answer = 42;\n",
+			},
+			command: "env",
+		},
+		"broken export": {
+			files: map[string]string{
+				"package.json": `{"name": "broken", "type": "module", "udone": {"experiments": ["packages"]}, "exports": "./src/missing.ts"}`,
+				"src/index.ts": "export const answer = 42;\n",
+			},
+			command:    "check",
+			wantExit:   1,
+			wantStdout: "is not a file of the package",
+		},
+		"app without exports": {
+			files: map[string]string{
+				"package.json": `{"name": "app"}`,
+				"src/main.ts":  "console.log(1);\n",
+			},
+			command:    "check",
+			wantExit:   1,
+			wantStderr: true,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := apptest.App(t, tt.files)
+			var stdout, stderr string
+			stdout = captureOutput(t, &os.Stdout, func() {
+				stderr = captureStderr(t, func() {
+					assert.Equal(t, tt.wantExit, cli([]string{tt.command, "-cache", t.TempDir(), dir}))
+				})
+			})
+			if tt.wantStdout != "" {
+				assert.Contains(t, stdout, tt.wantStdout)
+			}
+			if tt.wantStderr {
+				assert.NotEmpty(t, stderr)
+			}
+		})
+	}
 }
 
 type built struct{ code, integrity string }
@@ -263,18 +320,18 @@ var (
 
 // builtModule reads the import map of the built page, the file it maps
 // specifier to, and the integrity the page preloads it with.
-func builtModule(t *testing.T, out, page, specifier string) built {
-	t.Helper()
+func builtModule(tb testing.TB, out, page, specifier string) built {
+	tb.Helper()
 	m := importMapScript.FindStringSubmatch(page)
-	require.NotNil(t, m, "an import map in %s", page)
+	require.NotNil(tb, m, "an import map in %s", page)
 	var parsed struct {
 		Imports map[string]string `json:"imports"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(m[1]), &parsed))
+	require.NoError(tb, json.Unmarshal([]byte(m[1]), &parsed))
 	url, ok := parsed.Imports[specifier]
-	require.True(t, ok, "%s in %v", specifier, parsed.Imports)
+	require.True(tb, ok, "%s in %v", specifier, parsed.Imports)
 	code, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(strings.TrimPrefix(url, "./"))))
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	b := built{code: string(code)}
 	for _, l := range preload.FindAllStringSubmatch(page, -1) {
 		if l[1] == url {
@@ -285,26 +342,32 @@ func builtModule(t *testing.T, out, page, specifier string) built {
 }
 
 // captureStderr returns what f writes to os.Stderr.
-func captureStderr(t *testing.T, f func()) string {
-	t.Helper()
-	return captureOutput(t, &os.Stderr, f)
+func captureStderr(tb testing.TB, f func()) string {
+	tb.Helper()
+	return captureOutput(tb, &os.Stderr, f)
 }
 
 // captureOutput returns what f writes to *target (os.Stdout or os.Stderr).
-func captureOutput(t *testing.T, target **os.File, f func()) string {
-	t.Helper()
+func captureOutput(tb testing.TB, target **os.File, f func()) string {
+	tb.Helper()
 	r, w, err := os.Pipe()
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	old := *target
 	*target = w
-	done := make(chan string)
+	type readResult struct {
+		text string
+		err  error
+	}
+	done := make(chan readResult, 1)
 	go func() {
 		var b bytes.Buffer
-		_, _ = b.ReadFrom(r)
-		done <- b.String()
+		_, err := b.ReadFrom(r)
+		done <- readResult{text: b.String(), err: err}
 	}()
 	defer func() { *target = old }()
 	f()
-	require.NoError(t, w.Close())
-	return <-done
+	require.NoError(tb, w.Close())
+	res := <-done
+	require.NoError(tb, res.err)
+	return res.text
 }

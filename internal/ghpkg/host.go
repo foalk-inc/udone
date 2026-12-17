@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,14 +13,16 @@ import (
 	"time"
 )
 
-// Host is where a shorthand such as "github:" points. Listing the tags is
+// host is where a shorthand such as "github:" points. Listing the tags is
 // git's and the same everywhere; only the archive of a commit is the host's.
-type Host interface {
+type host interface {
 	// Repo is the repository's git URL, which info/refs is below.
 	Repo(owner, repo string) string
 	// Archive is the URL of a gzipped tar of the files at commit.
 	Archive(owner, repo, commit string) string
 }
+
+var _ host = GitHub{}
 
 // GitHub is github.com, or what its fields point at instead, in tests.
 type GitHub struct {
@@ -30,6 +33,7 @@ type GitHub struct {
 // DefaultGitHub is the real one.
 var DefaultGitHub = GitHub{GitBase: "https://github.com", ArchiveBase: "https://codeload.github.com"}
 
+// Repo returns the git URL of owner/repo.
 func (g GitHub) Repo(owner, repo string) string {
 	return strings.TrimSuffix(g.GitBase, "/") + "/" + owner + "/" + repo + ".git"
 }
@@ -41,24 +45,24 @@ func (g GitHub) Archive(owner, repo, commit string) string {
 	return strings.TrimSuffix(g.ArchiveBase, "/") + "/" + owner + "/" + repo + "/tar.gz/" + commit
 }
 
-// knownHosts are the shorthands ParseSpec takes.
-var knownHosts = map[string]bool{"github": true}
+// isKnownHost reports whether name is a shorthand ParseSpec accepts.
+func isKnownHost(name string) bool { return name == "github" }
 
 // Source fetches from the hosts.
 type Source struct {
-	hosts map[string]Host
+	hosts map[string]host
 	http  *http.Client
 }
 
 // NewSource returns a source that reaches github: through g.
 func NewSource(g GitHub) *Source {
 	return &Source{
-		hosts: map[string]Host{"github": g},
+		hosts: map[string]host{"github": g},
 		http:  &http.Client{Timeout: 2 * time.Minute},
 	}
 }
 
-func (s *Source) host(spec Spec) (Host, error) {
+func (s *Source) host(spec Spec) (host, error) {
 	h, ok := s.hosts[spec.Host]
 	if !ok {
 		return nil, fmt.Errorf("%s: no host %q", spec, spec.Host)
@@ -104,7 +108,7 @@ func parseRefs(body []byte) (map[string]string, error) {
 	r := bufio.NewReader(bytes.NewReader(body))
 	for {
 		head := make([]byte, 4)
-		if _, err := io.ReadFull(r, head); err == io.EOF {
+		if _, err := io.ReadFull(r, head); errors.Is(err, io.EOF) {
 			return tags, nil
 		} else if err != nil {
 			return nil, fmt.Errorf("info/refs: %w", err)
@@ -145,7 +149,7 @@ func parseRefs(body []byte) (map[string]string, error) {
 }
 
 // Get returns url's body, following redirects.
-func (s *Source) Get(ctx context.Context, url string) ([]byte, error) {
+func (s *Source) Get(ctx context.Context, url string) (body []byte, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -154,11 +158,11 @@ func (s *Source) Get(ctx context.Context, url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = res.Body.Close() }()
+	defer func() { err = errors.Join(err, res.Body.Close()) }()
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GET %s: %s", url, res.Status)
 	}
-	body, err := io.ReadAll(io.LimitReader(res.Body, maxArchive+1))
+	body, err = io.ReadAll(io.LimitReader(res.Body, maxArchive+1))
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", url, err)
 	}
