@@ -395,3 +395,29 @@ func TestFollow_LongLine(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"failed", "built .ok{}"}, got)
 }
+
+func TestImportURLs(t *testing.T) {
+	tests := map[string]struct {
+		css  string
+		want []string
+	}{
+		"each way of writing it": {
+			css:  `@import "a.css"; @import 'b.css'; @import url("c.css"); @import url('d.css'); @import url(e.css);`,
+			want: []string{"a.css", "b.css", "c.css", "d.css", "e.css"},
+		},
+		"with a layer after it": {css: `@import "pkg/x.css" layer(base);`, want: []string{"pkg/x.css"}},
+		"in a comment":          {css: `/* @import "a.css"; */ @import "b.css";`, want: []string{"b.css"}},
+		"empty":                 {css: `@import ""; @import url("");`},
+		"in upper case":         {css: `@IMPORT "a.css";`},
+		"none":                  {css: `a { color: red }`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			for _, at := range ImportURLs([]byte(tt.css)) {
+				got = append(got, tt.css[at[0]:at[1]])
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

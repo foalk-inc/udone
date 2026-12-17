@@ -7,20 +7,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/tailwind"
 )
-
-// importRule finds the URL of each @import in a style sheet, in one of the
-// groups: url("a"), url('a'), url(a), "a" or 'a'.
-var importRule = regexp.MustCompile(`@import\s*(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^"'\s)]+))\s*\)|"([^"]*)"|'([^']*)')`)
-
-// cssComment is a comment in a style sheet.
-var cssComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
 
 // PlainSheet reports whether name, slash-separated from the app's root, is a
 // style sheet of the app that the browser loads as it is written: neither a
@@ -120,22 +112,11 @@ func sheetImport(appDir, pkgDir string, args api.OnResolveArgs) (result api.OnRe
 // sheet is otherwise as written. The error names an @import of a package's
 // sheet that r does not have, which css keeps as it is.
 func (r *Map) Sheet(app fs.FS, name string, css []byte, url func(file string) string) ([]byte, error) {
-	// Comments blanked out, so that a commented @import is left alone and the
-	// offsets stay those of css.
-	blank := cssComment.ReplaceAllFunc(css, func(c []byte) []byte {
-		return []byte(strings.Repeat(" ", len(c)))
-	})
 	var out []byte
 	var errs []error
 	last := 0
-	for _, m := range importRule.FindAllSubmatchIndex(blank, -1) {
-		start, end := -1, -1
-		for g := 2; g < len(m); g += 2 {
-			if m[g] >= 0 {
-				start, end = m[g], m[g+1]
-				break
-			}
-		}
+	for _, at := range tailwind.ImportURLs(css) {
+		start, end := at[0], at[1]
 		specifier := string(css[start:end])
 		if !packageImport(app, name, specifier) {
 			continue

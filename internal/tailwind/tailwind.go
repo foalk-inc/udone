@@ -60,8 +60,31 @@ func uses(css []byte) bool {
 	return needsTailwind.Match(comments.ReplaceAll(css, nil))
 }
 
-// imports finds the URLs a style sheet @imports.
-var imports = regexp.MustCompile(`@import\s*(?:url\(\s*(?:["']([^"']+)["']|([^"'\s)]+))\s*\)|["']([^"']+)["'])`)
+// importRule finds the URL of each @import in a style sheet, in one of the
+// groups: url("a"), url('a'), url(a), "a" or 'a'.
+var importRule = regexp.MustCompile(`@import\s*(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^"'\s)]+))\s*\)|"([^"]*)"|'([^']*)')`)
+
+// ImportURLs finds the URL of each @import in css, but in a comment, as the
+// offsets of each in css: every reader of @import in udone reads it so. An
+// empty URL is left out.
+func ImportURLs(css []byte) [][2]int {
+	// Comments blanked out, so that the offsets stay those of css.
+	blank := comments.ReplaceAllFunc(css, func(c []byte) []byte {
+		return bytes.Repeat([]byte(" "), len(c))
+	})
+	var urls [][2]int
+	for _, m := range importRule.FindAllSubmatchIndex(blank, -1) {
+		for g := 2; g < len(m); g += 2 {
+			if m[g] >= 0 {
+				if m[g] < m[g+1] {
+					urls = append(urls, [2]int{m[g], m[g+1]})
+				}
+				break
+			}
+		}
+	}
+	return urls
+}
 
 // UsesFile reports whether the style sheet name in app is one that Tailwind
 // has to compile: it uses Tailwind itself, or it @imports a sheet of the
@@ -78,19 +101,11 @@ func usesFile(app fs.FS, name string, seen map[string]bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	stripped := comments.ReplaceAll(content, nil)
-	if needsTailwind.Match(stripped) {
+	if uses(content) {
 		return true, nil
 	}
-	for _, m := range imports.FindAllSubmatch(stripped, -1) {
-		target := m[1]
-		if len(target) == 0 {
-			target = m[2]
-		}
-		if len(target) == 0 {
-			target = m[3]
-		}
-		imported, ok := local(name, string(target))
+	for _, url := range ImportURLs(content) {
+		imported, ok := local(name, string(content[url[0]:url[1]]))
 		if !ok || seen[imported] {
 			continue
 		}
@@ -187,16 +202,8 @@ func TrackedSheets(app fs.FS) (map[string]bool, error) {
 		if err != nil {
 			return
 		}
-		stripped := comments.ReplaceAll(content, nil)
-		for _, m := range imports.FindAllSubmatch(stripped, -1) {
-			target := m[1]
-			if len(target) == 0 {
-				target = m[2]
-			}
-			if len(target) == 0 {
-				target = m[3]
-			}
-			if imported, ok := local(name, string(target)); ok {
+		for _, url := range ImportURLs(content) {
+			if imported, ok := local(name, string(content[url[0]:url[1]])); ok {
 				markImports(imported)
 			}
 		}
