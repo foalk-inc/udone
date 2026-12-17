@@ -43,6 +43,10 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
+	// udone takes the Solid compiler from UDONE_WASM, in every command run here.
+	if err := os.Setenv("UDONE_WASM", *wasm); err != nil {
+		log.Fatal(err)
+	}
 	var modules []int
 	for _, f := range strings.Split(*sizes, ",") {
 		n, err := strconv.Atoi(strings.TrimSpace(f))
@@ -56,7 +60,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	rep, err := run(ctx, root, *bin, *wasm, *chrome, *runs, modules)
+	rep, err := run(ctx, root, *bin, *chrome, *runs, modules)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -94,7 +98,7 @@ type report struct {
 	Versions []string `json:"versions"`
 }
 
-func run(ctx context.Context, root, bin, wasm, chrome string, runs int, modules []int) (report, error) {
+func run(ctx context.Context, root, bin, chrome string, runs int, modules []int) (report, error) {
 	rep := report{Date: time.Now().UTC().Format(time.DateOnly), Machine: lab.Machine()}
 	work, err := os.MkdirTemp("", "udone-large-*")
 	if err != nil {
@@ -111,7 +115,7 @@ func run(ctx context.Context, root, bin, wasm, chrome string, runs int, modules 
 
 	cache := filepath.Join(work, "cache")
 	for _, n := range modules {
-		udoneApp, viteApp, err := app.Ready(ctx, root, filepath.Join(work, strconv.Itoa(n)), bin, wasm, cache, n)
+		udoneApp, viteApp, err := app.Ready(ctx, root, filepath.Join(work, strconv.Itoa(n)), bin, cache, n)
 		if err != nil {
 			return rep, err
 		}
@@ -124,7 +128,7 @@ func run(ctx context.Context, root, bin, wasm, chrome string, runs int, modules 
 			cmd  func(port int) *exec.Cmd
 		}{
 			{"udone", udoneApp, func(port int) *exec.Cmd {
-				return exec.CommandContext(ctx, bin, "dev", "-wasm", wasm, "-cache", cache, "-addr", fmt.Sprintf("127.0.0.1:%d", port), udoneApp)
+				return exec.CommandContext(ctx, bin, "dev", "-cache", cache, "-addr", fmt.Sprintf("127.0.0.1:%d", port), udoneApp)
 			}},
 			{"vite", viteApp, func(port int) *exec.Cmd {
 				cmd := exec.CommandContext(ctx, "node", lab.Vite, "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--strictPort")
