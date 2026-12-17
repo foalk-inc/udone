@@ -91,7 +91,7 @@ func NewClient(registry string, r resolver, minAge time.Duration, kept string, l
 // Resolve returns the packages that satisfy reqs ("name@range") and the
 // js.lock content for them. The registry is only contacted when lock does not
 // already satisfy reqs; frozen forbids that. A requirement on a git host,
-// "name@github:owner/repo#v1.2.0", is resolved from that host's tags.
+// "github.com/owner/repo@git:v1.2.0", is resolved from that host's tags.
 func (c *Client) Resolve(ctx context.Context, reqs []string, lock []byte, frozen bool) ([]Package, []byte, error) {
 	gitReqs, npmReqs := splitGitReqs(reqs)
 	npmLock, locked, err := splitLock(lock)

@@ -49,7 +49,12 @@ func (s *Source) RepoURL(spec Spec) string {
 // SHAs, as git ls-remote --tags does: from git's smart HTTP advertisement,
 // which every git host serves with no API and no token for a public repo.
 func (s *Source) Tags(ctx context.Context, gitURL string) (map[string]TagRef, error) {
-	body, err := s.get(ctx, strings.TrimSuffix(gitURL, "/")+"/info/refs?service=git-upload-pack")
+	url := strings.TrimSuffix(gitURL, "/") + "/info/refs?service=git-upload-pack"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	body, err := s.do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +63,7 @@ func (s *Source) Tags(ctx context.Context, gitURL string) (map[string]TagRef, er
 
 // FetchPack fetches a shallow (depth=1) packfile for wantSHA from gitURL via
 // git smart HTTP (POST /git-upload-pack).
-func (s *Source) FetchPack(ctx context.Context, gitURL, wantSHA string) (pack []byte, err error) {
+func (s *Source) FetchPack(ctx context.Context, gitURL, wantSHA string) ([]byte, error) {
 	var reqBody bytes.Buffer
 	writePktLine(&reqBody, "want "+wantSHA+" side-band-64k ofs-delta\n")
 	writePktLine(&reqBody, "deepen 1\n")
@@ -73,43 +78,28 @@ func (s *Source) FetchPack(ctx context.Context, gitURL, wantSHA string) (pack []
 	req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
 	req.Header.Set("Accept", "application/x-git-upload-pack-result")
 
-	res, err := s.http.Do(req)
+	raw, err := s.do(req)
 	if err != nil {
-		return nil, fmt.Errorf("POST %s: %w", url, err)
-	}
-	defer func() { err = errors.Join(err, res.Body.Close()) }()
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("POST %s: %s", url, res.Status)
-	}
-	raw, err := io.ReadAll(io.LimitReader(res.Body, maxPack+1))
-	if err != nil {
-		return nil, fmt.Errorf("POST %s: %w", url, err)
-	}
-	if len(raw) > maxPack {
-		return nil, fmt.Errorf("POST %s: pack exceeds %d bytes", url, maxPack)
+		return nil, err
 	}
 	return demuxSideband(raw)
 }
 
-func (s *Source) get(ctx context.Context, url string) (body []byte, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
+func (s *Source) do(req *http.Request) (body []byte, err error) {
 	res, err := s.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("GET %s: %w", url, err)
+		return nil, fmt.Errorf("%s %s: %w", req.Method, req.URL, err)
 	}
 	defer func() { err = errors.Join(err, res.Body.Close()) }()
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: %s", url, res.Status)
+		return nil, fmt.Errorf("%s %s: %s", req.Method, req.URL, res.Status)
 	}
 	body, err = io.ReadAll(io.LimitReader(res.Body, maxPack+1))
 	if err != nil {
-		return nil, fmt.Errorf("GET %s: %w", url, err)
+		return nil, fmt.Errorf("%s %s: %w", req.Method, req.URL, err)
 	}
 	if len(body) > maxPack {
-		return nil, fmt.Errorf("GET %s: more than %d bytes", url, maxPack)
+		return nil, fmt.Errorf("%s %s: more than %d bytes", req.Method, req.URL, maxPack)
 	}
 	return body, nil
 }
@@ -179,20 +169,17 @@ func demuxSideband(raw []byte) ([]byte, error) {
 			continue
 		}
 		if !inPack {
-			s := strings.TrimSuffix(string(line), "\n")
-			if msg, ok := strings.CutPrefix(s, "ERR "); ok {
-				return nil, fmt.Errorf("remote error: %s", msg)
-			}
-			if s == "NAK" || s == "packfile" || strings.HasPrefix(s, "shallow ") || strings.HasPrefix(s, "ACK ") {
-				if s == "packfile" {
-					inPack = true
-				}
-				continue
-			}
 			if len(line) > 0 && (line[0] == 1 || line[0] == 2 || line[0] == 3) {
 				inPack = true
 			} else {
-				continue
+				s := strings.TrimSuffix(string(line), "\n")
+				if msg, ok := strings.CutPrefix(s, "ERR "); ok {
+					return nil, fmt.Errorf("remote error: %s", msg)
+				}
+				if s == "NAK" || strings.HasPrefix(s, "shallow ") || strings.HasPrefix(s, "ACK ") {
+					continue
+				}
+				return nil, fmt.Errorf("upload-pack response: unexpected line %q", s)
 			}
 		}
 		if len(line) == 0 {

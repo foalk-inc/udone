@@ -621,3 +621,46 @@ func readFile(tb testing.TB, dir, name string) string {
 	require.NoError(tb, err)
 	return string(content)
 }
+
+func TestApplyDelta_OverflowRejected(t *testing.T) {
+	base := []byte("0123456789")
+	tests := map[string]struct {
+		delta []byte
+	}{
+		"copy exceeds target": {
+			delta: []byte{10, 2, 0x80 | 0x10, 5}, // targetSize=2, copy=5
+		},
+		"insert exceeds target": {
+			delta: []byte{10, 2, 4, 'a', 'b', 'c', 'd'}, // targetSize=2, insert=4
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := applyDelta(base, tt.delta, 1024)
+			assert.ErrorContains(t, err, "exceeds target size")
+		})
+	}
+}
+
+func TestResolvePackEntries_RefDeltaDepthLimit(t *testing.T) {
+	// Reverse-ordered REF_DELTA chain of length maxDeltaDepth + 1 (65), each
+	// step appending one byte so each level depends on the previous pass.
+	cur := []byte("a")
+	shas := make([]string, maxDeltaDepth+2)
+	deltas := make([][]byte, maxDeltaDepth+2)
+	shas[0] = hashObject(objBlob, cur)
+	for i := 1; i <= maxDeltaDepth+1; i++ {
+		next := append(slices.Clone(cur), 'x')
+		deltas[i] = []byte{byte(len(cur)), byte(len(next)), 0x80 | 0x10, byte(len(cur)), 1, 'x'}
+		shas[i] = hashObject(objBlob, next)
+		cur = next
+	}
+	entries := make([]rawPackEntry, 0, maxDeltaDepth+2)
+	for i := maxDeltaDepth + 1; i >= 1; i-- {
+		entries = append(entries, rawPackEntry{typ: objRefDelta, data: deltas[i], baseSHA: shas[i-1]})
+	}
+	entries = append(entries, rawPackEntry{typ: objBlob, data: []byte("a")})
+
+	_, err := resolvePackEntries(entries, map[int64]int{}, 1024)
+	assert.ErrorContains(t, err, "delta depth exceeds")
+}

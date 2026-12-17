@@ -279,7 +279,7 @@ func resolvePackEntries(entries []rawPackEntry, byOffset map[int64]int, maxBytes
 			}
 		}
 	}
-	for {
+	for pass := 0; ; pass++ {
 		progressed := false
 		remaining := false
 		var lastErr error
@@ -302,6 +302,9 @@ func resolvePackEntries(entries []rawPackEntry, byOffset map[int64]int, maxBytes
 		}
 		if !progressed {
 			return nil, lastErr
+		}
+		if pass+1 >= maxDeltaDepth {
+			return nil, fmt.Errorf("packfile: delta depth exceeds %d", maxDeltaDepth)
 		}
 	}
 	return objs, nil
@@ -379,11 +382,17 @@ func applyDelta(base, delta []byte, maxBytes int64) ([]byte, error) {
 			if off+sz > uint64(len(base)) {
 				return nil, fmt.Errorf("packfile: delta copy [%d:%d] out of range (%d)", off, off+sz, len(base))
 			}
+			if uint64(len(out))+sz > uint64(targetSize) {
+				return nil, fmt.Errorf("packfile: delta output exceeds target size %d", targetSize)
+			}
 			out = append(out, base[off:off+sz]...)
 		} else if cmd != 0 {
 			n := int(cmd)
 			if pos+n > len(delta) {
 				return nil, errors.New("packfile: truncated delta insert")
+			}
+			if len(out)+n > targetSize {
+				return nil, fmt.Errorf("packfile: delta output exceeds target size %d", targetSize)
 			}
 			out = append(out, delta[pos:pos+n]...)
 			pos += n
