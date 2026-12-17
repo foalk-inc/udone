@@ -314,9 +314,9 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	own.VisitAll(func(f *flag.Flag) { set.Var(f.Value, f.Name, f.Usage) })
 	set.Usage = func() {
 		own.SetOutput(stderr)
-		fmt.Fprintf(stderr, "Usage: udone %s [flags] %s\n\nFlags:\n", cfg.command, dirArg(cfg.command))
+		_, _ = fmt.Fprintf(stderr, "Usage: udone %s [flags] %s\n\nFlags:\n", cfg.command, dirArg(cfg.command))
 		own.PrintDefaults()
-		fmt.Fprintln(stderr, "\nIt takes the flags of every command too, -cache, -min-age, -offline and -v:\nsee \"udone help\".")
+		_, _ = fmt.Fprintln(stderr, "\nIt takes the flags of every command too, -cache, -min-age, -offline and -v:\nsee \"udone help\".")
 	}
 	if err := set.Parse(args[1:]); err != nil {
 		if strings.HasSuffix(err.Error(), "-wasm") {
