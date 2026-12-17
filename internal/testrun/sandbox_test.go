@@ -38,7 +38,7 @@ func TestNoSandbox(t *testing.T) {
 			},
 			want: "udone runs under a seccomp filter",
 		},
-		"no seccomp": {goos: "linux", euid: 1001, files: map[string]string{"/proc/self/status": "Name:\tudone\nSeccomp:\t0\nSeccomp_filters:\t0\n"}},
+		"no seccomp":      {goos: "linux", euid: 1001, files: map[string]string{"/proc/self/status": "Name:\tudone\nSeccomp:\t0\nSeccomp_filters:\t0\n"}},
 		"debian, allowed": {goos: "linux", euid: 1001, files: map[string]string{"/proc/sys/kernel/unprivileged_userns_clone": "1\n", "/proc/sys/user/max_user_namespaces": "63000\n"}},
 	}
 	for name, tt := range tests {

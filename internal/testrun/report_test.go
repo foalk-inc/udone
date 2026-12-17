@@ -112,7 +112,7 @@ func TestReport(t *testing.T) {
 				"requests that failed in the browser:\n    src/b.ts: net::ERR_CONNECTION_RESET\nFAIL\tsrc/a_test.ts\t0.250s\n",
 		},
 		"requests that failed, of a file that passed": {
-			r: fileResult{events: []testapi.Event{{Type: "start", Name: "a"}, {Type: "pass", Name: "a"}, {Type: "done"}}, requests: []string{testOrigin + "/x: net::ERR_FAILED"}},
+			r:      fileResult{events: []testapi.Event{{Type: "start", Name: "a"}, {Type: "pass", Name: "a"}, {Type: "done"}}, requests: []string{testOrigin + "/x: net::ERR_FAILED"}},
 			want:   "ok  \tsrc/a_test.ts\t0.250s\n",
 			passed: true,
 		},
