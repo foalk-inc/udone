@@ -258,6 +258,21 @@ func TestPrepare_Solid(t *testing.T) {
 	assert.ErrorContains(t, err, "Solid compiler")
 }
 
+// A package.json that is not an object fails the check; null passes JSON
+// decoding into a struct, so only the object check stops it.
+func TestCheck_NotAnObject(t *testing.T) {
+	for name, content := range map[string]string{"an array": `[]`, "a string": `"x"`, "null": `null`} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "package.json"), []byte(content), 0o644))
+
+			_, err := Check(dir)
+
+			assert.ErrorContains(t, err, "package.json: ")
+		})
+	}
+}
+
 func TestCheck(t *testing.T) {
 	tests := map[string]struct {
 		files map[string]string

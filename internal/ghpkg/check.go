@@ -2,6 +2,7 @@ package ghpkg
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -40,7 +41,11 @@ func Check(dir string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("package.json: %w", err)
 	}
-	exports, ok := parsed.(*object).get("exports")
+	obj, ok := parsed.(*object)
+	if !ok {
+		return nil, errors.New("package.json: not an object")
+	}
+	exports, ok := obj.get("exports")
 	if !ok {
 		report(`package.json: no "exports"; name the modules the package offers, such as "exports": "./src/index.ts"`)
 	} else {
