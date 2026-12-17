@@ -58,6 +58,10 @@ type styleCompiler interface {
 // It returns what the user should know of the build that did not stop it,
 // and what it left out at the top of the app.
 func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir, pkgDir, cacheDir, lockID string, plugins []string) (warnings, leftOut []string, err error) {
+	// esbuild names files by their real paths (#350). clearOut takes the
+	// directories as given: an -out that is a link is removed as a link, not
+	// emptied where it leads.
+	givenApp, givenOut := appDir, outDir
 	appDir, outDir, pkgDir = compat.Real(appDir), compat.Real(outDir), compat.Real(pkgDir)
 	minifiedDir, pack := "", ""
 	if cacheDir != "" {
@@ -114,9 +118,10 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 		return nil, nil, hostErr
 	}
 	// Only a build that got this far replaces the last one.
-	if err := clearOut(appDir, outDir); err != nil {
+	if err := clearOut(givenApp, givenOut); err != nil {
 		return nil, nil, err
 	}
+	outDir = compat.Real(givenOut)
 	if err := scripts.write(outDir); err != nil {
 		return nil, nil, err
 	}

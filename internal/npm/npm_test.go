@@ -341,6 +341,14 @@ func TestParseManifest_Invalid(t *testing.T) {
 	assert.ErrorContains(t, err, "package.json")
 }
 
+func TestParseManifest_Experiments(t *testing.T) {
+	m, err := npm.ParseManifest([]byte(`{"udone":{"plugins":["react"],"experiments":["prerender"],"prerender":["/404"]}}`))
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"prerender"}, m.Udone.Experiments)
+	assert.Equal(t, []string{"/404"}, m.Udone.Prerender)
+}
+
 func TestParseManifest_ProxyAsViteWritesIt(t *testing.T) {
 	m, err := npm.ParseManifest([]byte(`{"udone":{"proxy":{"/api":{"target":"http://127.0.0.1:8080","changeOrigin":true},"/ws":"http://127.0.0.1:8081"}}}`))
 	require.NoError(t, err, "dev reads each prefix's value, a string or Vite's object")

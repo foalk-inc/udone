@@ -60,13 +60,16 @@ import (
 
 	"github.com/foalk-inc/udone/internal/appenv"
 	"github.com/foalk-inc/udone/internal/baseline"
+	"github.com/foalk-inc/udone/internal/browser"
 	"github.com/foalk-inc/udone/internal/build"
 	"github.com/foalk-inc/udone/internal/dev"
+	"github.com/foalk-inc/udone/internal/experiment"
 	"github.com/foalk-inc/udone/internal/files"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/jsx"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/offline"
+	"github.com/foalk-inc/udone/internal/prerender"
 	"github.com/foalk-inc/udone/internal/scaffold"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/tidy"
@@ -419,6 +422,10 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
+	experiments, experimentWarnings := experiment.Read(declared.Udone.Experiments)
+	for _, w := range experimentWarnings {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+	}
 	// From the plugins, which tidy leaves as they are.
 	runtime, err := importmap.Runtime(declared.Udone.Plugins)
 	if err != nil {
@@ -563,6 +570,11 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		for _, w := range warnings {
 			fmt.Fprintf(os.Stderr, "warning: %s\n", w)
 		}
+		if experiments.On(experiment.Prerender) {
+			if err := prerenderPages(ctx, outDir, cacheDir, runtime, declared.Udone.Prerender); err != nil {
+				return err
+			}
+		}
 		record, err := importmap.Read(filepath.Join(appDir, "js.importmap.json"))
 		if err != nil {
 			return err
@@ -680,6 +692,34 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 // tailwindPin returns the pin of the Tailwind that the app's plugin runs, or
 // nil without the plugin. The one js.importmap.json records is kept as long as
 // js.lock has its version.
+// prerenderPages renders the pages of the app built into outDir into their
+// HTML: the prerender experiment.
+func prerenderPages(ctx context.Context, outDir, cacheDir, runtime string, paths []string) error {
+	o := prerender.Options{OutDir: outDir, Paths: paths, Runtime: runtime, Browser: browser.Options{
+		CacheDir: cacheDir,
+		Notef: func(format string, args ...any) {
+			fmt.Fprintf(os.Stderr, "udone build: "+format+"\n", args...)
+		},
+	}}
+	if value := os.Getenv("UDONE_BROWSER"); value != "" {
+		endpoint, err := browser.ParseEndpoint(value)
+		if err != nil {
+			return err
+		}
+		o.Browser.Endpoint = endpoint
+	}
+	start := time.Now()
+	rep, err := prerender.Run(ctx, o)
+	if err != nil {
+		return fmt.Errorf("prerender: %w", err)
+	}
+	for _, w := range rep.Warnings {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+	}
+	fmt.Printf("prerendered %d pages in %s\n", rep.Rendered, time.Since(start).Round(time.Millisecond))
+	return nil
+}
+
 func tailwindPin(ctx context.Context, releases string, declared npm.Manifest, packages []npm.Package, appDir string) (*tailwind.Pin, error) {
 	if !slices.Contains(declared.Udone.Plugins, tailwind.Plugin) {
 		return nil, nil
