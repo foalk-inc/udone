@@ -15,6 +15,7 @@ import (
 	"github.com/foalk-inc/udone/internal/jsx"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/wasm"
+	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -284,6 +285,8 @@ func TestLeftOutNote(t *testing.T) {
 // env, which an editor's udonels starts with, does not need the Tailwind
 // that the plugin runs: it works before tidy has pinned it.
 func TestRun_EnvWithoutTailwindPin(t *testing.T) {
+	binary, _ := wasmtest.Paths(t)
+	t.Setenv("UDONE_WASM", binary) // the release has it built in
 	app := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(app, "package.json"), []byte(`{"udone":{"plugins":["tailwind"]}}`), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(app, "js.lock"), []byte(`{"version":"5"}`), 0o644))
