@@ -183,3 +183,101 @@ func TestRun_RunJSCannotRead(t *testing.T) {
 	assert.NotContains(t, got, "timed out")
 	assert.NotContains(t, got, "ran")
 }
+
+func TestRun_WorkerPrelude(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	b := testBrowser(t)
+
+	app := apptest.App(t, map[string]string{
+		"index.html":  `<html><!-- importmap --><script type="module" src="/src/main.ts"></script></html>`,
+		"src/main.ts": `export const ok = true;`,
+		"src/prelude.js": `
+globalThis.__order = ["prelude"];
+`,
+		"src/module_worker.ts": `globalThis.__order?.push("body");
+const err = new Error("line check");
+self.postMessage({ order: globalThis.__order, stack: err.stack ?? "", hasOrder: "__order" in globalThis });
+`,
+		"src/classic_worker.js": `
+globalThis.__order.push("classic");
+self.postMessage({ order: globalThis.__order });
+`,
+		"src/prelude_test.ts": `import { test } from "udone:test";
+
+interface WorkerMsg {
+	readonly order?: string[];
+	readonly stack?: string;
+	readonly hasOrder?: boolean;
+}
+
+test("module worker runs prelude before body and preserves line numbers", async () => {
+	const url = new URL("./module_worker.ts", import.meta.url);
+	url.searchParams.set("__udone_prelude", "/src/prelude.js");
+	const w = new Worker(url, { type: "module" });
+	const msg = await new Promise<WorkerMsg>((resolve, reject) => {
+		w.onmessage = (e: MessageEvent<WorkerMsg>) => resolve(e.data);
+		w.onerror = (e: ErrorEvent) => reject(new Error(e.message));
+	});
+	w.terminate();
+	if (JSON.stringify(msg.order) !== JSON.stringify(["prelude", "body"])) {
+		throw new Error("unexpected order: " + JSON.stringify(msg.order));
+	}
+	if (!String(msg.stack).includes(":2:")) {
+		throw new Error("expected line 2 in stack, got: " + msg.stack);
+	}
+});
+
+test("unwrapped worker runs without prelude", async () => {
+	const w = new Worker(new URL("./module_worker.ts", import.meta.url), { type: "module" });
+	const msg = await new Promise<WorkerMsg>((resolve, reject) => {
+		w.onmessage = (e: MessageEvent<WorkerMsg>) => resolve(e.data);
+		w.onerror = (e: ErrorEvent) => reject(new Error(e.message));
+	});
+	w.terminate();
+	if (msg.hasOrder !== false) {
+		throw new Error("expected __order to be absent without __udone_prelude");
+	}
+});
+
+test("classic worker runs prelude via importScripts", async () => {
+	const url = new URL("./classic_worker.js", import.meta.url);
+	url.searchParams.set("__udone_prelude", "/src/prelude.js");
+	url.searchParams.set("__udone_prelude_classic", "1");
+	const w = new Worker(url);
+	const msg = await new Promise<WorkerMsg>((resolve, reject) => {
+		w.onmessage = (e: MessageEvent<WorkerMsg>) => resolve(e.data);
+		w.onerror = (e: ErrorEvent) => reject(new Error(e.message));
+	});
+	w.terminate();
+	if (JSON.stringify(msg.order) !== JSON.stringify(["prelude", "classic"])) {
+		throw new Error("unexpected classic order: " + JSON.stringify(msg.order));
+	}
+});
+
+test("patching performance.now does not corrupt test duration", () => {
+	const orig = performance.now;
+	performance.now = () => 9999999;
+	try {
+		if (performance.now() !== 9999999) throw new Error("not patched");
+	} finally {
+		performance.now = orig;
+	}
+});
+`,
+	})
+	cache := t.TempDir()
+	var out bytes.Buffer
+	err := Run(ctx, Options{
+		Dev: dev.Options{
+			Compiler: jsx.Compiler{}, Fetcher: npmtest.Client(t, ""), AppDir: app, CacheDir: cache, PkgDir: filepath.Join(cache, "tree"),
+			LockID: "lock-1", Packages: []npm.Package{}, Log: slog.New(slog.DiscardHandler),
+		},
+		Files: []string{"src/prelude_test.ts"}, Browser: b, Timeout: 30 * time.Second, Verbose: true, Out: &out,
+	})
+	require.NoError(t, err, out.String())
+	assert.Contains(t, out.String(), "--- PASS: module worker runs prelude before body and preserves line numbers")
+	assert.Contains(t, out.String(), "--- PASS: unwrapped worker runs without prelude")
+	assert.Contains(t, out.String(), "--- PASS: classic worker runs prelude via importScripts")
+	assert.Contains(t, out.String(), "--- PASS: patching performance.now does not corrupt test duration (0.")
+}

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -279,4 +280,113 @@ func TestFailures_CutShort(t *testing.T) {
 	assert.Error(t, err)
 
 	assert.Equal(t, 1, strings.Count(logged.String(), `msg="answer cut short" path=/src/a.ts err="connection reset"`), logged.String())
+}
+
+func TestWrapWorkerPrelude(t *testing.T) {
+	longPath := "/src/" + strings.Repeat("a", 256) + ".js"
+	tests := map[string]struct {
+		query   url.Values
+		want    string
+		wantErr bool
+	}{
+		"absent":         {query: url.Values{}, want: "body"},
+		"module":         {query: url.Values{"__udone_prelude": {"/src/p.js"}}, want: `import "/src/p.js";body`},
+		"scoped package": {query: url.Values{"__udone_prelude": {"/@udone/npm/@scope/pkg@1.0.0/src/p.js"}}, want: `import "/@udone/npm/@scope/pkg@1.0.0/src/p.js";body`},
+		"classic":        {query: url.Values{"__udone_prelude": {"/src/p.js"}, "__udone_prelude_classic": {"1"}}, want: `importScripts("/src/p.js");body`},
+		"mjs":            {query: url.Values{"__udone_prelude": {"/src/p.mjs"}}, want: `import "/src/p.mjs";body`},
+		"ts":             {query: url.Values{"__udone_prelude": {"/src/p.ts"}}, want: `import "/src/p.ts";body`},
+		"too long":       {query: url.Values{"__udone_prelude": {longPath}}, wantErr: true},
+		"dotdot":         {query: url.Values{"__udone_prelude": {"/src/../a.js"}}, wantErr: true},
+		"dot segment":    {query: url.Values{"__udone_prelude": {"/src/./a.js"}}, wantErr: true},
+		"double slash":   {query: url.Values{"__udone_prelude": {"/src//a.js"}}, wantErr: true},
+		"wrong prefix":   {query: url.Values{"__udone_prelude": {"/other/a.js"}}, wantErr: true},
+		"missing ext":    {query: url.Values{"__udone_prelude": {"/src/a"}}, wantErr: true},
+		"unsafe chars":   {query: url.Values{"__udone_prelude": {`/src/bad";alert(1).js`}}, wantErr: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := wrapWorkerPrelude("body", tt.query)
+
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestServe_Tests_WorkerPrelude(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	app := apptest.App(t, map[string]string{
+		"index.html":    `<html><!-- importmap --><script type="module" src="/src/main.ts"></script></html>`,
+		"src/main.ts":   `export const main = 1;`,
+		"src/worker.ts": `export const w = 1;`,
+		"src/a_test.ts": `import { test } from "udone:test"; test("ok", () => {});`,
+	})
+	serve := func(t *testing.T, withTests bool) string {
+		t.Helper()
+		subCtx, subCancel := context.WithCancel(ctx)
+		ready := make(chan struct{})
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		cache := t.TempDir()
+		opts := Options{
+			Compiler: jsx.Compiler{}, Fetcher: npmtest.Client(t, ""), AppDir: app, CacheDir: cache, PkgDir: filepath.Join(cache, "tree"),
+			LockID: "lock-1", Packages: []npm.Package{}, Log: slog.New(slog.DiscardHandler),
+		}
+		if withTests {
+			opts.Tests = &Tests{Files: []string{"src/a_test.ts"}, Report: func(string, testapi.Event) {}, Ready: func() { close(ready) }}
+		} else {
+			close(ready)
+		}
+		served := make(chan error, 1)
+		go func() { served <- Serve(subCtx, ln, opts) }()
+		t.Cleanup(func() {
+			subCancel()
+			assert.NoError(t, <-served)
+		})
+		select {
+		case <-ready:
+		case err := <-served:
+			require.NoError(t, err)
+		}
+		return "http://" + ln.Addr().String()
+	}
+
+	t.Run("test mode", func(t *testing.T) {
+		base := serve(t, true)
+
+		// Request wrapped FIRST, then unwrapped SECOND, to prove compileOnce stays unpolluted.
+		status, _, wrapped := testGet(t, ctx, base+"/src/worker.ts?__udone_prelude=/src/prelude.js")
+		assert.Equal(t, 200, status)
+		assert.True(t, strings.HasPrefix(wrapped, `import "/src/prelude.js";`))
+		assert.NotContains(t, wrapped, "__udonePreludeReady")
+
+		status, _, clean := testGet(t, ctx, base+"/src/worker.ts")
+		assert.Equal(t, 200, status)
+		assert.NotContains(t, clean, `import "/src/prelude.js";`, "compileOnce cache must stay clean for unwrapped requests")
+		assert.Equal(t, strings.Count(clean, "\n"), strings.Count(wrapped, "\n"), "prelude preserves line numbers")
+
+		status, _, pkgWrapped := testGet(t, ctx, base+"/src/worker.ts?__udone_prelude=/@udone/npm/synctest@0.2.0/src/worker_prelude.js")
+		assert.Equal(t, 200, status)
+		assert.True(t, strings.HasPrefix(pkgWrapped, `import "/@udone/npm/synctest@0.2.0/src/worker_prelude.js";`))
+
+		status, _, classic := testGet(t, ctx, base+"/src/worker.ts?__udone_prelude=/src/prelude.js&__udone_prelude_classic=1")
+		assert.Equal(t, 200, status)
+		assert.True(t, strings.HasPrefix(classic, `importScripts("/src/prelude.js");`))
+
+		status, _, _ = testGet(t, ctx, base+"/src/worker.ts?__udone_prelude="+url.QueryEscape("/src/../etc/passwd.js"))
+		assert.Equal(t, 400, status)
+	})
+
+	t.Run("dev mode ignores __udone_prelude", func(t *testing.T) {
+		base := serve(t, false)
+
+		status, _, got := testGet(t, ctx, base+"/src/main.ts?__udone_prelude=/src/prelude.js")
+		assert.Equal(t, 200, status)
+		assert.NotContains(t, got, `import "/src/prelude.js";`)
+	})
 }

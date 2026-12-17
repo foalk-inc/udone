@@ -592,6 +592,12 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	s.note(name, code)
 	if s.tests == nil { // a test is not hot
 		code = withHotContext("/"+name, code)
+	} else {
+		var err error
+		if code, err = wrapWorkerPrelude(code, r.URL.Query()); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	_, _ = io.WriteString(w, code) // not actionable: the page has gone

@@ -23,8 +23,9 @@ function definition(a, b, c, what) {
 let send = () => {};
 // errors holds the uncaught errors of the running test, which fail it.
 let errors = null;
-// The timers the timer functions of the page had before runFile wrapped them.
+// The timers and clock globals the page had before runFile or a test wrapped them.
 const { setTimeout: later, clearTimeout: cancelLater } = globalThis;
+const realPerfNow = performance.now.bind(performance);
 // timers are the timeouts a test started that have neither fired nor been
 // cleared; the file ends once they have, so that one that throws fails it.
 const timers = new Set();
@@ -74,7 +75,7 @@ async function run(d, fullName, parent) {
   errors = [];
   const tracked = tracking;
   tracking = tracked || (parent === undefined && d.sanitizeOps !== false);
-  const start = performance.now();
+  const start = realPerfNow();
   // threw, not error, says whether it failed: a test may throw null.
   let threw = false;
   let error;
@@ -88,7 +89,7 @@ async function run(d, fullName, parent) {
   // the file, unseen. Deno fails the test; so does this, once it ends.
   const unawaited = await t.unawaited();
   await new Promise((resolve) => later(resolve, 0)); // for a late rejection
-  const ms = performance.now() - start;
+  const ms = realPerfNow() - start;
   if (!threw && errors.length > 0) {
     threw = true;
     error = errors[0];
