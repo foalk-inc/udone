@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `build` takes the license comments of the packages, those esbuild calls legal comments (`/*! … */`, `//!`, and comments with `@license` or `@preserve`), out of the files the page loads, and writes them into one file, `udone/licenses.txt`, under the name and version of each package, each once; there is none when no package has any. The page does not load it, so it downloads less, and the notices still ship with the app. The app's own modules keep none, as before.
+
+
 ## [v0.5.0] - 2026-12-18
 
 ### Added

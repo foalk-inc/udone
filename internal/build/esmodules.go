@@ -292,23 +292,21 @@ func esImports(files []string, codes map[string][]byte, made *importmap.Map) (ma
 // from their code in codes. It leaves every other import as it is, but for
 // one of a file of the record, which it makes relative to the module.
 func esModule(module string, joined []string, codes map[string][]byte, made *importmap.Map) ([]byte, error) {
-	return joinModule(module, codes[module], nil, joined, codes, made, api.LegalCommentsInline, func(target string) (string, error) {
+	return joinModule(module, codes[module], nil, joined, codes, made, func(target string) (string, error) {
 		return relativeURL(path.Dir(hostedPath(module)), hostedPath(target)), nil
 	})
 }
 
 // wrapperModule bundles the wrapper b with the files joined to it, from their
 // code in codes. The wrapper is not below the package files, so it imports
-// any other file of the record by a specifier, which it adds to the map. The
-// files' legal comments go once each at the end: a package's icons each
-// carry the same.
+// any other file of the record by a specifier, which it adds to the map.
 func wrapperModule(b importmap.Barrel, joined []string, codes map[string][]byte, made *importmap.Map) ([]byte, error) {
 	files := map[string]string{}
 	for _, specifier := range b.Files() {
 		files[specifier] = made.Imports[specifier]
 	}
 	var mu sync.Mutex
-	return joinModule("wrapper", []byte(b.Module), files, joined, codes, made, api.LegalCommentsEndOfFile, func(target string) (string, error) {
+	return joinModule("wrapper", []byte(b.Module), files, joined, codes, made, func(target string) (string, error) {
 		specifier, err := importmap.FileSpecifier(target)
 		if err != nil {
 			return "", err
@@ -323,9 +321,9 @@ func wrapperModule(b importmap.Barrel, joined []string, codes map[string][]byte,
 // joinModule bundles code, the module's, with the files joined to it, from
 // their code in codes. files maps the specifiers by which the module imports
 // files of the record, besides relative ones. It leaves every other import
-// as it is, but for one of a file of the record, which outside names. legal
-// places the files' legal comments.
-func joinModule(module string, code []byte, files map[string]string, joined []string, codes map[string][]byte, made *importmap.Map, legal api.LegalComments, outside func(target string) (string, error)) ([]byte, error) {
+// as it is, but for one of a file of the record, which outside names.
+// The code has no legal comments: minify took them out.
+func joinModule(module string, code []byte, files map[string]string, joined []string, codes map[string][]byte, made *importmap.Map, outside func(target string) (string, error)) ([]byte, error) {
 	member := map[string]bool{module: true}
 	for _, f := range joined {
 		member[f] = true
@@ -339,7 +337,7 @@ func joinModule(module string, code []byte, files map[string]string, joined []st
 		MinifyWhitespace:  true,
 		MinifyIdentifiers: true,
 		MinifySyntax:      true,
-		LegalComments:     legal,
+		LegalComments:     api.LegalCommentsNone,
 		LogLevel:          api.LogLevelSilent,
 		Plugins: []api.Plugin{{Name: "udone-join", Setup: func(b api.PluginBuild) {
 			b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
