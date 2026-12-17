@@ -38,6 +38,7 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -65,6 +66,7 @@ import (
 	"github.com/foalk-inc/udone/internal/dev"
 	"github.com/foalk-inc/udone/internal/experiment"
 	"github.com/foalk-inc/udone/internal/files"
+	"github.com/foalk-inc/udone/internal/ghpkg"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/jsx"
 	"github.com/foalk-inc/udone/internal/npm"
@@ -401,6 +403,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	h := wasm.New(ctx, binary, filepath.Join(cacheDir, "wazero"), log)
 	defer func() { err = errors.Join(err, h.Close(context.WithoutCancel(ctx))) }()
 	client := npm.NewClient(npm.Registry, h, cfg.minAge, filepath.Join(cacheDir, "resolved"), log)
+	if experimental() {
+		client.EnableGit(ghpkg.NewSource(gitHub()))
+	}
 
 	manifestPath := filepath.Join(appDir, "package.json")
 	content, err := os.ReadFile(manifestPath)
@@ -425,6 +430,19 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	experiments, experimentWarnings := experiment.Read(declared.Udone.Experiments)
 	for _, w := range experimentWarnings {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+	}
+	// A package's own shape first: what would keep an app from using it.
+	if cfg.command == "check" && experimental() && declaresExports(content) {
+		problems, err := ghpkg.Check(appDir)
+		if err != nil {
+			return err
+		}
+		for _, p := range problems {
+			fmt.Println(p)
+		}
+		if len(problems) > 0 {
+			return errReported
+		}
 	}
 	// From the plugins, which tidy leaves as they are.
 	runtime, err := importmap.Runtime(declared.Udone.Plugins)
@@ -587,9 +605,10 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		return nil
 	case "dev":
 		pkgDir := treeDir(cacheDir, lockID)
-		if cfg.offline || pin != nil {
+		if cfg.offline || pin != nil || slices.ContainsFunc(packages, npm.IsGit) {
 			// Not from -cdn, where the browser would go: from the cache. So
-			// too for Tailwind, which reads the packages' style sheets.
+			// too for Tailwind, which reads the packages' style sheets, and for
+			// packages from a git host, which no CDN has compiled.
 			if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 				return err
 			}
@@ -715,6 +734,35 @@ func prerenderPages(ctx context.Context, outDir, cacheDir, runtime string, paths
 	}
 	fmt.Printf("prerendered %d pages in %s\n", rep.Rendered, time.Since(start).Round(time.Millisecond))
 	return nil
+}
+
+// experimental reports whether UDONE_EXPERIMENTAL=1 turns on what is being
+// tried out: dependencies on git hosts' tags, and check's report on a
+// package.
+func experimental() bool {
+	return os.Getenv("UDONE_EXPERIMENTAL") == "1"
+}
+
+// gitHub is github.com, or, for tests, what UDONE_GITHUB_GIT (the git
+// server) and UDONE_GITHUB_ARCHIVE (the archives) point at.
+func gitHub() ghpkg.GitHub {
+	g := ghpkg.DefaultGitHub
+	if v := os.Getenv("UDONE_GITHUB_GIT"); v != "" {
+		g.GitBase = v
+	}
+	if v := os.Getenv("UDONE_GITHUB_ARCHIVE"); v != "" {
+		g.ArchiveBase = v
+	}
+	return g
+}
+
+// declaresExports reports whether package.json has "exports", as a package
+// does and an app does not.
+func declaresExports(content []byte) bool {
+	var m struct {
+		Exports json.RawMessage `json:"exports"`
+	}
+	return json.Unmarshal(content, &m) == nil && m.Exports != nil
 }
 
 // tailwindPin returns the pin of the Tailwind that the app's plugin runs, or
