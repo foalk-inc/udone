@@ -1,5 +1,7 @@
 // Generated from the -json output of bench/pageload; see the Benchmarks page.
-export interface Stats {
+import type { Ranges, Replica } from "./build.data.ts";
+
+interface StatsValues {
   readonly median: number;
   readonly p25: number;
   readonly p75: number;
@@ -7,7 +9,9 @@ export interface Stats {
   readonly max: number;
 }
 
-export interface Metric {
+export type Stats = StatsValues & Ranges<StatsValues>;
+
+interface MetricValues {
   readonly name: string;
   readonly unit: string;
   readonly plain: Stats;
@@ -17,7 +21,9 @@ export interface Metric {
   readonly high: number;
 }
 
-export interface Report {
+export type Metric = MetricValues & Ranges<MetricValues>;
+
+interface ReportValues {
   readonly date: string;
   readonly commit: string;
   readonly browser: string;
@@ -28,7 +34,10 @@ export interface Report {
   readonly runs: number;
   readonly stalled: Readonly<Record<string, number>>;
   readonly metrics: readonly Metric[];
+  readonly replicas?: readonly Replica[];
 }
+
+export type Report = ReportValues & Ranges<ReportValues>;
 
 export const results: readonly Report[] = [
   {

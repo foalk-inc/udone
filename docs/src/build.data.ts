@@ -1,5 +1,29 @@
 // Generated from the -json output of bench/build; see the Benchmarks page.
-export interface Stats {
+
+/** The lowest and highest of a number across the replicas it is the median of. */
+export type Span = readonly [number, number];
+
+/**
+ * The ranges of the numbers of T across the replicas they are the medians
+ * of: under the number's key with Range added, when the replicas differ.
+ */
+export type Ranges<T> = {
+  readonly [K in keyof T as NonNullable<T[K]> extends number ? `${K & string}Range` : never]?: Span;
+};
+
+/**
+ * One of the runners a report was combined from (bench/combine): each number
+ * is the median of theirs, and a key ending in Range holds their [min, max].
+ */
+export interface Replica {
+  readonly replica: number;
+  readonly run: number;
+  readonly attempt: number;
+  readonly runner?: string;
+  readonly cpu?: string;
+}
+
+interface StatsValues {
   readonly median: number;
   readonly p25: number;
   readonly p75: number;
@@ -7,7 +31,9 @@ export interface Stats {
   readonly max: number;
 }
 
-export interface Metric {
+export type Stats = StatsValues & Ranges<StatsValues>;
+
+interface MetricValues {
   readonly name: string;
   readonly unit: string;
   readonly a: Stats;
@@ -17,7 +43,9 @@ export interface Metric {
   readonly high: number;
 }
 
-export interface PageLoad {
+export type Metric = MetricValues & Ranges<MetricValues>;
+
+interface PageLoadValues {
   readonly date: string;
   readonly browser: string;
   readonly protocol: string;
@@ -33,7 +61,9 @@ export interface PageLoad {
   readonly metrics: readonly Metric[];
 }
 
-export interface Build {
+export type PageLoad = PageLoadValues & Ranges<PageLoadValues>;
+
+interface BuildValues {
   readonly tool: string;
   readonly runs: number;
   readonly medianMs: number;
@@ -42,7 +72,9 @@ export interface Build {
   readonly bytes: number;
 }
 
-export interface BuildReport {
+export type Build = BuildValues & Ranges<BuildValues>;
+
+interface BuildReportValues {
   readonly date: string;
   readonly commit: string;
   readonly machine: string;
@@ -50,7 +82,10 @@ export interface BuildReport {
   readonly builds: readonly Build[];
   readonly pageLoads: readonly PageLoad[];
   readonly versions: readonly string[];
+  readonly replicas?: readonly Replica[];
 }
+
+export type BuildReport = BuildReportValues & Ranges<BuildReportValues>;
 
 export const build: BuildReport = {
   "date": "2026-12-16",

@@ -1,5 +1,7 @@
 // Generated from the -json output of bench/footprint; see the Benchmarks page.
-export interface Tool {
+import type { Ranges, Replica } from "./build.data.ts";
+
+interface ToolValues {
   readonly name: string;
   readonly toolBytes: number;
   readonly packages: number;
@@ -9,12 +11,15 @@ export interface Tool {
   readonly installScripts: readonly string[];
 }
 
+export type Tool = ToolValues & Ranges<ToolValues>;
+
 export interface FootprintReport {
   readonly date: string;
   readonly commit: string;
   readonly machine: string;
   readonly tools: readonly Tool[];
   readonly versions: readonly string[];
+  readonly replicas?: readonly Replica[];
 }
 
 export const footprint: FootprintReport = {

@@ -1,5 +1,7 @@
 // Generated from the -json output of bench/worktree; see the Benchmarks page.
-export interface Median {
+import type { Ranges, Replica } from "./build.data.ts";
+
+interface MedianValues {
   readonly checkoutMs: number;
   readonly installMs: number;
   readonly serverMs: number;
@@ -9,7 +11,9 @@ export interface Median {
   readonly bytes: number;
 }
 
-export interface Single {
+export type Median = MedianValues & Ranges<MedianValues>;
+
+interface SingleValues {
   readonly tool: string;
   readonly cache: string;
   readonly runs: number;
@@ -18,7 +22,9 @@ export interface Single {
   readonly totalMaxMs: number;
 }
 
-export interface AtOnce {
+export type Single = SingleValues & Ranges<SingleValues>;
+
+interface AtOnceValues {
   readonly tool: string;
   readonly worktrees: number;
   readonly runs: number;
@@ -30,6 +36,8 @@ export interface AtOnce {
   readonly cacheBytes: number;
 }
 
+export type AtOnce = AtOnceValues & Ranges<AtOnceValues>;
+
 export interface Worktrees {
   readonly date: string;
   readonly commit: string;
@@ -38,6 +46,7 @@ export interface Worktrees {
   readonly single: readonly Single[];
   readonly atOnce: readonly AtOnce[];
   readonly versions: readonly string[];
+  readonly replicas?: readonly Replica[];
 }
 
 export const worktrees: Worktrees = {

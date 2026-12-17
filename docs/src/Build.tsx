@@ -1,7 +1,7 @@
 import { Show } from "solid-js";
 import CodeBlock from "./components/CodeBlock.tsx";
-import { BarChart, GroupedBarChart } from "./components/BarChart.tsx";
-import { build, type BuildReport, type Metric, type PageLoad } from "./build.data.ts";
+import { BarChart, GroupedBarChart, range } from "./components/BarChart.tsx";
+import { build, type BuildReport, type Metric, type PageLoad, type Span } from "./build.data.ts";
 
 const reproduce = `go build -o udone ./cmd/udone
 go run ./bench/build -udone ./udone -wasm udone-solid.wasm -json report.json`;
@@ -42,9 +42,40 @@ function paired(reports: readonly PageLoad[]): readonly PageLoad[] {
   return [...reports].sort((x, y) => order.indexOf(connection(x)) - order.indexOf(connection(y)));
 }
 
-function value(m: Metric, side: "a" | "b"): string {
-  const n = m[side].median;
+function amount(m: Metric, n: number): string {
   return m.unit === "" ? n.toFixed(0) : `${n.toFixed(0)} ${m.unit}`;
+}
+
+function value(m: Metric, side: "a" | "b"): string {
+  return amount(m, m[side].median);
+}
+
+/** The ranges of both sides of a metric, udone's (b) first. */
+function ranges(m: Metric) {
+  return [
+    range(m.b.medianRange, (n) => amount(m, n)),
+    range(m.a.medianRange, (n) => amount(m, n)),
+  ] as const;
+}
+
+function percent(n: number): string {
+  return `${n > 0 ? "+" : ""}${n.toFixed(1)}%`;
+}
+
+/** How udone's median compares with Vite's, with the range of that across runs. */
+export function comparison(
+  m: { readonly change: number; readonly changeRange?: Span },
+  a: string,
+  b: string,
+): string {
+  const spread = m.changeRange
+    ? ` (range ${percent(m.changeRange[0])} to ${percent(m.changeRange[1])} across runs)`
+    : "";
+  return `${b} against ${a}: ${percent(m.change)}${spread}`;
+}
+
+function seconds(ms: number): string {
+  return `${(ms / 1000).toFixed(2)} s`;
 }
 
 export default function Build() {
@@ -68,7 +99,8 @@ export default function Build() {
             label: buildLabel(b.tool),
             value: b.medianMs,
             highlight: b.tool !== "vite",
-            detail: `${(b.medianMs / 1000).toFixed(2)} s`,
+            detail: seconds(b.medianMs),
+            range: range(b.medianMsRange, seconds),
           }))}
         />
         <BarChart
@@ -142,6 +174,8 @@ export function LoadChart(props: { readonly report: BuildReport }) {
             label: network(r),
             values: [ready.b.median, ready.a.median],
             details: [value(ready, "b"), value(ready, "a")],
+            ranges: ranges(ready),
+            note: comparison(ready, "Vite", "udone"),
           };
         })}
       />
@@ -160,6 +194,7 @@ export function LoadChart(props: { readonly report: BuildReport }) {
               label: network(r),
               values: [reqs.b.median, reqs.a.median],
               details: [value(reqs, "b"), value(reqs, "a")],
+              ranges: ranges(reqs),
             };
           })}
         />
@@ -176,6 +211,7 @@ export function LoadChart(props: { readonly report: BuildReport }) {
               label: network(r),
               values: [bytes.b.median, bytes.a.median],
               details: [value(bytes, "b"), value(bytes, "a")],
+              ranges: ranges(bytes),
             };
           })}
         />

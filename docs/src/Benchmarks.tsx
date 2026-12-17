@@ -1,10 +1,10 @@
 import { Show } from "solid-js";
 import CodeBlock from "./components/CodeBlock.tsx";
-import { GroupedBarChart } from "./components/BarChart.tsx";
+import { GroupedBarChart, range } from "./components/BarChart.tsx";
 import Playground from "./Playground.tsx";
 import Worktrees from "./Worktrees.tsx";
 import Footprint from "./Footprint.tsx";
-import Build from "./Build.tsx";
+import Build, { comparison } from "./Build.tsx";
 import Hmr from "./Hmr.tsx";
 import Large from "./Large.tsx";
 import { worktrees } from "./worktrees.data.ts";
@@ -17,6 +17,8 @@ const reproduce = () =>
 go run ./bench/pageload -dist dist -tree <cache>/trees/<lock id> -json report.json`;
 
 const rawData = "https://github.com/udone-dev/udone/blob/main/docs/src/benchmarks.data.ts";
+
+const workflow = "https://github.com/udone-dev/udone/blob/main/.github/workflows/bench.yml";
 
 function metric(report: Report, name: string): Metric {
   const found = report.metrics.find((m) => m.name === name);
@@ -34,15 +36,29 @@ function network(report: Report): string {
 export default function Benchmarks() {
   return (
     <>
-      <p>
-        Measured by the{" "}
-        <a href="https://github.com/udone-dev/udone/blob/main/.github/workflows/bench.yml">
-          Bench workflow
-        </a>{" "}
-        on a GitHub Actions runner ({worktrees.machine}). Charts below show relative comparisons;
-        each section links to its raw JSON numbers in GitHub. A shared runner is not a quiet
-        machine, so read the bars as reference comparisons.
-      </p>
+      <Show
+        when={worktrees.replicas}
+        fallback={
+          <p>
+            Measured by the <a href={workflow}>Bench workflow</a> on a GitHub Actions runner (
+            {worktrees.machine}). Charts below show relative comparisons; each section links to its
+            raw JSON numbers in GitHub. A shared runner is not a quiet machine, so read the bars as
+            reference comparisons.
+          </p>
+        }
+      >
+        {(replicas) => (
+          <p>
+            Measured by the <a href={workflow}>Bench workflow</a>, which runs every benchmark{" "}
+            {replicas().length} times at once, each on its own GitHub Actions runner (
+            {worktrees.machine}): runners differ in speed by up to a third from one to the next.
+            Each figure is the median of the {replicas().length} runs' medians, and each
+            comparison the median of their changes; the thin mark on a bar spans the lowest to the
+            highest of the {replicas().length}, and a bar's tooltip gives that range. Each section
+            links to its raw JSON numbers in GitHub.
+          </p>
+        )}
+      </Show>
 
       <h2>Browser playground, against Sandpack and WebContainer</h2>
       <Playground />
@@ -82,13 +98,13 @@ export default function Benchmarks() {
           ]}
           rows={results.map((r) => {
             const m = metric(r, "ready");
+            const ms = (n: number) => `${n.toFixed(0)} ${m.unit}`;
             return {
               label: network(r),
               values: [m.preload.median, m.plain.median],
-              details: [
-                `${m.preload.median.toFixed(0)} ${m.unit}`,
-                `${m.plain.median.toFixed(0)} ${m.unit}`,
-              ],
+              details: [ms(m.preload.median), ms(m.plain.median)],
+              ranges: [range(m.preload.medianRange, ms), range(m.plain.medianRange, ms)],
+              note: comparison(m, "without", "with modulepreload"),
             };
           })}
         />
@@ -101,13 +117,13 @@ export default function Benchmarks() {
           ]}
           rows={results.map((r) => {
             const m = metric(r, "lcp");
+            const ms = (n: number) => `${n.toFixed(0)} ${m.unit}`;
             return {
               label: network(r),
               values: [m.preload.median, m.plain.median],
-              details: [
-                `${m.preload.median.toFixed(0)} ${m.unit}`,
-                `${m.plain.median.toFixed(0)} ${m.unit}`,
-              ],
+              details: [ms(m.preload.median), ms(m.plain.median)],
+              ranges: [range(m.preload.medianRange, ms), range(m.plain.medianRange, ms)],
+              note: comparison(m, "without", "with modulepreload"),
             };
           })}
         />
