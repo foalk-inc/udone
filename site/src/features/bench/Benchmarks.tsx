@@ -100,7 +100,7 @@ function MetricCard(props: {
 
   return (
     <section
-      class="bench-card"
+      class="bench-card card"
       aria-label={props.title}
       style={{ "--bench-lines": scale().lines }}
     >
