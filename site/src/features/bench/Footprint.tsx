@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
 import Window from "../../components/Window.tsx";
 import { bench, type Row } from "./bench.data.ts";
-import { disk } from "./Benchmarks.tsx";
+import { disk, page } from "./Benchmarks.tsx";
 
 // What a new worktree holds, measured by bench/worktree: the app's own files
 // for udone, and the app with its node_modules for Vite with npm.
@@ -76,7 +76,8 @@ export default function Footprint() {
         </h3>
         <p class="footprint-note">
           One new worktree of the same React app, shared caches not counted. Vite with pnpm, Bun
-          or Deno: {othersDisk}.
+          or Deno: {othersDisk}. Measured on a GitHub Actions runner, {bench.date}:{" "}
+          <a href={page}>how</a>.
         </p>
       </div>
     </div>

@@ -1,7 +1,7 @@
 import { createMemo, For } from "solid-js";
 import { bench, type Row } from "./bench.data.ts";
 
-const page = "https://docs.udone.dev/benchmarks";
+export const page = "https://docs.udone.dev/benchmarks";
 const workflow = "https://github.com/udone-dev/udone/blob/main/.github/workflows/bench.yml";
 
 function seconds(ms: number): string {
