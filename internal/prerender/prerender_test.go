@@ -9,9 +9,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/foalk-inc/udone/internal/apptest"
 	"github.com/foalk-inc/udone/internal/browser"
@@ -84,7 +87,40 @@ func TestCrawl_Max(t *testing.T) {
 	results, warnings := crawl(t.Context(), []string{"/"}, 3, f.render, testOrigin, t.TempDir())
 
 	assert.Len(t, results, 3)
-	assert.Equal(t, []string{"prerender: the app has more than 3 pages; the first 3 were rendered"}, warnings)
+	assert.Equal(t, []string{"prerender: the app has more than 3 pages; the first 3 found were rendered"}, warnings)
+}
+
+func TestCrawl_SlowPage(t *testing.T) {
+	if runtime.NumCPU() < 2 {
+		t.Skip("one page at a time: nothing can pass a slow one")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		links := map[string][]string{
+			"/":  {testOrigin + "/slow", testOrigin + "/a"},
+			"/a": {testOrigin + "/b"},
+		}
+		var mu sync.Mutex
+		var events []string
+		note := func(e string) {
+			mu.Lock()
+			defer mu.Unlock()
+			events = append(events, e)
+		}
+		render := func(_ context.Context, p string) (pageResult, error) {
+			note("start " + p)
+			if p == "/slow" {
+				time.Sleep(10 * time.Second)
+				note("end /slow")
+			}
+			return pageResult{rendered: rendered{Mounts: map[string]string{"root": p}}, links: links[p]}, nil
+		}
+
+		results, warnings := crawl(t.Context(), []string{"/"}, 10, render, testOrigin, t.TempDir())
+
+		assert.Equal(t, []string{"/", "/a", "/b", "/slow"}, paths(results))
+		assert.Empty(t, warnings)
+		assert.Less(t, slices.Index(events, "start /b"), slices.Index(events, "end /slow"), "a link found while a slow page renders is followed at once: %v", events)
+	})
 }
 
 func TestCrawl_Canceled(t *testing.T) {
