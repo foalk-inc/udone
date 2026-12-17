@@ -1062,13 +1062,9 @@ code {
 /* ---------- Footprint ---------- */
 .footprint {
   margin-top: 2.5rem;
-  padding: 1rem;
   display: grid;
   gap: 1.5rem;
   align-items: center;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--panel);
 }
 
 .footprint-trees {
@@ -1131,7 +1127,7 @@ code {
 }
 
 .footprint + .features {
-  margin-top: 1rem;
+  margin-top: 3rem;
 }
 
 .icon {
