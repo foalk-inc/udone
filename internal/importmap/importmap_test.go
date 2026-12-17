@@ -865,3 +865,28 @@ func TestTreePath_Validation(t *testing.T) {
 		assert.Error(t, err, bad)
 	}
 }
+
+func TestRecord_RequiresJSON(t *testing.T) {
+	tests := map[string]struct {
+		record importmap.Record
+		want   bool
+	}{
+		"no CommonJS": {},
+		"CommonJS that requires scripts only": {
+			record: importmap.Record{Map: importmap.Map{Requires: map[string]map[string]string{"a@1.0.0/index.js": {"./b": "a@1.0.0/b.js"}}}},
+		},
+		"CommonJS that requires a .json file, in dev": {
+			record: importmap.Record{Map: importmap.Map{Requires: map[string]map[string]string{"a@1.0.0/index.js": {"./data.json": "a@1.0.0/data.json"}}}},
+			want:   true,
+		},
+		"CommonJS that requires a .json file, in the build": {
+			record: importmap.Record{Production: importmap.Map{Requires: map[string]map[string]string{"a@1.0.0/index.js": {"./data": "a@1.0.0/data.json"}}}},
+			want:   true,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.record.RequiresJSON())
+		})
+	}
+}
