@@ -48,16 +48,22 @@ type Pin struct {
 	SHA256  map[string]string `json:"sha256"` // by file name, one for each system
 }
 
-// A style sheet that only borrows from another, to @apply its classes, says so
-// with @reference.
-var needsTailwind = regexp.MustCompile(`@import\s*(?:url\(\s*["']?tailwindcss(?:/[^"'\s)]*)?["']?\s*\)|["']tailwindcss(?:/[^"']*)?["'])|@reference\s*["']`)
+// reference is how a style sheet that only borrows from another, to @apply
+// its classes, says so.
+var reference = regexp.MustCompile(`@reference\s*["']`)
 
 var comments = regexp.MustCompile(`(?s)/\*.*?\*/`)
 
 // uses reports whether a style sheet, by its own content, is one that
-// Tailwind has to compile. UsesFile also follows its @imports.
+// Tailwind has to compile: it @imports tailwindcss, or a part of it, or says
+// @reference. UsesFile also follows its @imports.
 func uses(css []byte) bool {
-	return needsTailwind.Match(comments.ReplaceAll(css, nil))
+	for _, at := range ImportURLs(css) {
+		if url := string(css[at[0]:at[1]]); url == "tailwindcss" || strings.HasPrefix(url, "tailwindcss/") {
+			return true
+		}
+	}
+	return reference.Match(comments.ReplaceAll(css, nil))
 }
 
 // importRule finds the URL of each @import in a style sheet, in one of the
@@ -65,8 +71,7 @@ func uses(css []byte) bool {
 var importRule = regexp.MustCompile(`@import\s*(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^"'\s)]+))\s*\)|"([^"]*)"|'([^']*)')`)
 
 // ImportURLs finds the URL of each @import in css, but in a comment, as the
-// offsets of each in css: every reader of @import in udone reads it so. An
-// empty URL is left out.
+// offsets of each in css: every reader of @import in udone reads it so.
 func ImportURLs(css []byte) [][2]int {
 	// Comments blanked out, so that the offsets stay those of css.
 	blank := comments.ReplaceAllFunc(css, func(c []byte) []byte {
@@ -76,9 +81,7 @@ func ImportURLs(css []byte) [][2]int {
 	for _, m := range importRule.FindAllSubmatchIndex(blank, -1) {
 		for g := 2; g < len(m); g += 2 {
 			if m[g] >= 0 {
-				if m[g] < m[g+1] {
-					urls = append(urls, [2]int{m[g], m[g+1]})
-				}
+				urls = append(urls, [2]int{m[g], m[g+1]})
 				break
 			}
 		}

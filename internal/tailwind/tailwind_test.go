@@ -22,16 +22,19 @@ func TestUses(t *testing.T) {
 		css  string
 		want bool
 	}{
-		"the framework":      {css: `@import "tailwindcss";`, want: true},
-		"single quotes":      {css: `@import 'tailwindcss';`, want: true},
-		"a part of it":       {css: `@import "tailwindcss/theme.css" layer(theme);`, want: true},
-		"url()":              {css: `@import url("tailwindcss");`, want: true},
-		"borrowed to @apply": {css: `@reference "./app.css"; a { @apply underline; }`, want: true},
-		"no space":           {css: `@import"tailwindcss";`, want: true},
-		"plain CSS":          {css: `body { margin: 0 }`},
-		"another package":    {css: `@import "tailwindcss-animate";`},
-		"only in a comment":  {css: `/* @import "tailwindcss"; */`},
-		"after a comment":    {css: "/* theme */\n@import \"tailwindcss\";", want: true},
+		"the framework":           {css: `@import "tailwindcss";`, want: true},
+		"single quotes":           {css: `@import 'tailwindcss';`, want: true},
+		"a part of it":            {css: `@import "tailwindcss/theme.css" layer(theme);`, want: true},
+		"url()":                   {css: `@import url("tailwindcss");`, want: true},
+		"url() unquoted":          {css: `@import url(tailwindcss);`, want: true},
+		"in upper case":           {css: `@IMPORT "tailwindcss";`},
+		"@reference in a comment": {css: `/* @reference "./app.css"; */`},
+		"borrowed to @apply":      {css: `@reference "./app.css"; a { @apply underline; }`, want: true},
+		"no space":                {css: `@import"tailwindcss";`, want: true},
+		"plain CSS":               {css: `body { margin: 0 }`},
+		"another package":         {css: `@import "tailwindcss-animate";`},
+		"only in a comment":       {css: `/* @import "tailwindcss"; */`},
+		"after a comment":         {css: "/* theme */\n@import \"tailwindcss\";", want: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -407,7 +410,7 @@ func TestImportURLs(t *testing.T) {
 		},
 		"with a layer after it": {css: `@import "pkg/x.css" layer(base);`, want: []string{"pkg/x.css"}},
 		"in a comment":          {css: `/* @import "a.css"; */ @import "b.css";`, want: []string{"b.css"}},
-		"empty":                 {css: `@import ""; @import url("");`},
+		"empty":                 {css: `@import ""; @import url("");`, want: []string{"", ""}},
 		"in upper case":         {css: `@IMPORT "a.css";`},
 		"none":                  {css: `a { color: red }`},
 	}
