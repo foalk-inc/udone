@@ -23,13 +23,13 @@ export interface FootprintReport {
 }
 
 export const footprint: FootprintReport = {
-  "date": "2026-12-16",
-  "commit": "5818957",
+  "date": "2026-12-17",
+  "commit": "28e8e6f",
   "machine": "linux/amd64, 4 cpus",
   "tools": [
     {
       "name": "udone",
-      "toolBytes": 28098942,
+      "toolBytes": 28388426,
       "packages": 7,
       "installFiles": 99,
       "installBytes": 9734081,
@@ -51,5 +51,28 @@ export const footprint: FootprintReport = {
   "versions": [
     "node v22.14.0",
     "vite vite/8.4.2 linux-x64 node-v22.14.0"
+  ],
+  "replicas": [
+    {
+      "replica": 1,
+      "run": 50113351163,
+      "attempt": 1,
+      "runner": "GitHub Actions 1000001213",
+      "cpu": "INTEL(R) XEON(R) PLATINUM 8573C"
+    },
+    {
+      "replica": 2,
+      "run": 50113351163,
+      "attempt": 1,
+      "runner": "GitHub Actions 1000001212",
+      "cpu": "AMD EPYC 7763 64-Core Processor"
+    },
+    {
+      "replica": 3,
+      "run": 50113351163,
+      "attempt": 1,
+      "runner": "GitHub Actions 1000001211",
+      "cpu": "AMD EPYC 9V45 96-Core Processor"
+    }
   ]
 };
