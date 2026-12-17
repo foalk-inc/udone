@@ -12,6 +12,7 @@ import (
 )
 
 func main() {
+	var builder play.Builder
 	api := js.Global().Get("Object").New()
 	api.Set("build", js.FuncOf(func(_ js.Value, args []js.Value) any {
 		if len(args) < 1 {
@@ -21,7 +22,7 @@ func main() {
 		if err := json.Unmarshal([]byte(args[0].String()), &req); err != nil {
 			return marshalError("invalid request: " + err.Error())
 		}
-		resp := play.Build(context.Background(), req)
+		resp := builder.Build(context.Background(), req)
 		out, err := json.Marshal(resp)
 		if err != nil {
 			return marshalError(err.Error())

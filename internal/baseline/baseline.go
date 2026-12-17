@@ -469,9 +469,10 @@ func (d *Data) support(s Status) string {
 	return strings.Join(parts, ", ")
 }
 
-// finishes are the keys of CSS that only finish how a page looks or feels,
-// with what they hold, such as cursor's keywords: a browser that does not
-// know one skips it, and lays the page out and runs it as before.
+// finishes are the keys of CSS and HTML that only finish how a page looks,
+// feels or loads, with what they hold, such as cursor's keywords or
+// loading="lazy": a browser that does not know one skips it, and lays the
+// page out and runs it as before.
 var finishes = map[string]bool{
 	"css.properties.accent-color":              true,
 	"css.properties.caret-color":               true,
@@ -479,6 +480,7 @@ var finishes = map[string]bool{
 	"css.properties.cursor":                    true,
 	"css.properties.hyphenate-character":       true,
 	"css.properties.hyphens":                   true,
+	"css.properties.outline":                   true, // dated by its rounded corners
 	"css.properties.scroll-behavior":           true,
 	"css.properties.scrollbar-color":           true,
 	"css.properties.scrollbar-width":           true,
@@ -489,11 +491,13 @@ var finishes = map[string]bool{
 	"css.properties.text-wrap.balance":         true,
 	"css.properties.text-wrap.pretty":          true,
 	"css.properties.text-wrap.stable":          true,
+	"html.elements.iframe.loading":             true,
+	"html.elements.img.loading":                true,
 }
 
-// finish reports whether key only finishes how a page looks or feels, as
-// text-wrap: pretty or cursor: pointer do, so that it counts neither toward
-// the browsers that run the app nor against a Baseline.
+// finish reports whether key, or a key it is under, is one of finishes, so
+// that it counts neither toward the browsers that run the app nor against a
+// Baseline.
 func finish(key string) bool {
 	for {
 		if finishes[key] {

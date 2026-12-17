@@ -20,13 +20,13 @@ func TestBuild_Compat(t *testing.T) {
 	defer cancel()
 	app := testBuildApp(t, map[string]string{
 		"index.html":       testPage,
-		"src/main.tsx":     `import "greet"; import "./style.css"; import "./more.css"; import("./late.css"); import "./img/icon"; import { a } from "/src/lib/a"; import { b } from "./old"; console.log(a, b);`,
+		"src/main.tsx":     `import "greet"; import "./style.css"; import "./more.css"; import("./late.css"); import "./img/icon"; import { a } from "/src/lib/a"; import { b } from "./old"; console.log(a, b, new URL("./worker.js", import.meta.url));`,
 		"src/lib/a.ts":     `export const a = 1;`,
 		"src/old/index.js": `export { a as b } from "../lib/a";`,
 		"src/style.css":    `p { color: red }`,
 		"src/more.css":     `b { color: blue }`,
 		"src/late.css":     `i { color: green }`,
-		"src/worker.js":    `import "./style.css";`,
+		"src/worker.js":    `import "./style.css"; import "./old/index.js";`,
 		"src/img/icon.ts":  `import logo from "../logo.svg"; console.log(logo);`,
 		"src/logo.svg":     `<svg/>`,
 	})
@@ -53,7 +53,7 @@ func TestBuild_Compat(t *testing.T) {
 	style, more, late := strings.Index(page, `href="./src/style.`), strings.Index(page, `href="./src/more.`), strings.Index(page, `href="./src/late.`)
 	assert.True(t, 0 < style && style < more && more < late, "linked in the order the imports apply: %s", page)
 	assert.NotContains(t, page, `href="./src/style.css"`, "by the name that carries its content's hash")
-	assert.Contains(t, main, `console.log(1,1)`, "the import from the root and the folder's index are bundled")
+	assert.Contains(t, main, `console.log(1,1,`, "the import from the root and the folder's index are bundled")
 	assert.NotContains(t, main, "lib/a")
 	assert.Contains(t, read("src/old/index.js"), `"../lib/a.js"`, "a plain module, copied, has its imports rewritten")
 	assert.Contains(t, read("src/worker.js"), `"./style.css.js"`, "a copied module imports the module beside the sheet")

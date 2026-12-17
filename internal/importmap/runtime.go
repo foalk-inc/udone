@@ -79,6 +79,14 @@ func JSXImportSource(runtime string) string {
 	return ""
 }
 
+// RendersInPlace reports whether the render of runtime draws in place of
+// what its element holds, as React's and Preact's do. Solid's adds to it, as
+// may any other: a page prerendered for it needs what was written removed
+// once the app has drawn.
+func RendersInPlace(runtime string) bool {
+	return runtime == ReactPlugin || runtime == PreactPlugin
+}
+
 // RuntimeOf is the runtime plugin that an import or a dependency named
 // specifier shows the app is written for, or empty.
 func RuntimeOf(specifier string) string {

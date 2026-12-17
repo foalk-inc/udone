@@ -1,10 +1,11 @@
 import { For } from "solid-js";
+import type { JSX } from "@solidjs/web";
 
 type TabsProps<T> = {
   label: string;
   items: readonly T[];
   current: T;
-  name: (item: T) => string;
+  name: (item: T) => JSX.Element;
   onSelect: (item: T) => void;
   // dark sits on an ink surface, light on the page.
   tone: "light" | "dark";

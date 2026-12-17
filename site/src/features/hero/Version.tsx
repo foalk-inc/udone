@@ -1,6 +1,6 @@
 import { createSignal, Show } from "solid-js";
 
-const latest = "https://api.github.com/repos/foalk-inc/udone/releases/latest";
+const latest = "https://api.github.com/repos/udone-dev/udone/releases/latest";
 
 // Version is the badge over the headline, with the version of the latest
 // release. It asks GitHub when the page opens, because udone is released
@@ -14,7 +14,7 @@ export default function Version() {
     .catch(() => {});
 
   return (
-    <a class="pill" href="https://github.com/foalk-inc/udone/releases/latest">
+    <a class="pill" href="https://github.com/udone-dev/udone/releases/latest">
       Latest release <Show when={version()}>
         <span class="pill-version">{version()}</span>
       </Show>

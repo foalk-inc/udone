@@ -1,0 +1,286 @@
+package prerender
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/foalk-inc/udone/internal/apptest"
+	"github.com/foalk-inc/udone/internal/browser"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// fakeSite is an app's pages by path, each with its links, as a renderer
+// would find them; a page it lacks fails to render. It records the pages
+// rendered, which may be several at once.
+type fakeSite struct {
+	links map[string][]string
+
+	mu       sync.Mutex
+	rendered []string
+}
+
+func (f *fakeSite) render(_ context.Context, p string) (pageResult, error) {
+	f.mu.Lock()
+	f.rendered = append(f.rendered, p)
+	f.mu.Unlock()
+	links, ok := f.links[p]
+	if !ok {
+		return pageResult{}, errors.New("no such page")
+	}
+	return pageResult{rendered: rendered{Mounts: map[string]string{"root": p}}, links: links}, nil
+}
+
+func paths(results []crawled) []string {
+	var out []string
+	for _, c := range results {
+		out = append(out, c.path)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestCrawl(t *testing.T) {
+	dir := apptest.App(t, map[string]string{"logo.svg": "<svg/>", "notes.html": "<p>"})
+	f := &fakeSite{links: map[string][]string{
+		"/":          {testOrigin + "/about", testOrigin + "/about#team", "https://example.com/", testOrigin + "/logo.svg", testOrigin + "/notes.html", "mailto:a@example.com"},
+		"/about":     {testOrigin + "/", testOrigin + "/team/", testOrigin + "/broken"},
+		"/team":      {testOrigin + "/team/ann"},
+		"/team/ann":  nil,
+		"/404":       nil,
+		"/unlinked":  nil,
+		"/elsewhere": nil,
+	}}
+
+	results, warnings := crawl(t.Context(), []string{"/", "/404"}, 10, f.render, testOrigin, dir)
+
+	assert.Equal(t, []string{"/", "/404", "/about", "/broken", "/team", "/team/ann"}, paths(results), "the links, followed: not other origins, files, nor what no link reaches")
+	assert.Empty(t, warnings)
+	assert.Len(t, f.rendered, 6, "each page once")
+	for _, c := range results {
+		if c.path == "/broken" {
+			assert.EqualError(t, c.err, "no such page")
+		} else {
+			assert.NoError(t, c.err, c.path)
+		}
+	}
+}
+
+func TestCrawl_Max(t *testing.T) {
+	f := &fakeSite{links: map[string][]string{
+		"/":  {testOrigin + "/a", testOrigin + "/b", testOrigin + "/c"},
+		"/a": nil, "/b": nil, "/c": nil,
+	}}
+
+	results, warnings := crawl(t.Context(), []string{"/"}, 3, f.render, testOrigin, t.TempDir())
+
+	assert.Len(t, results, 3)
+	assert.Equal(t, []string{"prerender: the app has more than 3 pages; the first 3 found were rendered"}, warnings)
+}
+
+func TestCrawl_SlowPage(t *testing.T) {
+	if runtime.NumCPU() < 2 {
+		t.Skip("one page at a time: nothing can pass a slow one")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		links := map[string][]string{
+			"/":  {testOrigin + "/slow", testOrigin + "/a"},
+			"/a": {testOrigin + "/b"},
+		}
+		var mu sync.Mutex
+		var events []string
+		note := func(e string) {
+			mu.Lock()
+			defer mu.Unlock()
+			events = append(events, e)
+		}
+		render := func(_ context.Context, p string) (pageResult, error) {
+			note("start " + p)
+			if p == "/slow" {
+				time.Sleep(10 * time.Second)
+				note("end /slow")
+			}
+			return pageResult{rendered: rendered{Mounts: map[string]string{"root": p}}, links: links[p]}, nil
+		}
+
+		results, warnings := crawl(t.Context(), []string{"/"}, 10, render, testOrigin, t.TempDir())
+
+		assert.Equal(t, []string{"/", "/a", "/b", "/slow"}, paths(results))
+		assert.Empty(t, warnings)
+		assert.Less(t, slices.Index(events, "start /b"), slices.Index(events, "end /slow"), "a link found while a slow page renders is followed at once: %v", events)
+	})
+}
+
+func TestCrawl_Canceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	f := &fakeSite{links: map[string][]string{"/": nil}}
+
+	results, _ := crawl(ctx, []string{"/"}, 10, f.render, testOrigin, t.TempDir())
+
+	assert.Empty(t, results)
+}
+
+func TestSite(t *testing.T) {
+	dir := apptest.App(t, map[string]string{
+		"index.html":           "built",
+		"src/main.1a2b3c4d.js": "console.log(1)",
+		"src/style.css":        "a{}",
+	})
+	shell := `<script type="module" src="./src/main.1a2b3c4d.js"></script>`
+	srv := httptest.NewServer(site{dir: dir, shell: shell})
+	defer srv.Close()
+	tests := map[string]struct {
+		path        string
+		document    bool
+		status      int
+		body        string
+		contentType string
+	}{
+		"the root":              {path: "/", document: true, status: 200, body: shell, contentType: "text/html; charset=utf-8"},
+		"index.html":            {path: "/index.html", document: true, status: 200, body: shell},
+		"a page":                {path: "/about", document: true, status: 200, body: `<script type="module" src="../src/main.1a2b3c4d.js"></script>`},
+		"a nested page":         {path: "/docs/start", document: true, status: 200, body: `<script type="module" src="../../src/main.1a2b3c4d.js"></script>`},
+		"a script":              {path: "/src/main.1a2b3c4d.js", status: 200, body: "console.log(1)", contentType: "text/javascript; charset=utf-8"},
+		"a style sheet":         {path: "/src/style.css", status: 200, body: "a{}", contentType: "text/css; charset=utf-8"},
+		"a missing file":        {path: "/data.json", status: 404},
+		"a page, not as a page": {path: "/about", status: 404},
+		"a directory":           {path: "/src", status: 404},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+tt.path, nil)
+			require.NoError(t, err)
+			if tt.document {
+				req.Header.Set("Sec-Fetch-Dest", "document")
+			}
+
+			res, err := http.DefaultClient.Do(req)
+
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, res.Body.Close()) }()
+			assert.Equal(t, tt.status, res.StatusCode)
+			if tt.body != "" {
+				body, err := io.ReadAll(res.Body)
+				require.NoError(t, err)
+				assert.Equal(t, tt.body, string(body))
+			}
+			if tt.contentType != "" {
+				assert.Equal(t, tt.contentType, res.Header.Get("Content-Type"))
+			}
+		})
+	}
+}
+
+// TestRun_NoBrowser builds nothing when there is no browser to render in:
+// the pages stay as they were built, with a warning, and the build goes on.
+func TestRun_NoBrowser(t *testing.T) {
+	dir := apptest.App(t, map[string]string{"index.html": testPage})
+	nowhere, err := url.Parse("ws://127.0.0.1:1/devtools/browser/1")
+	require.NoError(t, err)
+
+	rep, err := Run(t.Context(), Options{OutDir: dir, Browser: browser.Options{Endpoint: nowhere}})
+
+	require.NoError(t, err)
+	assert.Zero(t, rep.Rendered)
+	require.Len(t, rep.Warnings, 1)
+	assert.Contains(t, rep.Warnings[0], "prerender: no browser to render the pages in, so they are written as they were built: ")
+	page, err := os.ReadFile(filepath.Join(dir, "index.html"))
+	require.NoError(t, err)
+	assert.Equal(t, testPage, string(page))
+}
+
+func TestRun_NoMount(t *testing.T) {
+	page := `<html><body><div id="root">Loading</div></body></html>`
+	dir := apptest.App(t, map[string]string{"index.html": page})
+
+	rep, err := Run(t.Context(), Options{OutDir: dir, Paths: []string{"about"}})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"prerender: " + errNoMount.Error()}, rep.Warnings, "no browser is started for a page with nowhere to render")
+}
+
+func TestRun_BadPath(t *testing.T) {
+	dir := apptest.App(t, map[string]string{"index.html": testPage})
+	nowhere, err := url.Parse("ws://127.0.0.1:1/devtools/browser/1")
+	require.NoError(t, err)
+
+	rep, err := Run(t.Context(), Options{OutDir: dir, Paths: []string{"about", "/robots.txt"}, Browser: browser.Options{Endpoint: nowhere}})
+
+	require.NoError(t, err)
+	assert.Contains(t, rep.Warnings, `prerender: udone.prerender: "about" is not the path of a page, as /404`)
+	assert.Contains(t, rep.Warnings, `prerender: udone.prerender: "/robots.txt" is not the path of a page, as /404`)
+}
+
+func TestWrite(t *testing.T) {
+	tests := map[string]struct {
+		inPlace  bool
+		takeOver bool
+	}{
+		"in place, as React": {inPlace: true},
+		"adding, as Solid":   {takeOver: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := apptest.App(t, map[string]string{"index.html": testPage})
+			s, err := newShell(testPage)
+			require.NoError(t, err)
+			results := []crawled{
+				{path: "/", result: pageResult{rendered: rendered{Mounts: map[string]string{"root": "<p>home</p>"}}}},
+				{path: "/docs/start", result: pageResult{rendered: rendered{Mounts: map[string]string{"root": "<p>start</p>"}}}},
+				{path: "/broken", err: errors.New("the page threw: x")},
+			}
+			var rep Report
+
+			require.NoError(t, write(Options{OutDir: dir, RendersInPlace: tt.inPlace}, s, results, &rep))
+
+			assert.Equal(t, 2, rep.Rendered)
+			assert.Equal(t, []string{"prerender: /broken was not rendered, so it is written as it was built: the page threw: x"}, rep.Warnings)
+			home, err := os.ReadFile(filepath.Join(dir, "index.html"))
+			require.NoError(t, err)
+			assert.Contains(t, string(home), "<p>home</p>")
+			start, err := os.ReadFile(filepath.Join(dir, "docs", "start", "index.html"))
+			require.NoError(t, err)
+			assert.Contains(t, string(start), "<p>start</p>")
+			broken, err := os.ReadFile(filepath.Join(dir, "broken", "index.html"))
+			require.NoError(t, err)
+			assert.Contains(t, string(broken), `<div id="root"></div>`)
+			assert.Contains(t, string(broken), `src="../src/main.1a2b3c4d.js"`)
+			scripts, err := filepath.Glob(filepath.Join(dir, "udone", "prerender.*.js"))
+			require.NoError(t, err)
+			if tt.takeOver {
+				assert.Len(t, scripts, 1)
+				assert.Contains(t, string(home), `data-udone-prerendered`)
+			} else {
+				assert.Empty(t, scripts)
+				assert.NotContains(t, string(home), `data-udone-prerendered`)
+			}
+		})
+	}
+}
+
+func TestWrite_RootNotRendered(t *testing.T) {
+	dir := apptest.App(t, map[string]string{"index.html": testPage})
+	s, err := newShell(testPage)
+	require.NoError(t, err)
+	var rep Report
+
+	require.NoError(t, write(Options{OutDir: dir}, s, []crawled{{path: "/", err: errors.New("not rendered within 15s")}}, &rep))
+
+	page, err := os.ReadFile(filepath.Join(dir, "index.html"))
+	require.NoError(t, err)
+	assert.Equal(t, testPage, string(page), "as it was built")
+	assert.NoDirExists(t, filepath.Join(dir, "udone"))
+}

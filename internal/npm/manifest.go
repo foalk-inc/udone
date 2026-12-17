@@ -23,6 +23,17 @@ type Manifest struct {
 	Udone           struct {
 		Plugins []string                   `json:"plugins"` // sorted by ParseManifest
 		Proxy   map[string]json.RawMessage `json:"proxy"`   // path prefix to origin, for dev, which reads it
+
+		// Read only to say that udone no longer reads them: see Gone.
+		CompilerOptions json.RawMessage `json:"compilerOptions"`
+		Tsconfig        json.RawMessage `json:"tsconfig"`
+
+		// Experiments are the names of the experiments the app turns on;
+		// package experiment reads them.
+		Experiments []string `json:"experiments"`
+		// Prerender lists pages, as URL paths, that the prerender
+		// experiment renders though no link reaches them, such as "/404".
+		Prerender []string `json:"prerender"`
 	} `json:"udone"`
 }
 
@@ -209,6 +220,20 @@ func (m Manifest) ViteTools() []string {
 	return tools
 }
 
+// Gone lists the fields of "udone" that 0.4.0 read and udone no longer does,
+// as package.json writes them: compilerOptions, whose aliases are gone but
+// for @/, which is src/, and tsconfig, as udone writes no tsconfig.json.
+func (m Manifest) Gone() []string {
+	var gone []string
+	if m.Udone.CompilerOptions != nil {
+		gone = append(gone, "udone.compilerOptions")
+	}
+	if m.Udone.Tsconfig != nil {
+		gone = append(gone, "udone.tsconfig")
+	}
+	return gone
+}
+
 // IsViteTool reports whether the package named name is Vite's own: vite,
 // one under @vitejs, or one whose name starts with vite- or ends in -vite.
 func IsViteTool(name string) bool {
@@ -226,4 +251,19 @@ func (m Manifest) Declares(name string) bool {
 	_, dependency := m.Dependencies[name]
 	_, dev := m.DevDependencies[name]
 	return dependency || dev
+}
+
+// DeclaredPackage returns the declared dependency name that specifier imports
+// (exact match or "<name>/..." subpath), choosing the longest match when
+// nested.
+func (m Manifest) DeclaredPackage(specifier string) (string, bool) {
+	best := ""
+	for _, deps := range []map[string]string{m.Dependencies, m.DevDependencies} {
+		for name := range deps {
+			if (specifier == name || strings.HasPrefix(specifier, name+"/")) && len(name) > len(best) {
+				best = name
+			}
+		}
+	}
+	return best, best != ""
 }

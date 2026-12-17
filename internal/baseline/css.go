@@ -227,6 +227,11 @@ func (p *cssParser) atRule() {
 		return
 	}
 	p.use(t, "css.at-rules."+name)
+	if p.inStyle && conditional[name] {
+		// In a style rule, as .a { @media (…) { … } }, it is nested: a
+		// browser without nesting drops it.
+		p.use(t, "css.selectors.nesting")
+	}
 	if name == "supports" {
 		p.skipPrelude()
 		return

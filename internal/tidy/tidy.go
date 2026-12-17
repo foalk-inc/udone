@@ -79,6 +79,10 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 		if importmap.Provided(m.Udone.Plugins, specifier) {
 			continue
 		}
+		if name, ok := m.DeclaredPackage(specifier); ok {
+			used[name] = true
+			continue
+		}
 		if name := importmap.PackageName(specifier); npmName.MatchString(name) {
 			used[name] = true
 		}
@@ -151,8 +155,8 @@ func versionsByName(packages []npm.Package) map[string]string {
 	return versions
 }
 
-// sources lists every module and style sheet below src but the tests, with
-// the text of all of them, the tests' too. Unlike dev, tidy looks at all of
+// sources lists every module and style sheet below src but the tests and
+// declaration files, with the text of all of them, theirs too. Unlike dev, tidy looks at all of
 // them, not only what main.tsx reaches.
 func sources(appDir string) (files []string, text string, err error) {
 	srcDir := filepath.Join(appDir, "src")
@@ -163,9 +167,6 @@ func sources(appDir string) (files []string, text string, err error) {
 	err = filepath.WalkDir(srcDir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
-		}
-		if strings.HasSuffix(name, ".d.ts") {
-			return nil
 		}
 		switch filepath.Ext(name) {
 		case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".css":
@@ -180,7 +181,8 @@ func sources(appDir string) (files []string, text string, err error) {
 		if err != nil {
 			return err
 		}
-		if !compat.IsTest(filepath.ToSlash(rel)) {
+		// A declaration file is no module, but what it names is used.
+		if !compat.IsTest(filepath.ToSlash(rel)) && !strings.HasSuffix(name, ".d.ts") {
 			files = append(files, name)
 		}
 		all.Write(content)

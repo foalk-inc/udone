@@ -101,6 +101,18 @@ func TestClient_FetchTypes(t *testing.T) {
 	assert.FileExists(t, filepath.Join(tree, "greet", "index.js"))
 }
 
+func TestClient_FetchTypes_RequiresFetchFirst(t *testing.T) {
+	cache := t.TempDir()
+	missingTree := filepath.Join(cache, "missing-tree")
+	unist, _ := npmtest.Package(t, "@types/unist", "3.0.3", map[string]string{"index.d.ts": "export type V3 = 3;"})
+	client := npm.NewClient(npm.Registries{}, nil, 0, t.TempDir(), slog.New(slog.DiscardHandler))
+
+	err := client.FetchTypes(t.Context(), cache, missingTree, []npm.Package{unist})
+
+	assert.Error(t, err)
+	assert.NoDirExists(t, missingTree, "FetchTypes must not create pkgDir before Fetch")
+}
+
 func TestClient_Fetch_Integrity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
@@ -274,6 +286,31 @@ func TestClient_Resolve_NotOnNPM(t *testing.T) {
 	assert.ErrorContains(t, err, `404 Not Found (if @a/b is a package of JSR, declare it in package.json as "@a/b": "jsr:<range>")`)
 }
 
+// A lock edited to fetch a package from elsewhere, with an integrity that
+// matches what is there, is refused, not fetched.
+func TestClient_Resolve_FrozenTarballElsewhere(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	lock := `{
+  "version": "5",
+  "specifiers": {
+    "npm:greet@1": "1.0.0"
+  },
+  "npm": {
+    "greet@1.0.0": {
+      "integrity": "sha512-z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg/SpIdNs6c5H0NE8XYXysP+DGNKHfuwvY7kxvUdBeoGlODJ6+SfaPg==",
+      "tarball": "https://evil.example/greet.tgz"
+    }
+  }
+}
+`
+
+	packages, _, err := npmtest.Client(t, npm.Public.NPM).Resolve(ctx, []string{"greet@^1.0.0"}, []byte(lock), true)
+
+	assert.ErrorContains(t, err, "does not match the expected registry origin")
+	assert.Empty(t, packages)
+}
+
 func TestClient_Resolve_FrozenWithoutLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
@@ -313,7 +350,7 @@ func TestManifest_Reqs(t *testing.T) {
 			content: npmJSRManifest,
 			want:    []string{"@jsr/qumo__moq@^0.31.0", "@jsr/std__assert@1", "b@^1"},
 		},
-		"no dependencies":    {content: `{}`, want: nil},
+		"no dependencies": {content: `{}`, want: nil},
 		"without Vite's own": {
 			content: `{"dependencies": {"react": "^19"}, "devDependencies": {"vite": "^8", "@vitejs/plugin-react": "^6"}}`,
 			want:    []string{"react@^19"},
@@ -342,6 +379,29 @@ func TestManifest_ViteTools(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{"@preact/preset-vite", "@tailwindcss/vite", "@vitejs/plugin-react", "vite", "vite-plugin-solid", "vite-tsconfig-paths"}, m.ViteTools())
+}
+
+func TestManifest_Gone(t *testing.T) {
+	tests := map[string]struct {
+		content string
+		want    []string
+	}{
+		"as 0.4.0 wrote it": {
+			content: `{"udone": {"plugins": ["react"], "tsconfig": true, "compilerOptions": {"paths": {"@/*": ["./src/*"]}}}}`,
+			want:    []string{"udone.compilerOptions", "udone.tsconfig"},
+		},
+		"tsconfig false": {content: `{"udone": {"tsconfig": false}}`, want: []string{"udone.tsconfig"}},
+		"neither":        {content: `{"udone": {"plugins": ["react"]}}`},
+		"no udone field": {content: `{}`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			m, err := npm.ParseManifest([]byte(tt.content))
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.want, m.Gone())
+		})
+	}
 }
 
 func TestManifest_Declares(t *testing.T) {
@@ -434,6 +494,14 @@ func TestParseManifest_Invalid(t *testing.T) {
 			assert.ErrorContains(t, err, tt.want)
 		})
 	}
+}
+
+func TestParseManifest_Experiments(t *testing.T) {
+	m, err := npm.ParseManifest([]byte(`{"udone":{"plugins":["react"],"experiments":["prerender"],"prerender":["/404"]}}`))
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"prerender"}, m.Udone.Experiments)
+	assert.Equal(t, []string{"/404"}, m.Udone.Prerender)
 }
 
 func TestParseManifest_ProxyAsViteWritesIt(t *testing.T) {

@@ -16,22 +16,22 @@ import (
 )
 
 // ask runs the resolver on a request and reads its answer.
-func ask(t *testing.T, ctx context.Context, request map[string]any) resolution {
-	t.Helper()
+func ask(tb testing.TB, ctx context.Context, request map[string]any) resolution {
+	tb.Helper()
 	body, err := json.Marshal(request)
-	require.NoError(t, err)
-	answer, err := wasmtest.Helper(t).Resolve(ctx, body, false)
-	require.NoError(t, err)
+	require.NoError(tb, err)
+	answer, err := wasmtest.Helper(tb).Resolve(ctx, body, false)
+	require.NoError(tb, err)
 	var result resolution
-	require.NoError(t, json.Unmarshal(answer, &result))
-	require.Empty(t, result.Missing)
+	require.NoError(tb, json.Unmarshal(answer, &result))
+	require.Empty(tb, result.Missing)
 	return result
 }
 
 // frozen asks the resolver for a frozen resolve of reqs with lock.
-func frozen(t *testing.T, ctx context.Context, reqs []string, lock string) resolution {
-	t.Helper()
-	return ask(t, ctx, map[string]any{
+func frozen(tb testing.TB, ctx context.Context, reqs []string, lock string) resolution {
+	tb.Helper()
+	return ask(tb, ctx, map[string]any{
 		"reqs": reqs, "frozen": true, "lock": lock, "packuments": map[string]any{},
 		"registries": map[string]string{"@jsr": Public.JSR}, // as the client sends them
 	})
@@ -82,12 +82,13 @@ func TestLockAnswer_AsResolver(t *testing.T) {
 		require.NoError(t, err)
 		apps[dir] = app{declared.Reqs(), strings.ReplaceAll(string(lock), "\r\n", "\n")}
 	}
-	// Two versions of one name, an alias, a peer, an optional dependency,
+	// Two versions of one name, an alias, a peer, an optional peer, an
+	// optional dependency,
 	// os and cpu, and the flags, in a lock the resolver writes.
 	reqs := []string{"a@^1.0.0", "b@^2.0.0"}
 	made := ask(t, ctx, map[string]any{"reqs": reqs, "packuments": map[string]any{
 		"a": packument("a", map[string]map[string]any{"1.2.0": {
-			"dependencies":         map[string]string{"b": "^1.0.0", "alias": "npm:d@^1.0.0", "e": "^1.0.0"},
+			"dependencies":         map[string]string{"b": "^1.0.0", "alias": "npm:d@^1.0.0", "e": "^1.0.0", "f": "^1.0.0"},
 			"optionalDependencies": map[string]string{"d": "^1.0.0"},
 			"os":                   []string{"darwin", "linux"}, "cpu": []string{"x64", "arm64"},
 			"deprecated": "use b", "scripts": map[string]string{"postinstall": "x"}, "bin": map[string]string{"a": "a.js"},
@@ -95,6 +96,10 @@ func TestLockAnswer_AsResolver(t *testing.T) {
 		"b": packument("b", map[string]map[string]any{"1.0.0": {}, "2.1.0": {}}),
 		"d": packument("d", map[string]map[string]any{"1.0.0": {}}),
 		"e": packument("e", map[string]map[string]any{"1.0.0": {"peerDependencies": map[string]string{"b": "^1.0.0"}}}),
+		"f": packument("f", map[string]map[string]any{"1.0.0": {
+			"peerDependencies":     map[string]string{"b": "^1.0.0"},
+			"peerDependenciesMeta": map[string]any{"b": map[string]bool{"optional": true}},
+		}}),
 	}})
 	apps["made"] = app{reqs, made.Lock}
 	// A package of JSR's registry, with its tarball there.
@@ -103,6 +108,7 @@ func TestLockAnswer_AsResolver(t *testing.T) {
 	require.Contains(t, made.Lock, `"alias@npm:d@1.0.0"`)
 	require.Contains(t, made.Lock, `"b@1.0.0"`)
 	require.Contains(t, made.Lock, `_b@1.0.0`)
+	require.Contains(t, made.Lock, `"optionalPeers"`)
 
 	for name, a := range apps {
 		for ending, lock := range map[string]string{"LF": a.lock, "CRLF": strings.ReplaceAll(a.lock, "\n", "\r\n")} {
@@ -159,9 +165,12 @@ func TestLockAnswer_GivesUp(t *testing.T) {
 		"printed differently":               {reqs: reqs, lock: strings.ReplaceAll(text, "  ", "\t")},
 		"another version":                   {reqs: reqs, lock: strings.Replace(text, `"version": "5"`, `"version": "4"`, 1)},
 		"not JSON":                          {reqs: reqs, lock: "{"},
+		"explicit tarball":                  {reqs: []string{"a@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"tarball\": \"https://example.com/a.tgz\"\n    }\n  }\n}\n"},
+		"the registry's tarball":            {reqs: []string{"a@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"tarball\": \"https://registry.npmjs.org/a/-/a-1.0.0.tgz\"\n    }\n  }\n}\n"},
+		"an optional peer not locked":       {reqs: []string{"a@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"optionalPeers\": [\n        \"b\"\n      ]\n    }\n  }\n}\n"},
+		"an optional peer not a dep":        {reqs: []string{"a@^1.0.0", "b@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\",\n    \"npm:b@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"optionalPeers\": [\n        \"b\"\n      ]\n    },\n    \"b@1.0.0\": {}\n  }\n}\n"},
 		"a JSR package without its tarball": {reqs: []string{"@jsr/a__b@1.0.0"}, lock: oneLocked("@jsr/a__b", "")},
 		"a JSR package's tarball elsewhere": {reqs: []string{"@jsr/a__b@1.0.0"}, lock: oneLocked("@jsr/a__b", "https://registry.npmjs.org/@jsr/a__b/-/a__b-1.0.0.tgz")},
-		"an npm package's tarball":          {reqs: []string{"a@1.0.0"}, lock: oneLocked("a", "https://registry.npmjs.org/a/-/a-1.0.0.tgz")},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -170,6 +179,13 @@ func TestLockAnswer_GivesUp(t *testing.T) {
 			assert.False(t, ok, "the resolver answers")
 		})
 	}
+
+	t.Run("duplicate normalized requirements", func(t *testing.T) {
+		lock := "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {}\n  }\n}\n"
+		pkgs, _, ok := lockAnswer([]string{"a@^1.0.0", "a@1"}, []byte(lock), Public.JSR)
+		assert.True(t, ok)
+		assert.Len(t, pkgs, 1)
+	})
 }
 
 func TestNormalizeRange_Others(t *testing.T) {

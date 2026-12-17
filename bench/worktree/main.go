@@ -50,20 +50,24 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
+	// udone takes the Solid compiler from UDONE_WASM, in every command run here.
+	if err := os.Setenv("UDONE_WASM", *wasm); err != nil {
+		log.Fatal(err)
+	}
 	root, err := output(context.Background(), ".", "git", "rev-parse", "--show-toplevel")
 	if err != nil {
 		log.Fatal(err)
 	}
-	cfg := config{root: root, bin: *bin, wasm: *wasm, chrome: *chrome, runs: *runs, many: *many, manyRuns: *manyRuns, add: new(sync.Mutex)}
+	cfg := config{root: root, bin: *bin, chrome: *chrome, runs: *runs, many: *many, manyRuns: *manyRuns, add: new(sync.Mutex)}
 	if err := run(context.Background(), cfg, *only, *jsonPath); err != nil {
 		log.Fatal(err)
 	}
 }
 
 type config struct {
-	root, bin, wasm, chrome string // root: of the repository, where the fixtures are
-	runs, many, manyRuns    int
-	add                     *sync.Mutex // orders git worktree add, which cannot run twice at once
+	root, bin, chrome    string // root: of the repository, where the fixtures are
+	runs, many, manyRuns int
+	add                  *sync.Mutex // orders git worktree add, which cannot run twice at once
 }
 
 // tool is one way to get an app running from a worktree.
@@ -91,7 +95,7 @@ func tools() []tool {
 			name: "udone", fixture: "examples/react",
 			files: []string{"package.json", "js.lock", "js.importmap.json", "index.html", "src/main.tsx", "src/Counter.tsx", "src/style.css"},
 			dev: func(c config, dir, addr, cache string) *exec.Cmd {
-				return exec.Command(c.bin, "dev", "-wasm", c.wasm, "-cache", cache, "-addr", addr, dir)
+				return exec.Command(c.bin, "dev", "-cache", cache, "-addr", addr, dir)
 			},
 			env: func(string) []string { return nil },
 		},

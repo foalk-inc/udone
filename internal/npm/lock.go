@@ -57,9 +57,7 @@ func lockAnswer(reqs []string, lock []byte, jsrRegistry string) (packages []Pack
 	}
 	// The specifiers must be the requirements, written as the resolver
 	// writes them.
-	if len(file.Specifiers) != len(reqs) {
-		return nil, nil, false
-	}
+	seenSpecs := map[string]bool{}
 	var roots []string
 	for _, req := range reqs {
 		name, version, ok := splitNameAt(req)
@@ -70,11 +68,16 @@ func lockAnswer(reqs []string, lock []byte, jsrRegistry string) (packages []Pack
 		if !ok {
 			return nil, nil, false
 		}
-		locked, ok := file.Specifiers["npm:"+name+"@"+normalized]
+		specKey := "npm:" + name + "@" + normalized
+		locked, ok := file.Specifiers[specKey]
 		if !ok {
 			return nil, nil, false
 		}
+		seenSpecs[specKey] = true
 		roots = append(roots, name+"@"+locked)
+	}
+	if len(seenSpecs) != len(file.Specifiers) {
+		return nil, nil, false
 	}
 	// How deno_lockfile reads a dependency written as a name alone: the
 	// version of the package of that name, the last one by id.
@@ -88,10 +91,16 @@ func lockAnswer(reqs []string, lock []byte, jsrRegistry string) (packages []Pack
 		versionByName[name] = version
 	}
 	// What the resolver walks: dependencies and optional ones. An optional
-	// peer it writes is among the dependencies too.
+	// peer it writes is among the dependencies too; one that is not, it drops
+	// or fails on.
 	deps := map[string][]string{} // by id
 	for _, id := range ids {
 		p := file.NPM[id]
+		for _, peer := range p.OptionalPeers {
+			if !slices.Contains(p.Dependencies, peer) {
+				return nil, nil, false
+			}
+		}
 		for _, dep := range slices.Concat(p.Dependencies, p.OptionalDependencies) {
 			_, target, ok := readDep(dep, versionByName)
 			if !ok {

@@ -1,0 +1,359 @@
+import { For, Show } from "solid-js";
+import ButtonLink from "../components/ButtonLink.tsx";
+import Icon from "../components/Icon.tsx";
+import type { IconName } from "../components/Icon.tsx";
+
+const repo = "https://github.com/udone-dev/udone";
+
+interface Link {
+  readonly href: string;
+  readonly label: string;
+}
+
+interface Item {
+  readonly name: string;
+  readonly body: string;
+  readonly links?: readonly Link[];
+}
+
+// A stage says how far along a milestone is. The page shows it in words and in
+// the shape of the milestone's mark on the road, never by color alone.
+type Stage = "next" | "building" | "planned" | "designing" | "goal";
+
+const stageLabel: Record<Stage, string> = {
+  next: "Coming next",
+  building: "In progress",
+  planned: "Planned",
+  designing: "Being designed",
+  goal: "The goal",
+};
+
+interface Milestone {
+  readonly title: string;
+  readonly stage: Stage;
+  readonly summary: string;
+  // link is the release's milestone on GitHub, or what the stop means.
+  readonly link: Link;
+  readonly items: readonly Item[];
+}
+
+interface Principle extends Item {
+  readonly icon: IconName;
+}
+
+// issues links a release to its milestone on GitHub.
+function issues(milestone: number): Link {
+  return { href: `${repo}/milestone/${milestone}`, label: "All issues" };
+}
+
+interface Release {
+  readonly version: string;
+  readonly date: string;
+}
+
+// releases are the versions out so far, newest first: a release adds a line at
+// the top. The newest is the "you are here" mark at the start of the road; the
+// two newest are listed under it, with a link to all, and none is a stop.
+const releases: readonly [Release, ...Release[]] = [
+  { version: "0.5.0", date: "2026-12-18" },
+  { version: "0.4.0", date: "2026-12-11" },
+  { version: "0.3.0", date: "2026-12-10" },
+  { version: "0.2.0", date: "2026-12-10" },
+  { version: "0.1.1", date: "2026-12-10" },
+  { version: "0.1.0", date: "2026-12-10" },
+];
+
+const released = releases[0];
+
+// direction is what udone stands for: the lines the team holds while it plans.
+const direction: readonly Principle[] = [
+  {
+    icon: "shield",
+    name: "Your machine stays yours",
+    body:
+      "No install scripts, no config files that execute, no test runner with full access: package code runs only in a browser's sandbox.",
+    links: [{ href: `${repo}/pull/382`, label: "The rule" }],
+  },
+  {
+    icon: "box",
+    name: "Nothing hidden inside",
+    body:
+      "udone carries no JavaScript engine. When code has to run, a real browser runs it: one udone fetches and verifies, or your own.",
+    links: [{ href: `${repo}/discussions/267`, label: "Why" }],
+  },
+  {
+    icon: "globe",
+    name: "Web standards, no Node.js",
+    body:
+      "ES modules, import maps and the npm packages you already use, without node_modules and without the npm CLI.",
+    links: [{ href: `${repo}/discussions/374`, label: "Why" }],
+  },
+  {
+    icon: "flask",
+    name: "Tests on the real thing",
+    body:
+      "Your tests run in a real browser, so the DOM, Web Audio and workers behave exactly as they do for your users.",
+    links: [{ href: `${repo}/discussions/383`, label: "Why" }],
+  },
+  {
+    icon: "pulse",
+    name: "Proven on a live product",
+    body:
+      "We run udone on the frontend of a production app. Every snag becomes a fix in udone, never a workaround in the app.",
+  },
+];
+
+// milestones is written by hand, from what the team has decided, not from the
+// issue tracker: an item appears here once it is a plan, and moves when the
+// plan does.
+const milestones: readonly Milestone[] = [
+  {
+    title: "0.6.0",
+    stage: "next",
+    link: issues(2),
+    summary: "More of the ecosystem, lighter pages, and the browser as your tool.",
+    items: [
+      {
+        name: "More of the ecosystem",
+        body: "Packages from JSR, and your own packages side by side in one repository.",
+        links: [
+          { href: `${repo}/issues/222`, label: "JSR" },
+          { href: `${repo}/issues/221`, label: "Local packages" },
+        ],
+      },
+      {
+        name: "Lighter pages",
+        body:
+          "Each route loads only its own code, unused package code is dropped, and style sheets arrive as one file.",
+        links: [{ href: `${repo}/issues/109`, label: "Issue" }],
+      },
+      {
+        name: "udone test",
+        body: "Run your tests in a real browser with one command. Nothing else to install.",
+        links: [{ href: `${repo}/issues/259`, label: "Issue" }],
+      },
+      {
+        name: "udone shot",
+        body:
+          "Screenshot any page of your app at any width or color scheme with one command, without Playwright.",
+        links: [{ href: `${repo}/issues/387`, label: "Issue" }],
+      },
+      {
+        name: "udone run",
+        body:
+          "Code generators run in a browser, write only the files you approve, and stay offline unless you allow the network.",
+        links: [
+          { href: `${repo}/issues/381`, label: "Issue" },
+          { href: `${repo}/discussions/376`, label: "Discussion" },
+        ],
+      },
+      {
+        name: "Faster, every day",
+        body: "Quicker starts and rebuilds in dev and build.",
+      },
+    ],
+  },
+  {
+    title: "0.7.0",
+    stage: "planned",
+    link: issues(3),
+    summary: "Tests you can trust.",
+    items: [
+      {
+        name: "Deterministic tests for workers and audio",
+        body:
+          "One virtual clock across the page, its workers and its audio: no flaky timers, no waiting.",
+        links: [{ href: `${repo}/discussions/383`, label: "Discussion" }],
+      },
+      {
+        name: "Typed calls into workers",
+        body: "Call a worker like a function, with types, and no hand-written postMessage.",
+        links: [{ href: `${repo}/issues/385`, label: "Issue" }],
+      },
+    ],
+  },
+  {
+    title: "0.8.0",
+    stage: "designing",
+    link: issues(4),
+    summary: "Ship your own packages.",
+    items: [
+      {
+        name: "Ship your own packages",
+        body:
+          "Push a tag and that is the release, as in Go. Other udone apps use it from GitHub, with a hash of its files in js.lock.",
+        links: [{ href: `${repo}/discussions/375`, label: "Discussion" }],
+      },
+      {
+        name: "Check a package before it ships",
+        body: "udone check on a package catches exports that point at nothing, CommonJS and undeclared dependencies before you tag.",
+        links: [{ href: `${repo}/issues/377`, label: "Issue" }],
+      },
+    ],
+  },
+  {
+    title: "1.0",
+    stage: "goal",
+    summary: "Stable enough to build a product on.",
+    link: { href: `${repo}/discussions/388`, label: "What 1.0 means" },
+    items: [
+      {
+        name: "A promise on formats and commands",
+        body:
+          "Your settings, lock files and documented commands keep working through 1.x; any change comes with a migration udone tidy does for you.",
+      },
+      {
+        name: "The whole loop without Node.js",
+        body: "Start, dev, build, check, test and ship a package.",
+      },
+      {
+        name: "Proven in production",
+        body: "Real apps run on udone, the live product it is grown on among them.",
+      },
+    ],
+  },
+];
+
+function ItemLinks(props: { readonly item: Item }) {
+  return (
+    <Show when={props.item.links}>
+      {(links) => (
+        <p class="road-links">
+          <For each={links()}>
+            {(link) => (
+              <a class="road-link" href={link.href} aria-label={`${link.label}: ${props.item.name}`}>
+                {link.label}
+              </a>
+            )}
+          </For>
+        </p>
+      )}
+    </Show>
+  );
+}
+
+export default function Milestones() {
+  document.title = "Milestones · udone";
+  return (
+    <>
+      <section class="section ms-top" aria-labelledby="milestones-title">
+        <div class="ms-intro">
+          <div>
+            <p class="kicker">Roadmap</p>
+            <h1 id="milestones-title" class="section-title">Where udone is going</h1>
+          </div>
+          <p class="section-lead ms-lead">
+            A frontend toolchain that needs no Node.js, runs no package code on your machine, and gets
+            lighter with every release. Here is what is shipping and what comes next, chosen by the
+            team.
+          </p>
+        </div>
+
+        <h2 class="road-heading">What we stand for</h2>
+        <ul class="principles">
+          <For each={direction}>
+            {(principle) => (
+              <li class="principle">
+                <details>
+                  <summary>
+                    <Icon name={principle.icon} />
+                    <span>{principle.name}</span>
+                  </summary>
+                  <p>{principle.body}</p>
+                  <ItemLinks item={principle} />
+                </details>
+              </li>
+            )}
+          </For>
+        </ul>
+      </section>
+
+      <section class="section ms-road" aria-labelledby="road-title">
+        <h2 id="road-title" class="road-heading">The road ahead</h2>
+        <p class="road-lead">
+          Each stop is a release, on the way to 1.0. Open an item to read more; items move along
+          the road as the plan does.
+        </p>
+        <ol class="road">
+          <li class="road-stop road-stop-now" aria-current="step">
+            <span class="road-mark" aria-hidden="true" />
+            <p class="road-stage">You are here</p>
+            <h3 class="road-version">{released.version}</h3>
+            <p class="road-summary">Out now.</p>
+            <ul class="road-releases" aria-label="Releases">
+              <For each={releases.slice(0, 2)}>
+                {(release) => (
+                  <li>
+                    <a href={`${repo}/releases/tag/v${release.version}`}>{release.version}</a>{" "}
+                    <time datetime={release.date}>{release.date}</time>
+                  </li>
+                )}
+              </For>
+            </ul>
+            <a class="road-link" href={`${repo}/releases`}>
+              All releases
+            </a>
+          </li>
+          <For each={milestones}>
+            {(milestone) => (
+              <li class={`road-stop road-stop-${milestone.stage}`}>
+                <span class="road-mark" aria-hidden="true" />
+                <p class="road-stage">{stageLabel[milestone.stage]}</p>
+                <h3 class="road-version">{milestone.title}</h3>
+                <p class="road-summary">{milestone.summary}</p>
+                <a
+                  class="road-link road-all"
+                  href={milestone.link.href}
+                  aria-label={`${milestone.link.label}: ${milestone.title}`}
+                >
+                  {milestone.link.label}
+                </a>
+                <ul class="road-items">
+                  <For each={milestone.items}>
+                    {(item) => (
+                      <li class="road-item">
+                        <details>
+                          <summary>{item.name}</summary>
+                          <p>{item.body}</p>
+                          <ItemLinks item={item} />
+                        </details>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+                <Show when={milestone.stage === "goal"}>
+                  <a class="road-idea" href="#contribute">
+                    + Your idea
+                  </a>
+                </Show>
+              </li>
+            )}
+          </For>
+        </ol>
+        <section id="contribute" class="invite" aria-labelledby="contribute-title">
+          <p class="kicker">Before 1.0</p>
+          <h2 id="contribute-title" class="invite-title">Something you want on the road?</h2>
+          <p class="invite-lead">
+            Features, bug reports and pull requests are welcome. What the team takes on gets a place on
+            this page.
+          </p>
+          <div class="hero-actions">
+            <ButtonLink variant="primary" href={`${repo}/issues/new`}>
+              Open an issue
+            </ButtonLink>
+            <ButtonLink variant="ghost" href={`${repo}/discussions/new?category=ideas`}>
+              Start a discussion
+            </ButtonLink>
+            <ButtonLink variant="ghost" href={`${repo}/blob/main/CONTRIBUTING.md`}>
+              Contribute a pull request
+            </ButtonLink>
+          </div>
+        </section>
+        <p class="road-more">
+          Not planned for a release yet: <a href={`${repo}/milestone/5`}>the Backlog</a>. Ideas:{" "}
+          <a href={`${repo}/discussions`}>Discussions</a>.
+        </p>
+      </section>
+    </>
+  );
+}

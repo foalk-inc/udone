@@ -115,8 +115,9 @@ func (s *server) watch(ctx context.Context) {
 				return err == nil && uses
 			})
 			// Tailwind sees the change too, and the page is told when its CSS
-			// is ready; told now, the page would load the CSS before it.
-			if tracked, err := tailwind.TrackedSheets(s.app); err == nil && tracked[name] {
+			// is ready; told now, the page would load the CSS before it. An
+			// error, as of a CSS module, Tailwind does not build.
+			if tracked, err := tailwind.TrackedSheets(s.app); err == nil && tracked[name] && m.Type != "error" {
 				return
 			}
 		}

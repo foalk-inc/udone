@@ -21,6 +21,7 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/reach"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/viteenv"
 )
@@ -51,8 +52,17 @@ type styleCompiler interface {
 // styles compiles the style sheets that import Tailwind; it is nil without
 // the tailwind plugin.
 //
-// It returns what the user should know of the build that did not stop it.
-func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir, pkgDir, cacheDir, lockID string, plugins []string) (warnings []string, err error) {
+// The output holds index.html and what the page refers to, but for the
+// packages and udone's own files: see copyApp.
+//
+// It returns what the user should know of the build that did not stop it,
+// and what it left out at the top of the app.
+func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir, pkgDir, cacheDir, lockID string, plugins []string) (warnings, leftOut []string, err error) {
+	// esbuild names files by their real paths (#350). clearOut takes the
+	// directories as given: an -out that is a link is removed as a link, not
+	// emptied where it leads.
+	givenApp, givenOut := appDir, outDir
+	appDir, outDir, pkgDir = compat.Real(appDir), compat.Real(outDir), compat.Real(pkgDir)
 	minifiedDir, pack := "", ""
 	if cacheDir != "" {
 		// The pack of one app, by its directory: builds of two apps at once
@@ -65,18 +75,25 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	c = cc
 	made, entries, err := builtRecord(appDir, lockID, plugins)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	links, err := pageLinks(appDir)
+	if err != nil {
+		return nil, nil, err
 	}
 	// The packages are minified meanwhile: they need nothing of the bundle,
 	// which leaves cores idle. Their errors come after the bundle's, as
-	// they would if they were minified after it.
+	// they would if they were minified after it. A return before then stops
+	// them, and waits for them to stop.
+	hostCtx, cancelHost := context.WithCancel(ctx)
 	var hosted *hostedPackages
 	var hostErr error
 	var minifying sync.WaitGroup
-	minifying.Go(func() {
-		hosted, hostErr = hostPackages(pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
-	})
 	defer minifying.Wait()
+	defer cancelHost()
+	minifying.Go(func() {
+		hosted, hostErr = hostPackages(hostCtx, pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
+	})
 	// The bundle finds the packages the app imports, which spares a walk of
 	// the app's modules to check the record, but for when it cannot tell, or
 	// fails: then the walk's error comes first, as it would without the
@@ -87,37 +104,39 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if envErr == nil {
 		scripts, bundleErr = bundle(ctx, c, env, appDir, outDir, entries)
 	}
-	if bundleErr != nil || !scripts.covers(&made.Production) {
+	if bundleErr != nil || !scripts.covers(appDir, &made.Production) {
 		if err := walkedRecord(ctx, c, appDir, entries, made); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	cc.keep()
-	if err := clearOut(appDir, outDir); err != nil {
-		return nil, err
-	}
 	if bundleErr != nil {
-		return nil, bundleErr
-	}
-	if err := scripts.write(outDir); err != nil {
-		return nil, err
+		return nil, nil, bundleErr
 	}
 	minifying.Wait()
 	if hostErr != nil {
-		return nil, hostErr
+		return nil, nil, hostErr
+	}
+	// Only a build that got this far replaces the last one.
+	if err := clearOut(givenApp, givenOut); err != nil {
+		return nil, nil, err
+	}
+	outDir = compat.Real(givenOut)
+	if err := scripts.write(outDir); err != nil {
+		return nil, nil, err
 	}
 	if err := hosted.write(outDir); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	dir, packages := hosted.dir, hosted.made
 	own, err := writeModules(outDir, dir, packages)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	packageURL := func(file string) string { return href(dir + file) }
-	head, err := packages.Head(packageURL, own.url, "production")
+	head, err := withoutPreloadedHashes(packages).Head(packageURL, own.url, "production")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	head += preloads(packageURL, scripts, packages, own)
 	sheetOf := func(specifier string) (url, integrity string, ok bool) {
@@ -128,10 +147,34 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	sheetImports := func(name string, css []byte) ([]byte, error) {
 		return packages.Sheet(app, name, css, func(file string) string { return relativeURL(path.Dir(name), dir+file) })
 	}
-	if err := copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf, sheetImports); err != nil {
+	leftOut, err = copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf, sheetImports)
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(links, env.Unset()...), leftOut, nil
+}
+
+// pageLinks checks the links by which index.html loads files of the app
+// against what build writes (reach.MissingLinks). A file the app has where
+// udone does not serve it from, as under Vite's public/, is an error; one it
+// does not have is a warning, as the host may serve it.
+func pageLinks(appDir string) (warnings []string, err error) {
+	page, err := os.ReadFile(filepath.Join(appDir, "index.html"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
-	return env.Unset(), nil
+	var misplaced []error
+	for _, m := range reach.MissingLinks(os.DirFS(appDir), page) {
+		if m.Misplaced {
+			misplaced = append(misplaced, errors.New(m.String()))
+			continue
+		}
+		warnings = append(warnings, m.String())
+	}
+	return warnings, errors.Join(misplaced...)
 }
 
 // preloads declares up front the modules the page loads whatever it does: the
@@ -163,6 +206,21 @@ func preloads(packageURL func(file string) string, scripts *bundled, made *impor
 		link(packageURL(file), made.Integrity[file])
 	}
 	return b.String()
+}
+
+// withoutPreloadedHashes is made without the integrity of the files that
+// preloads declares, each of which its link checks against the same hash: the
+// hash is then in the page once. The browser loads a module once for its URL, so an
+// import of a preloaded file takes the module its link fetched and checked,
+// or fails as the link did, and the links come before any module of the page
+// starts. A file only an import() reaches keeps its hash in the import map.
+func withoutPreloadedHashes(made *importmap.Map) *importmap.Map {
+	m := *made
+	m.Integrity = maps.Clone(made.Integrity)
+	for _, file := range slices.Concat(made.Preload, made.Fetch) {
+		delete(m.Integrity, file)
+	}
+	return &m
 }
 
 // builtName is the name, relative to the output, of the file at name below
@@ -225,157 +283,137 @@ func ownPath(path string) string {
 	return strings.ReplaceAll(path, "@", "")
 }
 
-// copyApp writes the app's files into outDir, but for the modules that bundle
-// wrote into scripts, and inserts the import map into index.html. A
-// plain .js is copied too, for a URL may name it.
+// copyApp writes into outDir what the page refers to, but for the modules
+// that bundle wrote into scripts, and inserts the import map into
+// index.html: index.html; the files that it, the bundle, the style sheets
+// and the copied files name; and the well-known files beside index.html that
+// something asks for by a fixed URL, such as favicon.ico and robots.txt (see
+// reach.WellKnown). Nothing else of the app is written. A plain .js under src
+// that the bundle holds is written too only if something names it by URL, as
+// a Worker's new URL() does.
 //
-// A style sheet under src is also written under a name that carries its
-// content's hash, as src/style.1a2b3c4d.css, which index.html links to, so
-// that a host can keep it for good; its own name still serves what imports
-// it by that. index.html also links each style sheet the bundled modules
-// import, so that the page is styled when it first shows; sheetOf gives the
-// URL and integrity of a package's, by the specifier the app imports it by.
-// A plain style sheet's, or a CSS module's, @imports of packages' sheets are
-// pointed at their files by sheetImports, as importmap.Map.Sheet does.
-func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports func(name string, css []byte) ([]byte, error)) error {
-	written := map[string]string{} // output file -> the app file it came from
+// Each style sheet under src that index.html links or the bundled modules
+// import is written under a name that carries its content's hash, as
+// src/style.1a2b3c4d.css, which index.html links to, so that a host can keep
+// it for good; under its own name too only if something refers to it by
+// that, as another sheet's @import does. index.html also links each style
+// sheet the bundled modules import, so that the page is styled when it first
+// shows; sheetOf gives the URL and integrity of a package's, by the
+// specifier the app imports it by. A plain style sheet's, or a CSS
+// module's, @imports of packages' sheets are pointed at their files by
+// sheetImports, as importmap.Map.Sheet does.
+//
+// It returns what it left out at the top of the app, a directory with a
+// trailing /, but for what udone and the tools before it read
+// (compat.HiddenAppPath): the user may have meant the page to have it.
+func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports func(name string, css []byte) ([]byte, error)) ([]string, error) {
+	c := &copier{
+		ctx: ctx, styles: styles, env: env, sheetImports: sheetImports, appDir: appDir, outDir: outDir, app: os.DirFS(appDir),
+		written: map[string]string{}, reserved: map[string]string{}, done: map[string]copied{},
+	}
+	for name := range scripts.files {
+		c.written[name] = ""
+	}
 	for entry := range scripts.entries {
 		// bundle names the entry's file by its content, but the entry's
 		// import.meta.url names where its module would be, as src/main.js, and
 		// nothing else may be written there.
-		written[filepath.Join(outDir, filepath.FromSlash(builtName(entry)))] = entry
+		c.reserved[builtName(entry)] = entry
 	}
+	page, err := os.ReadFile(filepath.Join(appDir, "index.html"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	var seeds []string
+	if page != nil {
+		if seeds, err = c.page(string(page), head, scripts, sheetOf); err != nil {
+			return nil, err
+		}
+	}
+	seeds = append(seeds, scripts.refs...)
+	for _, pattern := range scripts.patterns {
+		files, err := reach.Glob(c.app, pattern)
+		if err != nil {
+			return nil, err
+		}
+		seeds = append(seeds, files...)
+	}
+	if err := reach.Walk(c.app, seeds, c.visit); err != nil {
+		return nil, err
+	}
+	return c.leftOut()
+}
+
+// copier writes the files of the app that the page refers to.
+type copier struct {
+	ctx    context.Context
+	styles styleCompiler
+	env    viteenv.Env
+	// sheetImports points a sheet's @imports of packages' sheets at their files.
+	sheetImports   func(name string, css []byte) ([]byte, error)
+	appDir, outDir string
+	app            fs.FS
+	// written holds each file written, relative to the output, with the app
+	// file it came from, or "" for one udone made.
+	written map[string]string
+	// reserved holds where each entry's module would be, as src/main.js,
+	// with the entry.
+	reserved map[string]string
+	// done holds what content made of each app file, which may be written
+	// under two names.
+	done map[string]copied
+}
+
+// copied is what copier.content made of an app file.
+type copied struct {
+	content []byte
+	// refs, if not nil, are the files a module names, relative to the
+	// output; reach.Walk reads what other files name in content.
+	refs []string
+}
+
+// file is made as reach.Walk reads it.
+func (made copied) file() reach.File {
+	return reach.File{Content: made.content, Refs: made.refs}
+}
+
+// page writes index.html, with head and the links to the style sheets, and
+// the sheets it links under the names that carry their hashes. It returns
+// the files it wrote, for reach.Walk to read.
+func (c *copier) page(page, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool)) ([]string, error) {
 	hashed := maps.Clone(scripts.entries) // app file -> the file index.html links to
-	var page []byte                       // index.html, written once every style sheet's name is known
-	styleModules := map[string]bool{}     // style sheets a copied module imports
-	app := os.DirFS(appDir)
-	err := filepath.WalkDir(appDir, func(name string, entry fs.DirEntry, err error) error {
+	linked := linkedSheets(page)
+	var sheets []string // under src, linked or imported, in the order they apply
+	wrote := []string{"index.html"}
+	for _, sheet := range slices.Sorted(maps.Keys(linked)) {
+		if strings.HasPrefix(sheet, "src/") && path.Ext(sheet) == ".css" {
+			sheets = append(sheets, sheet)
+		}
+	}
+	for _, sheet := range scripts.styles {
+		if !strings.HasPrefix(sheet, packageSheet) && !slices.Contains(sheets, sheet) {
+			sheets = append(sheets, sheet)
+		}
+	}
+	for _, sheet := range sheets {
+		if info, err := fs.Stat(c.app, sheet); err != nil || !info.Mode().IsRegular() {
+			continue // what the page links that is not there is the browser's to report
+		}
+		made, err := c.content(sheet)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		rel, err := filepath.Rel(appDir, name)
-		if err != nil || rel == "." {
-			return err
+		hashed[sheet] = contentName(sheet, string(made.content))
+		if err := c.write(hashed[sheet], sheet, made); err != nil {
+			return nil, err
 		}
-		if skipped(rel) || name == outDir {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if entry.IsDir() || !entry.Type().IsRegular() {
-			return nil
-		}
-		target := filepath.Join(outDir, rel)
-		if prior, ok := written[target]; ok {
-			if prior == filepath.ToSlash(rel) {
-				return nil // an entry, which bundle wrote
-			}
-			return fmt.Errorf("%s and %s both build to %s", prior, filepath.ToSlash(rel), filepath.ToSlash(filepath.Join(filepath.Dir(rel), filepath.Base(target))))
-		}
-		content, err := os.ReadFile(name)
-		if err != nil {
-			return err
-		}
-		slashRel := filepath.ToSlash(rel)
-		sheet := filepath.Ext(rel) == ".css" && strings.HasPrefix(slashRel, "src/")
-		usesTailwind := false
-		if sheet {
-			if usesTailwind, err = tailwind.UsesFile(app, slashRel); err != nil {
-				return err
-			}
-		}
-		switch {
-		case rel == "index.html":
-			page = content
-			return nil
-		case sheet && compat.IsCSSModule(slashRel):
-			if usesTailwind {
-				return fmt.Errorf("%s: a CSS module that uses Tailwind is not supported", slashRel)
-			}
-			css, _, err := compat.CSSModule(appDir, slashRel, true)
-			if err != nil {
-				return err
-			}
-			if content, err = sheetImports(slashRel, []byte(css)); err != nil {
-				return err
-			}
-		case usesTailwind:
-			if styles == nil {
-				return tailwind.NotEnabled(slashRel)
-			}
-			if content, err = styles.Compile(ctx, slashRel, true); err != nil {
-				return err
-			}
-		case sheet:
-			if content, err = sheetImports(slashRel, content); err != nil {
-				return err
-			}
-			minified := api.Transform(string(content), api.TransformOptions{
-				Loader: api.LoaderCSS, Sourcefile: slashRel,
-				MinifyWhitespace: true, MinifySyntax: true,
-			})
-			if len(minified.Errors) > 0 {
-				return fmt.Errorf("%s: %s", slashRel, minified.Errors[0].Text)
-			}
-			content = minified.Code
-		case importmap.Compiled(filepath.Ext(rel)) && strings.HasPrefix(slashRel, "src/"):
-			return nil // bundled
-		case (filepath.Ext(rel) == ".js" || filepath.Ext(rel) == ".mjs") && strings.HasPrefix(slashRel, "src/"):
-			// A plain module is copied, its imports pointed at the built
-			// files, and import.meta.env written in if a plugin gives it.
-			code, err := env.Module(slashRel, string(content))
-			if err == nil {
-				code, err = compat.Rewrite(appDir, slashRel, code, false)
-			}
-			if err == nil {
-				content, err = relativeImports(appDir, slashRel, code, styleModules)
-			}
-			if err != nil {
-				return fmt.Errorf("%s: %w", slashRel, err)
-			}
-		}
-		written[target] = slashRel
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
-		}
-		if filepath.Ext(rel) == ".css" && strings.HasPrefix(filepath.ToSlash(rel), "src/") {
-			hashed[filepath.ToSlash(rel)] = contentName(filepath.ToSlash(rel), string(content))
-			if err := writeFile(outDir, hashed[filepath.ToSlash(rel)], string(content)); err != nil {
-				return err
-			}
-		}
-		return os.WriteFile(target, content, 0o644)
-	})
-	if err != nil {
-		return err
+		wrote = append(wrote, hashed[sheet])
 	}
-	// What a copied module's import of a style sheet loads, as in dev.
-	for _, sheet := range slices.Sorted(maps.Keys(styleModules)) {
-		if _, ok := written[filepath.Join(outDir, filepath.FromSlash(sheet+".js"))]; ok {
-			return fmt.Errorf("%s.js is what an import of %[1]s builds to; rename it", sheet)
-		}
-		code := compat.StyleModule("./"+path.Base(sheet), "")
-		if compat.IsCSSModule(sheet) {
-			_, classes, err := compat.CSSModule(appDir, sheet, false)
-			if err != nil {
-				return err
-			}
-			code = compat.CSSModuleScript(classes, path.Base(sheet))
-		}
-		if err := writeFile(outDir, sheet+".js", code); err != nil {
-			return err
-		}
-	}
-	if page == nil {
-		return nil
-	}
-	linked := linkedSheets(string(page))
 	for _, sheet := range scripts.styles {
 		if specifier, ok := strings.CutPrefix(sheet, packageSheet); ok {
 			href, integrity, ok := sheetOf(specifier)
 			if !ok {
-				return fmt.Errorf("the app imports %q, which js.importmap.json does not list as a style sheet; run udone tidy", specifier)
+				return nil, fmt.Errorf("the app imports %q, which js.importmap.json does not list as a style sheet; run udone tidy", specifier)
 			}
 			head += `<link rel="stylesheet" href="` + html.EscapeString(href) + `" integrity="` + html.EscapeString(integrity) + `" crossorigin="anonymous">`
 			continue
@@ -388,11 +426,207 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 			head += `<link rel="stylesheet" href="` + html.EscapeString(href(built)) + `">`
 		}
 	}
-	builtHTML, err := builtPage(string(page), head, hashed)
+	built, err := builtPage(page, head, hashed)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return os.WriteFile(filepath.Join(outDir, "index.html"), []byte(builtHTML), 0o644)
+	c.done["index.html"] = copied{content: []byte(built)}
+	return wrote, c.write("index.html", "index.html", c.done["index.html"])
+}
+
+// visit writes the output's file at name, as reach.Walk visits it, and
+// gives what reach.Walk reads of it.
+func (c *copier) visit(name string, _ bool) (reach.File, error) {
+	if from, ok := c.written[name]; ok {
+		if from == "" {
+			return reach.File{}, nil // udone's
+		}
+		return c.done[from].file(), nil // written by page
+	}
+	return c.copy(name)
+}
+
+// copy writes the file that the output's file at name comes from, if the app
+// has one that build writes as it is: a module under src that the bundle
+// holds, what udone and the tools before it read, and what is in the output
+// already are not. It returns what reach.Walk reads of what it wrote. A
+// missing file is skipped: a URL that the page names may be the host's, or a
+// route of the app's, and one that names nothing is the browser's to report.
+func (c *copier) copy(name string) (reach.File, error) {
+	if _, ok := c.written[name]; ok || strings.HasPrefix(name, udone+"/") {
+		return reach.File{}, nil
+	}
+	if reach.Hidden(name) || compat.IsTest(name) {
+		return reach.File{}, nil // udone's own files, and the tests
+	}
+	file := filepath.Join(c.appDir, filepath.FromSlash(name))
+	if inOut, err := filepath.Rel(c.outDir, file); err == nil && (inOut == "." || filepath.IsLocal(inOut)) {
+		return reach.File{}, nil
+	}
+	if sheet, ok := strings.CutSuffix(name, ".css.js"); ok {
+		if _, err := fs.Stat(c.app, name); errors.Is(err, fs.ErrNotExist) {
+			return c.styleModule(sheet + ".css")
+		}
+	}
+	info, err := fs.Stat(c.app, name)
+	if err != nil || !info.Mode().IsRegular() {
+		return reach.File{}, nil
+	}
+	if strings.HasPrefix(name, "src/") && importmap.Compiled(path.Ext(name)) {
+		return reach.File{}, nil // bundled
+	}
+	if entry, ok := c.reserved[name]; ok {
+		if entry == name {
+			return reach.File{}, nil // a plain entry, which bundle wrote
+		}
+		return reach.File{}, fmt.Errorf("%s and %s both build to %s", entry, name, name)
+	}
+	made, err := c.content(name)
+	if err != nil {
+		return reach.File{}, err
+	}
+	return made.file(), c.write(name, name, made)
+}
+
+// styleModule writes what an import of the style sheet by a copied module
+// loads, as in dev, beside the sheet, which it refers to.
+func (c *copier) styleModule(sheet string) (reach.File, error) {
+	if info, err := fs.Stat(c.app, sheet); err != nil || !info.Mode().IsRegular() {
+		return reach.File{}, nil
+	}
+	if _, ok := c.reserved[sheet+".js"]; ok {
+		return reach.File{}, fmt.Errorf("%s.js is what an import of %[1]s builds to; rename it", sheet)
+	}
+	code := compat.StyleModule("./"+path.Base(sheet), "")
+	if compat.IsCSSModule(sheet) {
+		_, classes, err := compat.CSSModule(c.appDir, sheet, false)
+		if err != nil {
+			return reach.File{}, err
+		}
+		code = compat.CSSModuleScript(classes, path.Base(sheet))
+	}
+	made := copied{content: []byte(code), refs: []string{sheet}}
+	return made.file(), c.write(sheet+".js", "", made)
+}
+
+// write writes made as the output's file at name, from the app file from.
+func (c *copier) write(name, from string, made copied) error {
+	c.written[name] = from
+	return writeFile(c.outDir, name, string(made.content))
+}
+
+// content is what the output holds of the app file at name, and for a
+// module, the files it refers to. A style sheet under src is minified, or compiled if it is a
+// CSS module or imports Tailwind. A plain module under src has its imports
+// pointed at the built files, and import.meta.env written in if a plugin
+// gives it. Other files are as they are.
+func (c *copier) content(name string) (copied, error) {
+	if made, ok := c.done[name]; ok {
+		return made, nil
+	}
+	content, err := fs.ReadFile(c.app, name)
+	if err != nil {
+		return copied{}, err
+	}
+	inSrc := strings.HasPrefix(name, "src/")
+	var refs []string // nil but for a module
+	switch ext := path.Ext(name); {
+	case inSrc && ext == ".css":
+		if content, err = c.sheet(name, content); err != nil {
+			return copied{}, err
+		}
+	case inSrc && (ext == ".js" || ext == ".mjs"):
+		code, err := c.env.Module(name, string(content))
+		if err == nil {
+			code, err = compat.Rewrite(c.appDir, name, code, false)
+		}
+		if err == nil {
+			content, refs, err = relativeImports(c.appDir, name, code)
+		}
+		if err != nil {
+			return copied{}, fmt.Errorf("%s: %w", name, err)
+		}
+		files, patterns := reach.Module(name, string(content))
+		refs = append(refs, files...)
+		for _, pattern := range patterns {
+			matched, err := reach.Glob(c.app, pattern)
+			if err != nil {
+				return copied{}, fmt.Errorf("%s: %w", name, err)
+			}
+			refs = append(refs, matched...)
+		}
+		if refs == nil {
+			refs = []string{} // what Walk need not read
+		}
+	}
+	made := copied{content: content, refs: refs}
+	c.done[name] = made
+	return made, nil
+}
+
+// sheet is what the output holds of the style sheet under src at name, which
+// holds content.
+func (c *copier) sheet(name string, content []byte) ([]byte, error) {
+	usesTailwind, err := tailwind.UsesFile(c.app, name)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case compat.IsCSSModule(name):
+		if usesTailwind {
+			return nil, fmt.Errorf("%s: a CSS module that uses Tailwind is not supported", name)
+		}
+		css, _, err := compat.CSSModule(c.appDir, name, true)
+		if err != nil {
+			return nil, err
+		}
+		return c.sheetImports(name, []byte(css))
+	case usesTailwind:
+		if c.styles == nil {
+			return nil, tailwind.NotEnabled(name)
+		}
+		return c.styles.Compile(c.ctx, name, true)
+	}
+	content, err = c.sheetImports(name, content)
+	if err != nil {
+		return nil, err
+	}
+	minified := api.Transform(string(content), api.TransformOptions{
+		Loader: api.LoaderCSS, Sourcefile: name,
+		MinifyWhitespace: true, MinifySyntax: true,
+	})
+	if len(minified.Errors) > 0 {
+		return nil, fmt.Errorf("%s: %s", name, minified.Errors[0].Text)
+	}
+	return minified.Code, nil
+}
+
+// leftOut is what copyApp returns: what is at the top of the app that the
+// output has nothing of.
+func (c *copier) leftOut() ([]string, error) {
+	top, err := os.ReadDir(c.appDir)
+	if err != nil {
+		return nil, err
+	}
+	has := map[string]bool{} // the names at the top that a written file comes from
+	for _, from := range c.written {
+		if from != "" {
+			first, _, _ := strings.Cut(from, "/")
+			has[first] = true
+		}
+	}
+	var left []string
+	for _, entry := range top {
+		name := entry.Name()
+		if has[name] || name == "src" || compat.HiddenAppPath(name) || filepath.Join(c.appDir, name) == filepath.Clean(c.outDir) {
+			continue
+		}
+		if entry.IsDir() {
+			name += "/"
+		}
+		left = append(left, name)
+	}
+	return left, nil
 }
 
 // builtRecord reads js.importmap.json and checks that it was made from the
@@ -438,12 +672,6 @@ func walkedRecord(ctx context.Context, c compiler, appDir string, entries []stri
 	return nil
 }
 
-// skipped reports whether rel, relative to the app, stays out of the output:
-// udone's own files and the tests.
-func skipped(rel string) bool {
-	return compat.HiddenAppPath(filepath.ToSlash(rel)) || compat.IsTest(filepath.ToSlash(rel))
-}
-
 // clearOut empties outDir when it is inside the app. One outside the app may
 // hold files that are not a previous build, so it is only written over. A
 // directory that holds the app is refused.
@@ -463,8 +691,9 @@ func clearOut(appDir, outDir string) error {
 	return os.MkdirAll(outDir, 0o755)
 }
 
-// Root-relative URLs in src and href attributes.
-var rootURL = regexp.MustCompile(`\b(src|href)="/([^"/][^"]*)"`)
+// Root-relative URLs in src and href attributes, in double or single quotes
+// and in any case, as importmap.Entries reads them.
+var rootURL = regexp.MustCompile(`(?i)\b(src|href)\s*=\s*(?:"/([^"/][^"]*)"|'/([^'/][^']*)')`)
 
 // builtPage inserts head and makes the page's own URLs relative, pointing
 // those of hashed, the entries and style sheets, at the files named by their
@@ -475,11 +704,15 @@ func builtPage(page, head string, hashed map[string]string) (string, error) {
 	}
 	page = rootURL.ReplaceAllStringFunc(page, func(attr string) string {
 		m := rootURL.FindStringSubmatch(attr)
-		built, ok := hashed[m[2]]
-		if !ok {
-			built = builtName(m[2])
+		url, quote := m[2], `"`
+		if m[3] != "" {
+			url, quote = m[3], `'`
 		}
-		return m[1] + `="` + href(built) + `"`
+		built, ok := hashed[url]
+		if !ok {
+			built = builtName(url)
+		}
+		return m[1] + `=` + quote + href(built) + quote
 	})
 	return strings.Replace(page, "<!-- importmap -->", head, 1), nil
 }
@@ -509,12 +742,14 @@ func linkedSheets(page string) map[string]bool {
 }
 
 // relativeImports points relative imports in a copied .js/.mjs module at the
-// built files: an import of Counter.tsx must load Counter.js, and a synthetic
-// style.css.js import records the style sheet to emit beside it.
-func relativeImports(appDir, file, code string, styleModules map[string]bool) ([]byte, error) {
+// built files: an import of Counter.tsx must load Counter.js. It returns the
+// files the module imports, relative to the output, such as the style.css.js
+// that an import of a style sheet loads.
+func relativeImports(appDir, file, code string) ([]byte, []string, error) {
 	dir := path.Dir(file)
 	var mu sync.Mutex
 	changed := false
+	var imported []string
 	result := api.Build(api.BuildOptions{
 		Stdin:         &api.StdinOptions{Contents: code, ResolveDir: filepath.Dir(filepath.Join(appDir, filepath.FromSlash(file))), Sourcefile: path.Base(file), Loader: api.LoaderJS},
 		AbsWorkingDir: appDir,
@@ -537,24 +772,21 @@ func relativeImports(appDir, file, code string, styleModules map[string]bool) ([
 						mu.Lock()
 						changed = true
 						mu.Unlock()
-					case strings.HasSuffix(specifier, ".css.js"):
-						rel := path.Join(dir, specifier)
-						if _, err := os.Stat(filepath.Join(appDir, filepath.FromSlash(rel))); errors.Is(err, fs.ErrNotExist) {
-							mu.Lock()
-							styleModules[strings.TrimSuffix(rel, ".js")] = true
-							mu.Unlock()
-						}
 					}
+					mu.Lock()
+					imported = append(imported, path.Join(dir, specifier))
+					mu.Unlock()
 				}
 				return api.OnResolveResult{Path: specifier, External: true}, nil
 			})
 		}}},
 	})
 	if len(result.Errors) > 0 {
-		return nil, errors.New(result.Errors[0].Text)
+		return nil, nil, errors.New(result.Errors[0].Text)
 	}
+	slices.Sort(imported)
 	if !changed {
-		return []byte(code), nil
+		return []byte(code), imported, nil
 	}
-	return result.OutputFiles[0].Contents, nil
+	return result.OutputFiles[0].Contents, imported, nil
 }
