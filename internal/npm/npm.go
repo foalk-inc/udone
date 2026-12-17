@@ -15,11 +15,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/foalk-inc/udone/internal/files"
+	"github.com/foalk-inc/udone/internal/ghpkg"
 	"github.com/foalk-inc/udone/internal/offline"
 )
 
@@ -60,6 +62,11 @@ type Client struct {
 	// unpacking is held by Fetch and FetchTypes: dev may call them from two
 	// goroutines at once, which would unpack into one directory.
 	unpacking sync.Mutex
+	// git resolves dependencies on git hosts; nil until EnableGit.
+	git *ghpkg.Source
+	// archives are those of git hosts fetched by Resolve, by hash, for Fetch.
+	archives   map[string][]byte
+	archivesMu sync.Mutex
 }
 
 // NewClient returns a client for registry (ending in "/") that resolves with
@@ -75,8 +82,37 @@ func NewClient(registry string, r resolver, minAge time.Duration, kept string, l
 
 // Resolve returns the packages that satisfy reqs ("name@range") and the
 // js.lock content for them. The registry is only contacted when lock does not
-// already satisfy reqs; frozen forbids that.
+// already satisfy reqs; frozen forbids that. A requirement on a git host,
+// "name@github:owner/repo#v1.2.0", is resolved from that host's tags.
 func (c *Client) Resolve(ctx context.Context, reqs []string, lock []byte, frozen bool) ([]Package, []byte, error) {
+	gitReqs, npmReqs := splitGitReqs(reqs)
+	npmLock, locked, err := splitLock(lock)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(gitReqs) == 0 && locked == nil {
+		return c.resolveNPM(ctx, reqs, lock, frozen)
+	}
+	gitPackages, section, own, err := c.resolveGit(ctx, gitReqs, locked, frozen)
+	if err != nil {
+		return nil, nil, err
+	}
+	npmReqs = slices.Compact(slices.Sorted(slices.Values(append(npmReqs, own...))))
+	var packages []Package
+	written := []byte(emptyLock)
+	if len(npmReqs) > 0 {
+		if packages, written, err = c.resolveNPM(ctx, npmReqs, npmLock, frozen); err != nil {
+			return nil, nil, err
+		}
+	}
+	joined, err := joinLock(written, section)
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(packages, gitPackages...), joined, nil
+}
+
+func (c *Client) resolveNPM(ctx context.Context, reqs []string, lock []byte, frozen bool) ([]Package, []byte, error) {
 	if frozen && lock != nil {
 		if packages, written, ok := lockAnswer(reqs, lock); ok {
 			c.log.Info("resolved", "packages", len(packages), "rounds", 0, "documents", 0)
