@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -141,9 +142,64 @@ func TestHash(t *testing.T) {
 }
 
 func TestHash_UnsafePath(t *testing.T) {
-	_, _, err := Hash(archive(t, "top", map[string]string{"../evil": "x", "package.json": "{}"}))
+	for _, name := range []string{"../evil", "a/../../evil", "/etc/passwd", "a\\..\\..\\evil", "C:/evil", "./a", "a//b"} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := Hash(archive(t, "top", map[string]string{name: "x", "package.json": "{}"}))
 
-	assert.ErrorContains(t, err, "unsafe path")
+			assert.ErrorContains(t, err, "unsafe path")
+		})
+	}
+}
+
+// Links are neither followed nor made: only regular files are unpacked.
+func TestUnpack_Links(t *testing.T) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(zw)
+	require.NoError(t, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeSymlink, Name: "top/out", Linkname: "../../.."}))
+	require.NoError(t, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeLink, Name: "top/hard", Linkname: "/etc/passwd"}))
+	require.NoError(t, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "top/package.json", Mode: 0o644, Size: 2}))
+	_, err := tw.Write([]byte("{}"))
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	require.NoError(t, zw.Close())
+	dir := t.TempDir()
+
+	_, err = Unpack(buf.Bytes(), dir)
+
+	require.NoError(t, err)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "package.json", entries[0].Name())
+}
+
+// An archive that unpacks to too much fails, by file, in all, or by count.
+func TestHash_Limits(t *testing.T) {
+	tests := map[string]struct {
+		files   map[string]string
+		wantErr string
+	}{
+		"one file too big":   {files: map[string]string{"package.json": "{}", "big": strings.Repeat("x", 11)}, wantErr: "big exceeds 10 bytes"},
+		"too much in all":    {files: map[string]string{"package.json": "{}", "a": "123456789", "b": "123456789", "c": "123456789"}, wantErr: "more than 20 bytes in all"},
+		"too many files":     {files: map[string]string{"package.json": "{}", "a": "", "b": "", "c": "", "d": ""}, wantErr: "more than 4 files"},
+		"within every limit": {files: map[string]string{"package.json": "{}", "a": "123456789", "b": "123456789"}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			saved := limits
+			t.Cleanup(func() { limits = saved })
+			limits.file, limits.unpacked, limits.files = 10, 20, 4
+
+			_, _, err := Hash(archive(t, "top", tt.files))
+
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tt.wantErr)
+		})
+	}
 }
 
 func TestPrepare(t *testing.T) {

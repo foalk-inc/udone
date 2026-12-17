@@ -15,10 +15,17 @@ import (
 	"golang.org/x/mod/sumdb/dirhash"
 )
 
-const (
-	maxArchive = 256 << 20 // a whole repository's files, compressed
-	maxFile    = 128 << 20
-)
+// maxArchive bounds what is downloaded: a whole repository's files,
+// compressed.
+const maxArchive = 256 << 20
+
+// limits bound what an archive unpacks to, so that a small archive of many
+// or large files (a decompression bomb) cannot exhaust memory or disk: one
+// file, all of them together, and how many. Tests lower them.
+var limits = struct {
+	file, unpacked int64
+	files          int
+}{file: 128 << 20, unpacked: 512 << 20, files: 50_000}
 
 // Unpack reads archive, a gzipped tar of a repository's files under one top
 // directory, writes the files into dir and returns their hash: see Hash.
@@ -66,6 +73,7 @@ func read(archive []byte) (files map[string][]byte, sum string, err error) {
 	tr := tar.NewReader(zr)
 	files = map[string][]byte{}
 	var names []string
+	var unpacked int64
 	for {
 		header, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -74,22 +82,34 @@ func read(archive []byte) (files map[string][]byte, sum string, err error) {
 		if err != nil {
 			return nil, "", fmt.Errorf("archive: %w", err)
 		}
+		// Only regular files are read: links, symbolic or hard, and devices
+		// are never followed nor made.
 		if header.Typeflag != tar.TypeReg {
 			continue
 		}
 		_, name, ok := strings.Cut(header.Name, "/") // drop the top directory
-		if !ok || name == "" || !filepath.IsLocal(name) || path.Clean(name) != name {
+		if !ok || !safeName(name) {
 			return nil, "", fmt.Errorf("archive: unsafe path %q", header.Name)
 		}
 		if _, dup := files[name]; dup {
 			return nil, "", fmt.Errorf("archive: %s twice", name)
 		}
-		data, err := io.ReadAll(io.LimitReader(tr, maxFile+1))
+		if len(names) >= limits.files {
+			return nil, "", fmt.Errorf("archive: more than %d files", limits.files)
+		}
+		// What is left of the total bounds the read too, so the check
+		// below never needs more than one byte past it.
+		budget := min(limits.file, limits.unpacked-unpacked)
+		data, err := io.ReadAll(io.LimitReader(tr, budget+1))
 		if err != nil {
 			return nil, "", fmt.Errorf("archive: %w", err)
 		}
-		if len(data) > maxFile {
-			return nil, "", fmt.Errorf("archive: %s exceeds %d bytes", name, maxFile)
+		if int64(len(data)) > limits.file {
+			return nil, "", fmt.Errorf("archive: %s exceeds %d bytes", name, limits.file)
+		}
+		unpacked += int64(len(data))
+		if unpacked > limits.unpacked {
+			return nil, "", fmt.Errorf("archive: files of more than %d bytes in all", limits.unpacked)
 		}
 		files[name] = data
 		names = append(names, name)
@@ -101,4 +121,13 @@ func read(archive []byte) (files map[string][]byte, sum string, err error) {
 		return io.NopCloser(bytes.NewReader(files[name])), nil
 	})
 	return files, sum, err
+}
+
+// safeName reports whether name, a path in an archive below its top
+// directory, stays inside the directory it is unpacked into on every
+// system: relative, with no "..", no empty or "." element, no backslash
+// (a separator on Windows) and no colon (a volume name or stream there).
+func safeName(name string) bool {
+	return name != "" && !strings.ContainsAny(name, "\\:") && path.Clean(name) == name &&
+		filepath.IsLocal(name) && filepath.IsLocal(filepath.FromSlash(name))
 }
