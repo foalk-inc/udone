@@ -1,0 +1,117 @@
+package browser_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/foalk-inc/udone/internal/browser"
+	"github.com/foalk-inc/udone/internal/browser/browsertest"
+	"github.com/foalk-inc/udone/internal/offline"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestParseEndpoint(t *testing.T) {
+	tests := map[string]struct {
+		value   string
+		want    string
+		wantErr string
+	}{
+		"websocket":      {value: "ws://127.0.0.1:9222/devtools/browser/0d6c", want: "ws://127.0.0.1:9222/devtools/browser/0d6c"},
+		"secure":         {value: "wss://browsers.example/devtools/browser/0d6c", want: "wss://browsers.example/devtools/browser/0d6c"},
+		"http":           {value: "http://chrome:9222", want: "http://chrome:9222"},
+		"https":          {value: "https://browsers.example", want: "https://browsers.example"},
+		"no scheme":      {value: "localhost:9222", wantErr: `the scheme "localhost" is neither ws nor http`},
+		"a path":         {value: "/usr/bin/chromium", wantErr: `the scheme "" is neither ws nor http`},
+		"no host":        {value: "http:///json", wantErr: "no host"},
+		"another scheme": {value: "ftp://host:21", wantErr: `the scheme "ftp" is neither ws nor http`},
+		"not a URL":      {value: "http://[::1", wantErr: "UDONE_BROWSER=http://[::1 is not a DevTools endpoint"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := browser.ParseEndpoint(tt.value)
+
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.String())
+		})
+	}
+}
+
+func TestConnectBrowser(t *testing.T) {
+	f := browsertest.NewFakeBrowser(t)
+	tests := map[string]string{
+		"http, at the host it was reached at": f.Server.URL,
+		"websocket":                           "ws" + strings.TrimPrefix(f.Server.URL, "http") + "/devtools/browser/1",
+	}
+	for name, endpoint := range tests {
+		t.Run(name, func(t *testing.T) {
+			u, err := browser.ParseEndpoint(endpoint)
+			require.NoError(t, err)
+
+			b, err := browser.Launch(t.Context(), browser.Options{Endpoint: u})
+
+			require.NoError(t, err)
+			version, err := b.Version(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, "HeadlessChrome/159.0.8154.59", version)
+			require.NoError(t, b.Stop())
+			select {
+			case <-f.Closed:
+				t.Fatal("stop closed a browser udone did not start")
+			case <-time.After(50 * time.Millisecond):
+			}
+		})
+	}
+}
+
+func TestBrowser_Open_DisposedOnDetach(t *testing.T) {
+	f := browsertest.NewFakeBrowser(t)
+	u, err := browser.ParseEndpoint(f.Server.URL)
+	require.NoError(t, err)
+	b, err := browser.Launch(t.Context(), browser.Options{Endpoint: u})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, b.Stop()) }()
+
+	page, err := b.Open(t.Context(), "http://127.0.0.1:1/page", "", nil)
+
+	require.NoError(t, err)
+	page.Close()
+	assert.JSONEq(t, `{"disposeOnDetach":true}`, string(f.Called("Target.createBrowserContext")[0]), "Ctrl-C leaves no pages in the browser")
+	assert.JSONEq(t, `{"url":"http://127.0.0.1:1/page"}`, string(f.Called("Page.navigate")[0]))
+}
+
+func TestConnectBrowser_Offline(t *testing.T) {
+	f := browsertest.NewFakeBrowser(t)
+	saved := http.DefaultTransport
+	http.DefaultTransport = offline.Transport{}
+	defer func() { http.DefaultTransport = saved }()
+	u, err := browser.ParseEndpoint(f.Server.URL)
+	require.NoError(t, err)
+
+	b, err := browser.Launch(t.Context(), browser.Options{Endpoint: u})
+
+	require.NoError(t, err, "-offline fetches nothing, and connecting to a browser is not fetching")
+	require.NoError(t, b.Stop())
+}
+
+func TestConnectBrowser_NotListening(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
+	u, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+
+	_, err = browser.Launch(ctx, browser.Options{Endpoint: u})
+
+	assert.ErrorContains(t, err, "UDONE_BROWSER: "+server.URL+"/json/version: ")
+}

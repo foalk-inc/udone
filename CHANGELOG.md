@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.6.0] - unreleased
+
+### Added
+
+- An experiment is something udone can do that is not settled yet, turned on by its name in `"udone": {"experiments": [...]}` in `package.json`, as Go's `GOEXPERIMENT` does; it may change or go in any release. A name udone does not know is a warning, never an error, as one that udone has since come to do for every app will be. See [Experiments](https://docs.udone.dev/experiments).
+- The `prerender` experiment: `build` writes each page's first render into its HTML, so the page shows as soon as the HTML arrives, before its scripts have run. `build` serves what it wrote, opens `/` in chrome-headless-shell, at a version udone pins and fetches into its cache (or in the Chromium whose DevTools endpoint `UDONE_BROWSER` names), where the app's own router renders it, follows its links to the app's other pages, and renders those too, and the paths `"udone": {"prerender": ["/404"]}` lists, which no link may reach; each goes into `dist/<path>/index.html`, and `/` into `dist/index.html`. The import map, its integrity and the `modulepreload` links are the build's. This is not hydration: React and Preact draw in place of what was written, and for Solid a script of udone's removes it once the app has drawn, so the page never shows empty, but a click or what is typed before the scripts run does nothing. A page that does not render, or every page when there is no browser, is written as without the experiment, with a warning; the build does not fail.
+
 ## [Unreleased]
 
 ### Added
