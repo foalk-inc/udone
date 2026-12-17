@@ -98,6 +98,20 @@ func TestParse(t *testing.T) {
 			args: []string{"check", "my-app"},
 			want: config{command: "check", app: "my-app", cache: "/cache", minAge: 24 * time.Hour},
 		},
+		"shot of the app here": {
+			args: []string{"shot"},
+			want: config{command: "shot", app: ".", cache: "/cache", minAge: 24 * time.Hour, shot: shotConfig{routes: []string{"/"}, width: 1280, height: 800, scale: 2}},
+		},
+		"shot of routes of an app": {
+			args: []string{"shot", "-width", "375", "-dark", "-build", "-o", "shots", "my-app", "/", "/milestones"},
+			want: config{
+				command: "shot", app: "my-app", cache: "/cache", minAge: 24 * time.Hour,
+				shot: shotConfig{routes: []string{"/", "/milestones"}, out: "shots", width: 375, height: 800, scale: 2, dark: true, build: true},
+			},
+		},
+		"shot, not a route":        {args: []string{"shot", "/", "milestones"}, wantErr: `"milestones" is not a route`},
+		"shot at no width":         {args: []string{"shot", "-width", "0", "/"}, wantErr: "-width and -height must be above 0"},
+		"shot at no scale":         {args: []string{"shot", "-scale", "0", "/"}, wantErr: "-scale must be above 0"},
 		"new without a directory":  {args: []string{"new"}, wantErr: "usage: udone new"},
 		"flag after the directory": {args: []string{"build", "my-app", "-out", "x"}, wantErr: "flags before it"},
 		"flag of another command":  {args: []string{"build", "-addr", ":1"}, wantErr: "-addr"},

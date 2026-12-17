@@ -8,6 +8,7 @@
 //	udone tidy [flags] [DIR]   match package.json to the imports, keep locked versions
 //	udone check [flags] [DIR]  check types and web features with udonels
 //	udone test [flags] [DIR]   run the app's tests in a headless browser
+//	udone shot [flags] [DIR] [ROUTE...]  write a PNG of each route, as a headless browser shows it
 //	udone env [flags] [DIR]    print the app as JSON for udonels
 //	udone upgrade              replace udone with the latest release
 //	udone version              print the version
@@ -99,6 +100,9 @@ Usage:
                              web features beyond it; -browsers: the browsers it needs)
   udone test [flags] [DIR]   run the app's tests in a headless browser
                              (-run: only the tests whose names match)
+  udone shot [flags] [DIR] [ROUTE...]
+                             write a PNG of each route, such as / or /milestones,
+                             as a headless browser shows it (-build: of dist)
   udone env [flags] [DIR]    print the app as udonels takes it, as JSON
   udone tidy [flags] [DIR]   match package.json and js.lock to the imports
                              (-u also takes the newest versions)
@@ -109,7 +113,7 @@ DIR is the app, the current directory by default. Flags come before it.
 Run "udone <command> -h" for a command's flags. Docs: https://docs.udone.dev
 `
 
-var commands = []string{"new", "dev", "build", "check", "test", "env", "tidy"}
+var commands = []string{"new", "dev", "build", "check", "test", "shot", "env", "tidy"}
 
 type config struct {
 	command, wasm, app, cache, cdn, addr, out, template    string
@@ -117,6 +121,16 @@ type config struct {
 	minAge, timeout                                        time.Duration
 	parallel                                               int
 	update, verbose, check, browsers, webFeatures, offline bool
+	shot                                                   shotConfig
+}
+
+// shotConfig is what udone shot takes.
+type shotConfig struct {
+	routes        []string
+	out           string
+	width, height int
+	scale         float64
+	dark, build   bool
 }
 
 func main() {
@@ -148,7 +162,7 @@ func cli(args []string) int {
 	}
 
 	level := slog.LevelInfo
-	if cfg.verbose && cfg.command != "test" { // test's -v is about the tests
+	if cfg.verbose && cfg.command != "test" && cfg.command != "shot" { // their -v is about the browser
 		level = slog.LevelDebug
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
@@ -267,8 +281,11 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	set.StringVar(&cfg.cache, "cache", cacheDefault, "cache directory, outside the app")
 	set.DurationVar(&cfg.minAge, "min-age", 24*time.Hour, "ignore versions published more recently than this (0 disables)")
 	verbose := "also log every request and fetched package"
-	if cfg.command == "test" {
+	switch cfg.command {
+	case "test":
 		verbose = "print each test as it runs and ends, what it logs, and how long the browser and the server took to start"
+	case "shot":
+		verbose = "print how long the browser took to start, and each page to settle"
 	}
 	set.BoolVar(&cfg.verbose, "v", false, verbose)
 	set.BoolVar(&cfg.offline, "offline", false, "make no request: use only what the cache holds, and fail naming what it lacks")
@@ -286,6 +303,13 @@ func parse(args []string, stderr io.Writer) (config, error) {
 		set.StringVar(&cfg.run, "run", "", "run only the tests whose names match this regular expression, in the syntax Go and JavaScript share")
 		set.DurationVar(&cfg.timeout, "timeout", time.Minute, "fail a test file that has not finished in this time (0: no limit)")
 		set.IntVar(&cfg.parallel, "parallel", 0, "how many test files run at once, each in a page of its own (default: up to 4)")
+	case "shot":
+		set.StringVar(&cfg.shot.out, "o", "", "where the shots go: a directory, or a file ending in .png for one route (default DIR)")
+		set.IntVar(&cfg.shot.width, "width", 1280, "the viewport's width, in CSS pixels")
+		set.IntVar(&cfg.shot.height, "height", 800, "the viewport's height, in CSS pixels; the shot is of the full page, however tall")
+		set.Float64Var(&cfg.shot.scale, "scale", 2, "the device's pixel ratio: a shot is this many times the CSS pixels across")
+		set.BoolVar(&cfg.shot.dark, "dark", false, "prefer the dark color scheme (prefers-color-scheme: dark)")
+		set.BoolVar(&cfg.shot.build, "build", false, "serve the built output in DIR/dist, as a static host does, not the app as dev serves it")
 	case "env":
 		set.BoolVar(&cfg.webFeatures, "web-features", false, "fetch web-features too, as udonels check -browsers needs")
 	case "build":
@@ -295,6 +319,9 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	}
 	if err := set.Parse(args[1:]); err != nil {
 		return config{}, err
+	}
+	if cfg.command == "shot" {
+		return parseShot(cfg, set.Args())
 	}
 	if set.NArg() > 1 {
 		return config{}, fmt.Errorf("udone %s: one directory at most, and flags before it", cfg.command)
@@ -307,6 +334,47 @@ func parse(args []string, stderr io.Writer) (config, error) {
 		cfg.app = "."
 	}
 	if cfg.cache == "" {
+		return config{}, errors.New("no cache directory: set -cache or UDONE_CACHE")
+	}
+	return cfg, nil
+}
+
+// shoot takes cfg's shots of the app at appDir, served as d says, or, if d
+// is nil, of its built output in dist.
+func shoot(ctx context.Context, cfg config, appDir, cacheDir string, d *dev.Options) error {
+	out := cfg.shot.out
+	if out == "" {
+		out = appDir
+	}
+	return testrun.Shot(ctx, testrun.ShotOptions{
+		Dev: d, Built: filepath.Join(appDir, "dist"), CacheDir: cacheDir, Routes: cfg.shot.routes, Out: out,
+		Width: cfg.shot.width, Height: cfg.shot.height, Scale: cfg.shot.scale, Dark: cfg.shot.dark,
+		Browser: os.Getenv("UDONE_BROWSER"), Verbose: cfg.verbose, Log: os.Stderr,
+	})
+}
+
+// parseShot takes shot's arguments, [DIR] ROUTE..., where a route starts
+// with / and DIR does not, and checks its flags.
+func parseShot(cfg config, args []string) (config, error) {
+	cfg.app = "."
+	if len(args) > 0 && !strings.HasPrefix(args[0], "/") {
+		cfg.app, args = args[0], args[1:]
+	}
+	for _, route := range args {
+		if !strings.HasPrefix(route, "/") {
+			return config{}, fmt.Errorf("udone shot: %q is not a route, which starts with /; DIR comes first, and only once", route)
+		}
+	}
+	cfg.shot.routes = args
+	if len(cfg.shot.routes) == 0 {
+		cfg.shot.routes = []string{"/"}
+	}
+	switch {
+	case cfg.shot.width <= 0 || cfg.shot.height <= 0:
+		return config{}, fmt.Errorf("udone shot: -width and -height must be above 0, not %d and %d", cfg.shot.width, cfg.shot.height)
+	case cfg.shot.scale <= 0:
+		return config{}, fmt.Errorf("udone shot: -scale must be above 0, not %g", cfg.shot.scale)
+	case cfg.cache == "":
 		return config{}, errors.New("no cache directory: set -cache or UDONE_CACHE")
 	}
 	return cfg, nil
@@ -350,6 +418,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	cacheDir, err := filepath.Abs(cfg.cache)
 	if err != nil {
 		return err
+	}
+	if cfg.command == "shot" && cfg.shot.build { // dist needs no compiler and no packages
+		return shoot(ctx, cfg, appDir, cacheDir, nil)
 	}
 	binary, err := solidCompiler(cfg.wasm)
 	if err != nil {
@@ -430,7 +501,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	var watched interface {
 		Watch(ctx context.Context, file string, poll bool, built func(css []byte), failed func(error)) error
 	}
-	if pin != nil && (cfg.command == "dev" || cfg.command == "build" || cfg.command == "test") { // the others compile no styles
+	if pin != nil && (cfg.command == "dev" || cfg.command == "build" || cfg.command == "test" || cfg.command == "shot") { // the others compile no styles
 		pkgDir := treeDir(cacheDir, lockID)
 		if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 			return err
@@ -441,7 +512,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 				fmt.Fprintf(os.Stderr, "downloading Tailwind %s (about 100 MB, once)\n", version)
 			},
 		}
-		if cfg.command == "dev" || cfg.command == "test" {
+		if cfg.command != "build" {
 			// The page and its modules load meanwhile; only the style sheets wait.
 			watched = tailwind.OpenInBackground(ctx, o)
 		} else {
@@ -561,6 +632,20 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			},
 			Files: files, Run: cfg.run, Browser: os.Getenv("UDONE_BROWSER"), Timeout: cfg.timeout, Parallel: cfg.parallel, Verbose: cfg.verbose,
 			Out: os.Stdout, Log: os.Stderr,
+		})
+	case "shot":
+		// Every package from the cache, so that the page loads nothing from
+		// the CDN.
+		pkgDir := treeDir(cacheDir, lockID)
+		if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
+			return err
+		}
+		return shoot(ctx, cfg, appDir, cacheDir, &dev.Options{
+			Compiler: development, Production: production, Styles: watched, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir,
+			PkgDir: pkgDir, LockID: lockID, Packages: packages, Declared: declared,
+			// The server's own log: only what goes wrong, such as a module
+			// that does not compile.
+			Log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
 		})
 	case "dev":
 		pkgDir := treeDir(cacheDir, lockID)

@@ -1,6 +1,7 @@
 // Package testrun is udone test: it serves the app and its tests as udone
 // dev does, opens each test file in a page of a headless browser, and
-// prints how the tests went as go test does.
+// prints how the tests went as go test does. udone shot, in shot.go, takes
+// pages of the app with the same browser.
 package testrun
 
 import (
@@ -199,14 +200,14 @@ func Run(ctx context.Context, o Options) (err error) {
 	start := time.Now()
 	serveOptions := o.Dev
 	serveOptions.Tests = &dev.Tests{
-		Files:  o.Files,
+		Files: o.Files,
 		Report: func(file string, e testapi.Event) {
 			if e.Type == "open" {
 				reach.reached.happen()
 			}
 			pages[file].add(e)
 		},
-		Ready:  func() { close(ready) },
+		Ready: func() { close(ready) },
 	}
 	go func() { served <- dev.Serve(ctx, ln, serveOptions) }()
 	defer func() {
@@ -217,7 +218,7 @@ func Run(ctx context.Context, o Options) (err error) {
 	}()
 
 	// The browser starts while the server makes its import map.
-	b, err := o.browser(ctx, endpoint)
+	b, err := launch(ctx, endpoint, o.Dev.CacheDir, o.notef, o.logf)
 	if err != nil {
 		return err
 	}
@@ -293,36 +294,6 @@ func Run(ctx context.Context, o Options) (err error) {
 		return errors.Join(err, ErrFailed)
 	}
 	return nil
-}
-
-// browser connects to the browser at endpoint, or, if it is nil, starts
-// chrome-headless-shell, fetching it first if the cache lacks it.
-func (o Options) browser(ctx context.Context, endpoint *url.URL) (*browser, error) {
-	if endpoint != nil {
-		return connectBrowser(ctx, endpoint)
-	}
-	platform, err := shellPlatform(runtime.GOOS, runtime.GOARCH)
-	if err != nil {
-		return nil, err
-	}
-	s := shell{base: shellBase, version: shellVersion, platform: platform, sha256: shellSHA256[platform]}
-	start := time.Now()
-	fetched := false
-	exe, err := s.fetch(ctx, o.Dev.CacheDir, func() {
-		fetched = true
-		o.notef("downloading chrome-headless-shell %s for %s (about 130 MB, once)", s.version, s.platform)
-	})
-	if err != nil {
-		return nil, err
-	}
-	if fetched {
-		o.logf("chrome-headless-shell downloaded, checked and unpacked in %s", time.Since(start).Round(time.Millisecond))
-	}
-	extra, why := sandboxArgs(runtime.GOOS)
-	if why != "" {
-		o.notef("the browser runs without its sandbox: %s", why)
-	}
-	return startBrowser(ctx, exe, extra)
 }
 
 // runFile runs the test file named file in a page of b, and waits until it

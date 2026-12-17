@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -87,6 +89,38 @@ func startBrowser(ctx context.Context, exe string, extra []string) (*browser, er
 	return b, nil
 }
 
+// launch connects to the browser at endpoint, or, if it is nil, starts
+// chrome-headless-shell, which it keeps in cacheDir, fetching it first if
+// the cache lacks it. note says what the user should know, such as that
+// the shell is being downloaded; log, how long that took.
+func launch(ctx context.Context, endpoint *url.URL, cacheDir string, note, log func(format string, args ...any)) (*browser, error) {
+	if endpoint != nil {
+		return connectBrowser(ctx, endpoint)
+	}
+	platform, err := shellPlatform(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		return nil, err
+	}
+	s := shell{base: shellBase, version: shellVersion, platform: platform, sha256: shellSHA256[platform]}
+	start := time.Now()
+	fetched := false
+	exe, err := s.fetch(ctx, cacheDir, func() {
+		fetched = true
+		note("downloading chrome-headless-shell %s for %s (about 130 MB, once)", s.version, s.platform)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if fetched {
+		log("chrome-headless-shell downloaded, checked and unpacked in %s", time.Since(start).Round(time.Millisecond))
+	}
+	extra, why := sandboxArgs(runtime.GOOS)
+	if why != "" {
+		note("the browser runs without its sandbox: %s", why)
+	}
+	return startBrowser(ctx, exe, extra)
+}
+
 // browserStartTimeout is how long a browser has to start listening.
 const browserStartTimeout = 30 * time.Second
 
@@ -148,10 +182,32 @@ func activePort(content string) (string, bool) {
 // of each request of the page that fails in the browser, as
 // "url: net::ERR_…", which says why a module did not load when the server
 // saw nothing wrong. A page that does not load at all is an error.
+func (b *browser) open(ctx context.Context, url string, failed func(string)) (func(), error) {
+	t, err := b.newTab(ctx, requestFailures(failed))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := t.navigate(ctx, url); err != nil {
+		t.close()
+		return nil, err
+	}
+	return t.close, nil
+}
+
+// tab is a blank page in a browser context of its own, attached to.
+type tab struct {
+	b       *browser
+	session string
+	close   func() // closes the page and its context
+}
+
+// newTab opens a blank page in a browser context of its own, and hands
+// listener the events of the page, from its Network domain on, until it is
+// closed, one at a time.
 //
 // The browser disposes of the context when udone's connection ends, so that
 // a browser UDONE_BROWSER names keeps no pages of a run stopped by Ctrl-C.
-func (b *browser) open(ctx context.Context, url string, failed func(string)) (func(), error) {
+func (b *browser) newTab(ctx context.Context, listener func(method string, params json.RawMessage)) (*tab, error) {
 	var bc struct {
 		BrowserContextID string `json:"browserContextId"`
 	}
@@ -172,28 +228,40 @@ func (b *browser) open(ctx context.Context, url string, failed func(string)) (fu
 	var attached struct {
 		SessionID string `json:"sessionId"`
 	}
-	var navigated struct {
-		ErrorText string `json:"errorText"`
-	}
 	err := b.cdp.call(ctx, "Target.createTarget", map[string]any{"url": "about:blank", "browserContextId": bc.BrowserContextID}, &target)
 	if err == nil {
 		err = b.cdp.call(ctx, "Target.attachToTarget", map[string]any{"targetId": target.TargetID, "flatten": true}, &attached)
 	}
 	if err == nil {
-		unlisten = b.cdp.listen(attached.SessionID, requestFailures(failed))
+		unlisten = b.cdp.listen(attached.SessionID, listener)
 		err = b.cdp.callIn(ctx, attached.SessionID, "Network.enable", nil, nil)
-	}
-	if err == nil {
-		err = b.cdp.callIn(ctx, attached.SessionID, "Page.navigate", map[string]any{"url": url}, &navigated)
-	}
-	if err == nil && navigated.ErrorText != "" {
-		err = &loadError{text: navigated.ErrorText}
 	}
 	if err != nil {
 		dispose()
 		return nil, err
 	}
-	return dispose, nil
+	return &tab{b: b, session: attached.SessionID, close: dispose}, nil
+}
+
+// call sends the command method with params to the page.
+func (t *tab) call(ctx context.Context, method string, params, result any) error {
+	return t.b.cdp.callIn(ctx, t.session, method, params, result)
+}
+
+// navigate loads url in the page, and returns the ID of the loader that
+// loads it. A page that does not load at all is an error.
+func (t *tab) navigate(ctx context.Context, url string) (string, error) {
+	var navigated struct {
+		LoaderID  string `json:"loaderId"`
+		ErrorText string `json:"errorText"`
+	}
+	if err := t.call(ctx, "Page.navigate", map[string]any{"url": url}, &navigated); err != nil {
+		return "", err
+	}
+	if navigated.ErrorText != "" {
+		return "", &loadError{text: navigated.ErrorText}
+	}
+	return navigated.LoaderID, nil
 }
 
 // loadError is why the browser could not load a page, as net::ERR_….
