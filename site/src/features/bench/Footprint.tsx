@@ -71,13 +71,12 @@ export default function Footprint() {
         <Tree title="udone" entries={udoneTree} />
       </div>
       <div>
-        <h3 class="footprint-times">
-          {disk(udone.bytes)} on disk, not {disk(npm.bytes)}
-        </h3>
+        <h3 class="footprint-times">Only your own files on disk</h3>
         <p class="footprint-note">
-          One new worktree of the same React app, shared caches not counted. Vite with pnpm, Bun
-          or Deno: {othersDisk}. Measured on a GitHub Actions runner, {bench.date}:{" "}
-          <a href={page}>how</a>.
+          A new worktree holds your app and nothing else: no node_modules. Sizes vary with the
+          app; for the same React app, {disk(udone.bytes)} with udone, {disk(npm.bytes)} with Vite
+          and npm, {othersDisk} with pnpm, Bun or Deno (shared caches not counted). Measured on a
+          GitHub Actions runner, {bench.date}: <a href={page}>how</a>.
         </p>
       </div>
     </div>
