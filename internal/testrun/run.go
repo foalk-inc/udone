@@ -1,6 +1,7 @@
 // Package testrun is udone test: it serves the app and its tests as udone
 // dev does, opens each test file in a page of a headless browser, and
-// prints how the tests went as go test does.
+// prints how the tests went as go test does. udone shot, in shot.go, takes
+// pages of the app with the same browser.
 package testrun
 
 import (

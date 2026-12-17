@@ -230,6 +230,12 @@ func (b *Browser) Open(ctx context.Context, url, script string, listen func(meth
 // Close closes the page and its browser context.
 func (p *Page) Close() error { return p.close() }
 
+// Call sends the DevTools command method with params to the page, and
+// decodes its result into result, which may be nil.
+func (p *Page) Call(ctx context.Context, method string, params, result any) error {
+	return p.b.cdp.callIn(ctx, p.session, method, params, result)
+}
+
 // Eval evaluates the JavaScript expression expr in the page, awaiting it if
 // it is a promise, and decodes its value, as JSON, into result. An
 // exception thrown is an error.
