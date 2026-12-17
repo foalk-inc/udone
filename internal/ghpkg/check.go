@@ -60,7 +60,10 @@ func Check(dir string) ([]string, error) {
 		if !isModule(name) || isTest(entry.Name()) {
 			return nil
 		}
-		rel, _ := filepath.Rel(dir, name)
+		rel, err := filepath.Rel(dir, name)
+		if err != nil {
+			return err
+		}
 		rel = filepath.ToSlash(rel)
 		source, err := os.ReadFile(name)
 		if err != nil {

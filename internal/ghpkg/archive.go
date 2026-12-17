@@ -19,18 +19,19 @@ import (
 // compressed.
 const maxArchive = 256 << 20
 
-// limits bound what an archive unpacks to, so that a small archive of many
-// or large files (a decompression bomb) cannot exhaust memory or disk: one
-// file, all of them together, and how many. Tests lower them.
-var limits = struct {
+// archiveLimits bounds what an archive unpacks to, so that a small archive of
+// many or large files (a decompression bomb) cannot exhaust memory or disk.
+type archiveLimits struct {
 	file, unpacked int64
 	files          int
-}{file: 128 << 20, unpacked: 512 << 20, files: 50_000}
+}
+
+var defaultLimits = archiveLimits{file: 128 << 20, unpacked: 512 << 20, files: 50_000}
 
 // Unpack reads archive, a gzipped tar of a repository's files under one top
 // directory, writes the files into dir and returns their hash: see Hash.
 func Unpack(archive []byte, dir string) (string, error) {
-	files, sum, err := read(archive)
+	files, sum, err := read(archive, defaultLimits)
 	if err != nil {
 		return "", err
 	}
@@ -53,7 +54,7 @@ func Unpack(archive []byte, dir string) (string, error) {
 // with the top directory's name. Links and empty directories are not files:
 // they are left out.
 func Hash(archive []byte) (sum string, manifest []byte, err error) {
-	files, sum, err := read(archive)
+	files, sum, err := read(archive, defaultLimits)
 	if err != nil {
 		return "", nil, err
 	}
@@ -64,12 +65,12 @@ func Hash(archive []byte) (sum string, manifest []byte, err error) {
 	return sum, manifest, nil
 }
 
-func read(archive []byte) (files map[string][]byte, sum string, err error) {
+func read(archive []byte, lim archiveLimits) (files map[string][]byte, sum string, err error) {
 	zr, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
 		return nil, "", fmt.Errorf("archive: %w", err)
 	}
-	defer func() { _ = zr.Close() }()
+	defer func() { err = errors.Join(err, zr.Close()) }()
 	tr := tar.NewReader(zr)
 	files = map[string][]byte{}
 	var names []string
@@ -94,22 +95,22 @@ func read(archive []byte) (files map[string][]byte, sum string, err error) {
 		if _, dup := files[name]; dup {
 			return nil, "", fmt.Errorf("archive: %s twice", name)
 		}
-		if len(names) >= limits.files {
-			return nil, "", fmt.Errorf("archive: more than %d files", limits.files)
+		if len(names) >= lim.files {
+			return nil, "", fmt.Errorf("archive: more than %d files", lim.files)
 		}
 		// What is left of the total bounds the read too, so the check
 		// below never needs more than one byte past it.
-		budget := min(limits.file, limits.unpacked-unpacked)
+		budget := min(lim.file, lim.unpacked-unpacked)
 		data, err := io.ReadAll(io.LimitReader(tr, budget+1))
 		if err != nil {
 			return nil, "", fmt.Errorf("archive: %w", err)
 		}
-		if int64(len(data)) > limits.file {
-			return nil, "", fmt.Errorf("archive: %s exceeds %d bytes", name, limits.file)
+		if int64(len(data)) > lim.file {
+			return nil, "", fmt.Errorf("archive: %s exceeds %d bytes", name, lim.file)
 		}
 		unpacked += int64(len(data))
-		if unpacked > limits.unpacked {
-			return nil, "", fmt.Errorf("archive: files of more than %d bytes in all", limits.unpacked)
+		if unpacked > lim.unpacked {
+			return nil, "", fmt.Errorf("archive: files of more than %d bytes in all", lim.unpacked)
 		}
 		files[name] = data
 		names = append(names, name)

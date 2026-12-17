@@ -107,19 +107,19 @@ func TestParseRefs_NotGit(t *testing.T) {
 	assert.ErrorContains(t, err, "not a git advertisement")
 }
 
-func archive(t *testing.T, top string, files map[string]string) []byte {
-	t.Helper()
+func archive(tb testing.TB, top string, files map[string]string) []byte {
+	tb.Helper()
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(zw)
-	require.NoError(t, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": top}}))
+	require.NoError(tb, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": top}}))
 	for _, name := range slices.Sorted(maps.Keys(files)) {
-		require.NoError(t, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: top + "/" + name, Mode: 0o644, Size: int64(len(files[name]))}))
+		require.NoError(tb, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: top + "/" + name, Mode: 0o644, Size: int64(len(files[name]))}))
 		_, err := tw.Write([]byte(files[name]))
-		require.NoError(t, err)
+		require.NoError(tb, err)
 	}
-	require.NoError(t, tw.Close())
-	require.NoError(t, zw.Close())
+	require.NoError(tb, tw.Close())
+	require.NoError(tb, zw.Close())
 	return buf.Bytes()
 }
 
@@ -142,9 +142,20 @@ func TestHash(t *testing.T) {
 }
 
 func TestHash_UnsafePath(t *testing.T) {
-	for _, name := range []string{"../evil", "a/../../evil", "/etc/passwd", "a\\..\\..\\evil", "C:/evil", "./a", "a//b"} {
+	tests := map[string]struct {
+		path string
+	}{
+		"parent traversal":     {path: "../evil"},
+		"nested traversal":     {path: "a/../../evil"},
+		"unix absolute":        {path: "/etc/passwd"},
+		"backslash traversal":  {path: "a\\..\\..\\evil"},
+		"windows drive letter": {path: "C:/evil"},
+		"leading dot segment":  {path: "./a"},
+		"empty path segment":   {path: "a//b"},
+	}
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := Hash(archive(t, "top", map[string]string{name: "x", "package.json": "{}"}))
+			_, _, err := Hash(archive(t, "top", map[string]string{tt.path: "x", "package.json": "{}"}))
 
 			assert.ErrorContains(t, err, "unsafe path")
 		})
@@ -176,6 +187,7 @@ func TestUnpack_Links(t *testing.T) {
 
 // An archive that unpacks to too much fails, by file, in all, or by count.
 func TestHash_Limits(t *testing.T) {
+	lim := archiveLimits{file: 10, unpacked: 20, files: 4}
 	tests := map[string]struct {
 		files   map[string]string
 		wantErr string
@@ -187,11 +199,7 @@ func TestHash_Limits(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			saved := limits
-			t.Cleanup(func() { limits = saved })
-			limits.file, limits.unpacked, limits.files = 10, 20, 4
-
-			_, _, err := Hash(archive(t, "top", tt.files))
+			_, _, err := read(archive(t, "top", tt.files), lim)
 
 			if tt.wantErr == "" {
 				assert.NoError(t, err)
@@ -318,18 +326,18 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-func write(t *testing.T, dir string, files map[string]string) {
-	t.Helper()
+func write(tb testing.TB, dir string, files map[string]string) {
+	tb.Helper()
 	for name, content := range files {
 		file := filepath.Join(dir, filepath.FromSlash(name))
-		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
-		require.NoError(t, os.WriteFile(file, []byte(content), 0o644))
+		require.NoError(tb, os.MkdirAll(filepath.Dir(file), 0o755))
+		require.NoError(tb, os.WriteFile(file, []byte(content), 0o644))
 	}
 }
 
-func readFile(t *testing.T, dir, name string) string {
-	t.Helper()
+func readFile(tb testing.TB, dir, name string) string {
+	tb.Helper()
 	content, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return string(content)
 }
