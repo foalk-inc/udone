@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `udone new` prints the next commands, `cd my-app` and `udone dev`, one a line. It printed them as `cd my-app && udone dev`, which Windows PowerShell 5.1, the one Windows ships, cannot run.
+- `udone upgrade` on Windows no longer fails when an earlier upgrade's binary still runs, such as `udonels.exe` under an editor that was not restarted: each upgrade moves the running binary aside to a name of its own, and deletes the ones it can. Before, it stopped at deleting `udonels.exe.old`, and `udone check` kept the cached udonels instead of a new one.
 
 ## [v0.5.0] - 2026-12-18
 
