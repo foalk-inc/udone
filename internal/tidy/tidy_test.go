@@ -243,3 +243,50 @@ func TestWithDependencies(t *testing.T) {
 		})
 	}
 }
+
+type fakeCompiler struct{}
+
+func (fakeCompiler) Compile(_ context.Context, _ string, source []byte) (string, error) {
+	return string(source), nil
+}
+
+type fakeResolver struct{}
+
+func (fakeResolver) Resolve(_ context.Context, _ []string, lock []byte, _ bool) ([]npm.Package, []byte, error) {
+	return nil, lock, nil
+}
+
+func TestTidy_GitPackages(t *testing.T) {
+	tests := map[string]struct {
+		manifest string
+		mainTS   string
+		wantDeps string
+		wantRem  []string
+	}{
+		"keeps declared git package and subpath without adding host": {
+			manifest: "{\n  \"dependencies\": {\n    \"github.com/acme/greet\": \"git:^1.0.0\"\n  }\n}\n",
+			mainTS:   "import { greet } from \"github.com/acme/greet\";\nimport { shout } from \"github.com/acme/greet/format\";\nconsole.log(greet, shout);\n",
+			wantDeps: `"github.com/acme/greet": "git:^1.0.0"`,
+		},
+		"removes unused git package": {
+			manifest: "{\n  \"dependencies\": {\n    \"github.com/acme/greet\": \"git:^1.0.0\"\n  }\n}\n",
+			mainTS:   "console.log(1);\n",
+			wantRem:  []string{"github.com/acme/greet"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := testApp(t, map[string]string{"main.ts": tt.mainTS})
+
+			res, err := Tidy(t.Context(), fakeCompiler{}, fakeResolver{}, app, []byte(tt.manifest), nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantRem, res.Removed)
+			assert.Empty(t, res.Added)
+			if tt.wantDeps != "" {
+				assert.Contains(t, string(res.Manifest), tt.wantDeps)
+			}
+			assert.NotContains(t, string(res.Manifest), `"github.com":`)
+		})
+	}
+}
