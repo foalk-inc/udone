@@ -41,6 +41,16 @@ export default function Playground() {
         <code>Sandpack</code>, and StackBlitz <code>WebContainer</code>. Each bar shows the median
         of {playground.runs} cold/warm runs and {playground.runs * playground.edits} live edits.
       </p>
+      <p data-since="0.6.0">
+        An edit updates udone's preview in place, as <code>udone dev</code> updates its page: the
+        page keeps running, so React and the other packages are not loaded again, a component takes
+        its new code through React Fast Refresh or Solid's hot reload, and a style sheet its new
+        text. React's components keep their state, as in <code>udone dev</code>. Where{" "}
+        <code>udone dev</code> would reload the page, the preview loads anew: an edit of{" "}
+        <code>index.html</code>, <code>package.json</code> or a JSON file, of a module that does
+        not accept updates (one with no components, or any of Preact's), a package imported anew, a
+        file added or removed, and the first edit after the preview threw.
+      </p>
 
       <div class="chart-grid">
         <BarChart
