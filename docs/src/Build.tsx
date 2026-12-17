@@ -43,7 +43,7 @@ function threeWay(
   name: string,
   withPrerender: boolean,
 ): GroupedRow[] {
-  return udone.flatMap((r) => {
+  return udone.flatMap((r): GroupedRow[] => {
     const m = findMetric(r, name);
     if (!m) return [];
     if (!withPrerender) {
