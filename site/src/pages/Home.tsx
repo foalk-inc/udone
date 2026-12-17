@@ -1,5 +1,5 @@
-import { For } from "solid-js";
-import BrandIcon from "../components/BrandIcon.tsx";
+import { For, Show } from "solid-js";
+import BrandIcon, { type BrandName } from "../components/BrandIcon.tsx";
 import ButtonLink from "../components/ButtonLink.tsx";
 import FeatureGrid from "../components/FeatureGrid.tsx";
 import type { Feature } from "../components/FeatureGrid.tsx";
@@ -26,15 +26,17 @@ const session: readonly Line[] = [
   { kind: "dim", text: "no node_modules · no install scripts · nothing bundled" },
 ];
 
-// What udone builds with, in two kinds: the UI frameworks it compiles, and
-// what it works with beside them.
-const stack = [
+// What udone builds with, in two kinds: the UI frameworks it compiles, named
+// alone, and what it works with beside them, with how.
+type StackItem = { name: BrandName; note?: string };
+
+const stack: readonly { label: string; items: readonly StackItem[] }[] = [
   {
     label: "UI frameworks",
     items: [
-      { name: "React", note: "as npm publishes it" },
-      { name: "Preact", note: "with preact-compat" },
-      { name: "Solid", note: "official compiler" },
+      { name: "React" },
+      { name: "Preact" },
+      { name: "Solid" },
     ],
   },
   {
@@ -45,7 +47,7 @@ const stack = [
       { name: "npm", note: "packages as published" },
     ],
   },
-] as const;
+];
 
 // Projects built with udone, as listed in ADOPTERS.md.
 const adopters = [
@@ -160,7 +162,7 @@ export default function Home() {
                         <BrandIcon name={item.name} />
                         {item.name}
                       </strong>
-                      <span>{item.note}</span>
+                      <Show when={item.note}>{(note) => <span>{note()}</span>}</Show>
                     </li>
                   )}
                 </For>
