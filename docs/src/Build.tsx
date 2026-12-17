@@ -175,9 +175,16 @@ export default function Build() {
       <p>
         Vite's output is one bundle; udone's is the app's code and the packages, minified but not
         bundled, with <code>modulepreload</code> links, in more requests. For this app the bundle
-        loads a few percent sooner on every emulated network, and about a seventh sooner with no
+        loads a few percent sooner on every emulated network, and about a sixth sooner with no
         emulation. On a returning visit both load almost everything from the browser's cache, and
         Vite's is still faster.
+      </p>
+      <p>
+        With the <a href="/experiments">prerender experiment</a>, udone writes the counter's first
+        render into its HTML, so it shows its first content about a seventh to a quarter sooner
+        than Vite on every emulated network. The page answers a click a few percent later than
+        Vite's, as plain udone does, and with no emulation it is slower to show and to answer. The
+        build then takes about five times as long, most of it starting the browser.
       </p>
       <LoadChart report={build} />
 
