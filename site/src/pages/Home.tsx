@@ -43,7 +43,7 @@ const features: readonly Feature[] = [
     icon: "layers",
     title: "Edits that keep state",
     body:
-      "Changes apply in place, and Solid components keep their state.",
+      "Changes apply in place. Solid and React components keep their state.",
   },
   {
     icon: "globe",
@@ -62,7 +62,7 @@ const steps = [
   {
     title: "Compiled when the browser asks",
     body:
-      "Solid's own compiler or esbuild, inside one binary.",
+      "TypeScript and each framework's JSX, compiled inside one binary.",
   },
   {
     title: "Packages served as published",
@@ -192,13 +192,13 @@ export default function Home() {
             {": "}
             <span class="t-str">"/@udone/cjs/react.js"</span>
             {",\n    "}
-            <span class="t-key">"solid-js"</span>
+            <span class="t-key">"nanoid"</span>
             {": "}
-            <span class="t-str">"https://cdn.jsdelivr.net/npm/solid-js@2.0.5/dist/solid.js"</span>
+            <span class="t-str">"https://cdn.jsdelivr.net/npm/nanoid@5.1.5/index.browser.js"</span>
             {"\n  },\n  "}
             <span class="t-key">"integrity"</span>
             {": {\n    "}
-            <span class="t-str">"https://cdn.jsdelivr.net/…/solid.js"</span>
+            <span class="t-str">"https://cdn.jsdelivr.net/…/index.browser.js"</span>
             {": "}
             <span class="t-str">"sha384-…"</span>
             {"\n  }\n}\n"}
