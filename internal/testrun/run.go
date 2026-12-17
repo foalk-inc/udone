@@ -116,11 +116,14 @@ const reachTimeout = 10 * time.Second
 type reach struct {
 	reached event // a page has connected to the server
 	opened  event // a page has been opened
-	failed  event // a page did not load
+	origin  string
+	// endpoint is where the browser UDONE_BROWSER names listens, "" for one
+	// udone started.
+	endpoint string
 }
 
-func newReach() *reach {
-	return &reach{reached: newEvent(), opened: newEvent(), failed: newEvent()}
+func newReach(origin, endpoint string) *reach {
+	return &reach{reached: newEvent(), opened: newEvent(), origin: origin, endpoint: endpoint}
 }
 
 // event is something that happens once, or more but counts once.
@@ -133,10 +136,25 @@ func newEvent() event { return event{ch: make(chan struct{}), once: &sync.Once{}
 
 func (e event) happen() { e.once.Do(func() { close(e.ch) }) }
 
-// watch returns, once a page has been opened, the error that the browser did
-// not reach origin: when a page fails to load before any has reached it, or
-// none has within reachTimeout; nil once one has, or ctx is done.
-func (r *reach) watch(ctx context.Context, origin, endpoint string) error {
+// err is the error that the browser did not reach the server, until a page
+// has; then nil.
+func (r *reach) err() error {
+	select {
+	case <-r.reached.ch:
+		return nil
+	default:
+	}
+	err := fmt.Errorf("the browser did not reach udone's test server at %s", r.origin)
+	if r.endpoint != "" {
+		err = fmt.Errorf("%w: the browser UDONE_BROWSER names, at %s, must run on this machine, where udone listens on 127.0.0.1 only", err, r.endpoint)
+	}
+	return err
+}
+
+// watch returns, once a page has been opened, err if no page has reached
+// the server within reachTimeout; nil once one has, or ctx is done. A page
+// that does not load before any has reached it, Run tells by itself.
+func (r *reach) watch(ctx context.Context) error {
 	select {
 	case <-r.opened.ch:
 	case <-r.reached.ch:
@@ -151,19 +169,9 @@ func (r *reach) watch(ctx context.Context, origin, endpoint string) error {
 		return nil
 	case <-ctx.Done():
 		return nil
-	case <-r.failed.ch:
 	case <-timer.C:
 	}
-	select {
-	case <-r.reached.ch: // meanwhile
-		return nil
-	default:
-	}
-	err := fmt.Errorf("the browser did not reach udone's test server at %s", origin)
-	if endpoint != "" {
-		err = fmt.Errorf("%w: the browser UDONE_BROWSER names, at %s, must run on this machine, where udone listens on 127.0.0.1 only", err, endpoint)
-	}
-	return err
+	return r.err()
 }
 
 // Run runs the tests of o.Files, printing how each file went to o.Out in
@@ -177,7 +185,6 @@ func Run(ctx context.Context, o Options) (err error) {
 		parallel = min(4, runtime.NumCPU())
 	}
 	pages := make(map[string]*page, len(o.Files))
-	reach := newReach()
 	for _, file := range o.Files {
 		pages[file] = &page{ended: make(chan struct{})}
 	}
@@ -187,6 +194,11 @@ func Run(ctx context.Context, o Options) (err error) {
 		return err
 	}
 	origin := "http://" + ln.Addr().String()
+	where := ""
+	if o.Browser.Endpoint != nil {
+		where = o.Browser.Endpoint.Host
+	}
+	reach := newReach(origin, where)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ready := make(chan struct{})
@@ -233,11 +245,7 @@ func Run(ctx context.Context, o Options) (err error) {
 
 	unreached := make(chan error, 1)
 	go func() {
-		where := ""
-		if o.Browser.Endpoint != nil {
-			where = o.Browser.Endpoint.Host
-		}
-		if err := reach.watch(ctx, origin, where); err != nil {
+		if err := reach.watch(ctx); err != nil {
 			unreached <- err
 			cancel()
 		}
@@ -271,6 +279,11 @@ func Run(ctx context.Context, o Options) (err error) {
 				return err
 			default:
 				return ctx.Err()
+			}
+		}
+		if r.notLoaded {
+			if err := reach.err(); err != nil {
+				return err
 			}
 		}
 		text, ok := report(r, origin, o.Verbose)
@@ -310,8 +323,7 @@ func (o Options) runFile(ctx context.Context, b *browser.Browser, origin, file s
 	switch {
 	case errors.Is(err, browser.ErrNotLoaded):
 		reach.opened.happen()
-		reach.failed.happen()
-		r.ended = err.Error()
+		r.ended, r.notLoaded = err.Error(), true
 	case err != nil:
 		r.ended = "the browser did not open the page: " + err.Error()
 	default:
