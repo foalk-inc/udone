@@ -41,6 +41,35 @@ func TestCli_Check(t *testing.T) {
 	}
 }
 
+func TestCli_Doc(t *testing.T) {
+	tree := apptest.App(t, map[string]string{
+		"kit/package.json": `{"name":"kit","type":"module","exports":{".":{"types":"./index.d.ts","default":"./index.js"}}}`,
+		"kit/index.d.ts": `/**
+ * Adds two numbers.
+ * @param a first
+ */
+export declare function add(a: number, b: number): number;
+/** A class. */
+export declare class Box {
+  /** gets */
+  get(): void;
+}
+`,
+	})
+	app := apptest.App(t, map[string]string{})
+	var in, out bytes.Buffer
+	require.NoError(t, appenv.Write(&in, appenv.Env{App: filepath.ToSlash(app), Packages: filepath.ToSlash(tree)}))
+
+	exit, err := cli([]string{"doc", "-env", "-", "kit", "add"}, &in, &out)
+
+	require.NoError(t, err)
+	assert.Equal(t, 0, exit)
+	assert.Equal(t, `function add(a: number, b: number): number
+  Adds two numbers.
+  @param a first
+`, out.String())
+}
+
 func TestCli_Version(t *testing.T) {
 	var out bytes.Buffer
 
@@ -57,13 +86,15 @@ func TestCli_Failures(t *testing.T) {
 		stdin   string
 		wantErr string
 	}{
-		"another command":   {args: []string{"lint"}, wantErr: `"lint" is neither a command nor the app's directory`},
-		"another env":       {args: []string{"check", "-env", "-"}, stdin: `{"version":99}`, wantErr: "version 99"},
-		"two directories":   {args: []string{"check", "a", "b"}, wantErr: "one directory at most"},
-		"an env file":       {args: []string{"check", "-env", "app.json"}, wantErr: `-env takes "-"`},
-		"baseline, no data": {args: []string{"check", "-env", "-", "-baseline", "widely"}, stdin: `{"version":1,"app":"/app"}`, wantErr: "udone did not fetch web-features"},
-		"runs-in, no data":  {args: []string{"check", "-env", "-", "-runs-in"}, stdin: `{"version":1,"app":"/app"}`, wantErr: "udone did not fetch web-features"},
-		"a bad baseline":    {args: []string{"check", "-baseline", "wide"}, wantErr: `-baseline is widely, newly or a year, such as 2024, not "wide"`},
+		"another command":    {args: []string{"lint"}, wantErr: `"lint" is neither a command nor the app's directory`},
+		"another env":        {args: []string{"check", "-env", "-"}, stdin: `{"version":99}`, wantErr: "version 99"},
+		"two directories":    {args: []string{"check", "a", "b"}, wantErr: "one directory at most"},
+		"an env file":        {args: []string{"check", "-env", "app.json"}, wantErr: `-env takes "-"`},
+		"doc, no package":    {args: []string{"doc", "-env", "-"}, wantErr: "doc: a package and at most one symbol"},
+		"doc, too many args": {args: []string{"doc", "-env", "-", "a", "b", "c"}, wantErr: "doc: a package and at most one symbol"},
+		"baseline, no data":  {args: []string{"check", "-env", "-", "-baseline", "widely"}, stdin: `{"version":1,"app":"/app"}`, wantErr: "udone did not fetch web-features"},
+		"runs-in, no data":   {args: []string{"check", "-env", "-", "-runs-in"}, stdin: `{"version":1,"app":"/app"}`, wantErr: "udone did not fetch web-features"},
+		"a bad baseline":     {args: []string{"check", "-baseline", "wide"}, wantErr: `-baseline is widely, newly or a year, such as 2024, not "wide"`},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

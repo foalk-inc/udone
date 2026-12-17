@@ -150,6 +150,24 @@ func TestServe(t *testing.T) {
 
 }
 
+func TestServe_Definition(t *testing.T) {
+	tree := apptest.App(t, kit)
+	main := "import { add } from \"kit\";\nconst n = add(1, 2);\nconsole.log(n);\n"
+	app := apptest.App(t, map[string]string{"src/main.ts": main})
+	c := serve(t, check.Config{AppDir: app, PkgDir: tree})
+	file := uri(filepath.Join(app, "src", "main.ts"))
+	c.open(file, main)
+
+	id := c.request("textDocument/definition", map[string]any{
+		"textDocument": map[string]any{"uri": file},
+		"position":     map[string]any{"line": 1, "character": 11},
+	})
+	m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+
+	assert.Contains(t, string(m.Result), uri(filepath.Join(tree, "kit", "index.d.ts")), "the package's file in the cache, not the app's node_modules")
+	assert.NotContains(t, string(m.Result), "node_modules")
+}
+
 // serve starts the server for c's app, as an editor does, and stops it at the
 // end of the test, as an editor does when it exits.
 func serve(t *testing.T, conf check.Config) *client {
