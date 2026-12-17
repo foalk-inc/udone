@@ -1,0 +1,42 @@
+name: Feature request
+description: Something udone should do that it does not.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. udone keeps a short list of rules for what it does and does not do, on [What udone does](https://docs.udone.dev/scope); requests are weighed against them. A larger design, or an idea you want to talk through first, is best started in [Discussions: Ideas](https://github.com/udone-dev/udone/discussions/categories/ideas).
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what stops you today?
+      placeholder: My app imports …, and `udone build` …
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: How udone would solve it. A command, a flag, a field in `package.json`, an example of the output.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Other ways you considered, or how you work around it now.
+  - type: textarea
+    id: scope
+    attributes:
+      label: How it fits the rules
+      description: Which of the [rules](https://docs.udone.dev/scope) it follows from, such as a web or npm convention any package can use, or why it should be a plugin.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched the [existing issues](https://github.com/udone-dev/udone/issues?q=is%3Aissue) and [Discussions](https://github.com/udone-dev/udone/discussions) and found none about this.
+          required: true

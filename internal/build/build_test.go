@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/foalk-inc/udone/internal/apptest"
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/jsx"
 	"github.com/foalk-inc/udone/internal/viteenv"
@@ -132,7 +133,8 @@ func TestBuild(t *testing.T) {
 	packages := "udone/npm/" + filepath.Base(dirs[0]) + "/"
 	greet, solid := packages+"greet/1.0.0/index.js", packages+"solidjs/web/2.0.5/dist/web.js"
 	assert.ElementsMatch(t, []string{"index.html", script, hashedStyle, greet, solid}, built,
-		"the app's modules are bundled into the entry's file, and the packages are there too; what the page does not refer to is not, nor the tests")
+		"the app's modules are bundled into the entry's file, and the packages are there too; what the page does not refer to is not, nor the tests, "+
+			"nor a file of licenses, since no package has a legal comment")
 	assert.Contains(t, main, `from"greet"`, "package imports stay bare for the import map, and the output is minified")
 	assert.NotContains(t, main, "Counter.js", "the app's own modules are in the file")
 	assert.NotContains(t, main, "import.meta.hot", "production code has no hot module code")
@@ -177,6 +179,60 @@ func TestBuild_Languages(t *testing.T) {
 	page, err := os.ReadFile(filepath.Join(out, "index.html"))
 	require.NoError(t, err)
 	assert.Contains(t, string(page), `src="./`+script+`"`)
+}
+
+// An app reached through a link is the app, though esbuild names its files
+// by their real paths (#350).
+func TestBuild_ThroughALink(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":   testPage,
+		"src/main.tsx": `import { double } from "./util.ts"; console.log(double(2));`,
+		"src/util.ts":  `export const double = (n: number): number => n * 2;`,
+	})
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(app, link); err != nil {
+		t.Skip("cannot make a link here:", err)
+	}
+	made, err := importmap.Read(filepath.Join(link, "js.importmap.json"))
+	require.NoError(t, err)
+	out := filepath.Join(link, "dist")
+
+	_, _, err = Build(ctx, jsx.Compiler{ImportSource: "react", Production: true}, nil, link, out, packageTree(t, link, nil), "", made.Lock, made.Plugins)
+
+	require.NoError(t, err)
+	_, main := readHashed(t, out, "src/main.js")
+	assert.Contains(t, main, "*2", "util.ts is bundled into main")
+}
+
+// An -out that is a link into the app is replaced, not emptied where it
+// leads: there, it would delete the app's own files.
+func TestBuild_OutIsALink(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":      testPage,
+		"src/main.tsx":    `console.log(1);`,
+		"public/keep.txt": "mine",
+	})
+	out := filepath.Join(app, "dist")
+	if err := os.Symlink(filepath.Join(app, "public"), out); err != nil {
+		t.Skip("cannot make a link here:", err)
+	}
+	made, err := importmap.Read(filepath.Join(app, "js.importmap.json"))
+	require.NoError(t, err)
+
+	_, _, err = Build(ctx, jsx.Compiler{ImportSource: "react", Production: true}, nil, app, out, packageTree(t, app, nil), "", made.Lock, made.Plugins)
+
+	require.NoError(t, err)
+	kept, err := os.ReadFile(filepath.Join(app, "public", "keep.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "mine", string(kept))
+	fi, err := os.Lstat(out)
+	require.NoError(t, err)
+	assert.True(t, fi.IsDir(), "dist is a directory of its own")
+	assert.FileExists(t, filepath.Join(out, "index.html"))
 }
 
 // React's JSX the bundle compiles itself, but for the modules it rewrites.
@@ -500,7 +556,10 @@ exports.hello = helper.greeting + require("./util.js").mark;`,
 	assert.NoFileExists(t, filepath.Join(out, filepath.FromSlash(packages), "old", "1.0.0", "index.js"), "a file that only forwards is left out")
 	lib, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(packages), "old", "1.0.0", "lib.js"))
 	require.NoError(t, err)
-	assert.Contains(t, string(lib), "@license old", "license comments are kept")
+	assert.NotContains(t, string(lib), "@license", "the page does not download license comments")
+	licenses, err := os.ReadFile(filepath.Join(out, "udone", "licenses.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "old@1.0.0:\n\n/** @license old */\n", string(licenses), "they are in the file of licenses")
 	assert.Regexp(t, `import\{r as \w+\}from"\./helper\.js"`, string(lib), "it imports what it requires")
 	assert.NotContains(t, string(lib), "new Function", "a strict file is a function of the module")
 	assert.Regexp(t, `export\{\w+ as default,\w+ as hello\}`, string(lib), "what no file requires exports what its wrapper would")
@@ -666,13 +725,13 @@ func TestBuild_ESModules(t *testing.T) {
 	_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
 	require.NoError(t, err)
 	tree := packageTree(t, app, map[string]string{
-		"lib@1.0.0/index.js":   `import { owner } from "./state.js"; import { onlyA } from "./only-a.js"; export const a = [owner, onlyA, () => import("./lazy.js")];`,
-		"lib@1.0.0/b.js":       `import { owner } from "./state.js"; export const b = owner;`,
-		"lib@1.0.0/only-a.js":  `import { other } from "other"; export const onlyA = "only-a-mark" + other;`,
+		"lib@1.0.0/index.js":   `/*! lib | MIT */ import { owner } from "./state.js"; import { onlyA } from "./only-a.js"; export const a = [owner, onlyA, () => import("./lazy.js")];`,
+		"lib@1.0.0/b.js":       `/*! lib | MIT */ import { owner } from "./state.js"; export const b = owner;`,
+		"lib@1.0.0/only-a.js":  `/*! only-a | MIT */ import { other } from "other"; export const onlyA = "only-a-mark" + other;`,
 		"lib@1.0.0/state.js":   `import { deep } from "./deep"; export const owner = { mark: "state-mark", deep };`,
 		"lib@1.0.0/deep.js":    `export const deep = "deep-mark";`,
 		"lib@1.0.0/lazy.js":    `export const lazy = "lazy-mark";`,
-		"other@1.0.0/index.js": `export const other = "other-mark";`,
+		"other@1.0.0/index.js": "//! other\nexport const other = \"other-mark\";",
 	})
 	out := filepath.Join(app, "dist")
 
@@ -710,6 +769,14 @@ func TestBuild_ESModules(t *testing.T) {
 	assert.Regexp(t, `from"\./state\.js"`, written["lib/1.0.0/b.js"])
 	assert.Contains(t, written["lib/1.0.0/index.js"], `import("./lazy.js")`, "what an import() loads stays apart, loaded when asked")
 	assert.Regexp(t, `from"other"`, written["lib/1.0.0/index.js"], "another package is imported by its specifier")
+	for file, content := range written {
+		assert.NotContains(t, content, "MIT", "%s has no legal comment, which the page would download", file)
+		assert.NotContains(t, content, "//!", file)
+	}
+	licenses, err := os.ReadFile(filepath.Join(out, "udone", "licenses.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "lib@1.0.0:\n\n/*! lib | MIT */\n\n/*! only-a | MIT */\n\nother@1.0.0:\n\n//! other\n", string(licenses),
+		"the legal comments are in one file, by package, each once, a joined file's too")
 	page, err := os.ReadFile(filepath.Join(out, "index.html"))
 	require.NoError(t, err)
 	for _, gone := range []string{"only-a.js", "deep.js", "lib/1.0.0/deep\""} {
@@ -849,26 +916,212 @@ func TestBuild_RecordWalked(t *testing.T) {
 	}
 }
 
+// The bundle reads the names the app imports from a barrel; the walk runs, to
+// name the barrel, only when the record lacks one.
+func TestBuild_RecordBarrel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	tests := map[string]struct {
+		main    string
+		wantErr string
+	}{
+		"covered":      {main: `import { hello } from "greet"; console.log(hello);`},
+		"name missing": {main: `import { hello, wave } from "greet"; console.log(hello, wave);`, wantErr: "does not cover greet; run udone tidy"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := testBuildApp(t, map[string]string{"index.html": testPage, "src/main.tsx": tt.main})
+			recordPath := filepath.Join(app, "js.importmap.json")
+			made, err := importmap.Read(recordPath)
+			require.NoError(t, err)
+			made.Production.Barrels = map[string]importmap.Barrel{"greet": {Names: []string{"hello"}, Module: `export const hello = "hi";`}}
+			_, err = importmap.Write(recordPath, &made)
+			require.NoError(t, err)
+			out := filepath.Join(app, "dist")
+
+			err = build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil)
+
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, tt.wantErr)
+				assert.NoDirExists(t, out, "a failed check must write nothing")
+				return
+			}
+			require.NoError(t, err)
+			barrels, err := filepath.Glob(filepath.Join(out, udone, "barrel", "greet.*.js"))
+			require.NoError(t, err)
+			assert.Len(t, barrels, 1)
+		})
+	}
+}
+
 func TestBundled_Covers(t *testing.T) {
 	record := &importmap.Map{Imports: map[string]string{"greet": "greet@1.0.0/index.js"}}
+	barrels := &importmap.Map{
+		Imports: record.Imports,
+		Barrels: map[string]importmap.Barrel{"greet": {Names: []string{"bye", "hello"}}},
+	}
+	greet := map[string]bool{"greet": true}
+	devImported := map[string]map[string]bool{"src/main.js": {"src/dev.js": true}}
 	tests := map[string]struct {
 		scripts *bundled
 		made    *importmap.Map
 		want    bool
 	}{
-		"covered":      {scripts: &bundled{imports: map[string]bool{"greet": true}}, made: record, want: true},
+		"covered":      {scripts: &bundled{imports: greet}, made: record, want: true},
 		"not covering": {scripts: &bundled{imports: map[string]bool{"greet": true, "other": true}}, made: record},
-		"rewritten":    {scripts: &bundled{imports: map[string]bool{"greet": true}, rewritten: true}, made: record},
-		"with barrels": {scripts: &bundled{imports: map[string]bool{"greet": true}}, made: &importmap.Map{
-			Imports: record.Imports,
-			Barrels: map[string]importmap.Barrel{"greet": {Names: []string{"hello"}}},
-		}},
+		"barrel names covered": {
+			scripts: &bundled{imports: greet, names: map[string][]string{"greet": {"hello"}}},
+			made:    barrels, want: true,
+		},
+		"barrel name missing": {
+			scripts: &bundled{imports: greet, names: map[string][]string{"greet": {"hello", "wave"}}},
+			made:    barrels,
+		},
+		"barrel used whole": {
+			scripts: &bundled{imports: greet, names: map[string][]string{"greet": {"*"}}},
+			made:    barrels,
+		},
+		"rewritten, covered": {
+			scripts: &bundled{imports: greet, compiled: map[string]string{"src/main.js": `import { hello } from "greet"; console.log(hello);`}},
+			made:    barrels, want: true,
+		},
+		"rewritten, compiled imports a package more": {
+			scripts: &bundled{imports: greet, compiled: map[string]string{"src/main.js": `import "greet"; import "other";`}},
+			made:    record,
+		},
+		"rewritten, compiled imports a barrel name more": {
+			scripts: &bundled{imports: greet, compiled: map[string]string{"src/main.js": `import { wave } from "greet"; console.log(wave);`}},
+			made:    barrels,
+		},
+		"rewritten, compiled imports a file the bundle does not": {
+			scripts: &bundled{imports: greet, compiled: map[string]string{"src/main.js": `import "./dev.js";`}},
+			made:    record,
+		},
+		"rewritten, compiled imports a file the bundle does too": {
+			scripts: &bundled{imports: greet, compiled: map[string]string{"src/main.js": `import "./dev.js";`}, resolved: devImported},
+			made:    record, want: true,
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tt.want, tt.scripts.covers(tt.made))
+			app := apptest.App(t, map[string]string{"src/main.js": "", "src/dev.js": ""})
+
+			assert.Equal(t, tt.want, tt.scripts.covers(app, tt.made))
 		})
 	}
+}
+
+// For a module the bundle rewrote, covers reads what it imports as compiled,
+// as the walk would.
+func TestBundle_CoversRewritten(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	record := &importmap.Map{
+		Imports: map[string]string{"greet": "greet@1.0.0/index.js"},
+		Barrels: map[string]importmap.Barrel{"greet": {Names: []string{"hello"}}},
+	}
+	tests := map[string]struct {
+		main string
+		want bool
+	}{
+		"same imports": {
+			main: `import "./b.ts"; import "./style.css"; import logo from "./logo.svg"; import { hello } from "greet";
+console.log(import.meta.env.MODE, import.meta.url, logo, hello);`,
+			want: true,
+		},
+		"a package only where the env is not": {main: `if (import.meta.env.DEV) import("other");`},
+		"a name only where the env is not":    {main: `import { hello, wave } from "greet"; console.log(hello); if (import.meta.env.DEV) console.log(wave);`},
+		"a file only where the env is not":    {main: `if (import.meta.env.DEV) import("./b.ts");`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := compat.Real(apptest.App(t, map[string]string{ // as Build resolves it for bundle
+				"index.html":    testPage,
+				"src/main.tsx":  tt.main,
+				"src/b.ts":      `import { hello } from "greet"; console.log(hello, import.meta.url);`,
+				"src/style.css": `a {}`,
+				"src/logo.svg":  `<svg/>`,
+			}))
+			entries, err := importmap.Entries(app)
+			require.NoError(t, err)
+			env, err := viteenv.New([]string{viteenv.Plugin}, app, "production")
+			require.NoError(t, err)
+			scripts, err := bundle(ctx, wasmtest.Helper(t).Production(), env, app, filepath.Join(app, "dist"), entries)
+			require.NoError(t, err)
+			require.NotEmpty(t, scripts.compiled, "the env rewrote a module")
+
+			assert.Equal(t, tt.want, scripts.covers(app, record))
+		})
+	}
+}
+
+// The bundle reads the same names as importmap.WalkApp, which the build no
+// longer runs when the bundle covers the record.
+func TestBundle_NamesAsWalked(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	tests := map[string]map[string]string{
+		"clauses": {"src/main.tsx": `import D, { a as b, c } from "one";
+import { a } from "one";
+import * as two from "two";
+export * from "three";
+export { d } from "four";
+import "five";
+console.log(D, a, b, c, two, import("six"));`},
+		"default and namespace": {"src/main.tsx": `import D, * as ns from "one"; console.log(D, ns);`},
+		"comments in import() and require()": {"src/main.tsx": `import { A } from "one"; import { B } from "two";
+console.log(A, B, import(/* webpackChunkName: "x" */ "one"), require(/* @vite-ignore */ "two"));`},
+		"across files": {
+			"src/main.tsx": `import { A } from "icons"; import "./b.tsx"; console.log(A);`,
+			"src/b.tsx":    `import { B, A as C } from "icons"; import("./c.tsx"); console.log(B, C);`,
+			"src/c.tsx":    `import { D as E, default as F } from "icons"; console.log(E, F);`,
+		},
+		"long list": {"src/main.tsx": `import { Alpha, Bravo, Charlie, Delta, Echo, Foxtrot, Golf, Hotel, India, Juliett, Kilo, Lima, Mike, November } from "icons";
+console.log(Alpha, Bravo, Charlie, Delta, Echo, Foxtrot, Golf, Hotel, India, Juliett, Kilo, Lima, Mike, November);`},
+		"JSX": {"src/main.tsx": `import { render } from "@solidjs/web"; import { Camera } from "icons"; render(() => <Camera size={2} />, document.body);`},
+	}
+	for name, files := range tests {
+		t.Run(name, func(t *testing.T) {
+			files["index.html"] = testPage
+			app := compat.Real(apptest.App(t, files)) // as Build resolves it for bundle
+			entries, err := importmap.Entries(app)
+			require.NoError(t, err)
+			env, err := viteenv.New(nil, app, "production")
+			require.NoError(t, err)
+			c := wasmtest.Helper(t).Production()
+			walked, err := importmap.WalkApp(ctx, c, app, entries)
+			require.NoError(t, err)
+
+			got, err := bundle(ctx, c, env, app, filepath.Join(app, "dist"), entries)
+
+			require.NoError(t, err)
+			assert.Equal(t, walked.Imports, got.imports)
+			assert.Equal(t, walked.Names, got.names)
+		})
+	}
+}
+
+// Minified, the bundle drops the names a module imports and never uses, which
+// the walk keeps for dev, where the browser requires them. The built page
+// does not import them, so its barrels need not export them.
+func TestBundle_NamesUnused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := compat.Real(apptest.App(t, map[string]string{ // as Build resolves it for bundle
+		"index.html":   testPage,
+		"src/main.tsx": `import "./other.js";`,
+		"src/other.js": `import { used, unused } from "one"; import { never } from "two"; console.log(used);`,
+	}))
+	entries, err := importmap.Entries(app)
+	require.NoError(t, err)
+	env, err := viteenv.New(nil, app, "production")
+	require.NoError(t, err)
+
+	got, err := bundle(ctx, wasmtest.Helper(t).Production(), env, app, filepath.Join(app, "dist"), entries)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"one": true, "two": true}, got.imports)
+	assert.Equal(t, map[string][]string{"one": {"used"}, "two": nil}, got.names)
 }
 
 func TestClearOut(t *testing.T) {
@@ -1744,6 +1997,46 @@ func TestBuild_SheetFaces(t *testing.T) {
 			assert.Equal(t, dir(tt.faces), faces)
 			assert.Regexp(t, strings.ReplaceAll(tt.link, "FACES", regexp.QuoteMeta(name)), string(page))
 			assert.Regexp(t, `<link rel="preload" as="style" href="\./`+regexp.QuoteMeta(name)+`">.*<script type="module" src="\./src/main\.`, string(page), "preloaded in the head, before the page's scripts")
+		})
+	}
+}
+
+// A build that fails leaves the output of the last one as it was.
+func TestBuild_FailedBuildKeepsOutDir(t *testing.T) {
+	tests := map[string]struct {
+		main     string
+		tampered bool // the package in the cache does not match the record
+		wantErr  string
+	}{
+		"the bundle fails": {
+			main:    `import "greet"; console.log(import.meta.env.VITE_X);`,
+			wantErr: "import.meta.env",
+		},
+		"hosting the packages fails": {
+			main:     `import { file } from "greet"; console.log(file);`,
+			tampered: true,
+			wantErr:  "does not match js.importmap.json",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := testBuildApp(t, map[string]string{
+				"index.html":  `<script type="module" src="/src/main.ts"></script><!-- importmap -->`,
+				"src/main.ts": tt.main,
+				"dist/keep":   "keep",
+			})
+			pkgDir := packageTree(t, app, nil)
+			if tt.tampered {
+				treePath, err := importmap.TreePath("greet@1.0.0/index.js")
+				require.NoError(t, err)
+				apptest.Write(t, filepath.Join(pkgDir, filepath.FromSlash(treePath)), "tampered")
+			}
+			out := filepath.Join(app, "dist")
+
+			_, _, err := Build(t.Context(), jsx.Compiler{ImportSource: "react", Production: true}, nil, app, out, pkgDir, "", importmap.LockID([]byte(testLock)), nil)
+
+			assert.ErrorContains(t, err, tt.wantErr)
+			assert.FileExists(t, filepath.Join(out, "keep"))
 		})
 	}
 }

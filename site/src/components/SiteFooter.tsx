@@ -13,7 +13,7 @@ const columns = [
   {
     title: "Resources",
     links: [
-      { label: "Roadmap", href: "https://github.com/udone-dev/udone/discussions/31" },
+      { label: "Roadmap", href: "/milestones" },
       { label: "Playground", href: "https://play.udone.dev/" },
       { label: "Demos", href: "/#demo" },
     ],

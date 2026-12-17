@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/andybalholm/brotli"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -89,6 +90,18 @@ func TestMetrics(t *testing.T) {
 	assert.Empty(t, metrics(a, nil), "a variant whose every load stalled has nothing to compare")
 }
 
+func TestMetrics_Interactive(t *testing.T) {
+	a := []browser.Sample{{Ready: 1000, LCP: 1200, Interactive: 1100}, {Ready: 1000, LCP: 1200, Interactive: 1100}}
+	b := []browser.Sample{{Ready: 1000, LCP: 300, Interactive: 1210}, {Ready: 1000, LCP: 300, Interactive: 1210}}
+
+	got := metrics(a, b)
+
+	require.Len(t, got, 6)
+	assert.Equal(t, "interactive", got[2].Name, "after the times to content")
+	assert.Equal(t, "ms", got[2].Unit)
+	assert.InDelta(t, 10, got[2].Change, 1e-9)
+}
+
 func TestPercentOf(t *testing.T) {
 	assert.Equal(t, 50.0, percentOf(1, 2))
 	assert.Equal(t, 0.0, percentOf(1, 0), "JSON has no infinity")
@@ -142,7 +155,7 @@ func testSite(tb testing.TB) (root, tree string) {
 
 func TestSite_ServeHTTP(t *testing.T) {
 	root, tree := testSite(t)
-	s, err := load(root, tree)
+	s, err := load(root, tree, false)
 	require.NoError(t, err)
 	const (
 		js   = "text/javascript; charset=utf-8"
@@ -209,9 +222,60 @@ func TestSite_ServeHTTP(t *testing.T) {
 	}
 }
 
+func TestSite_ServeHTTP_Brotli(t *testing.T) {
+	root, tree := testSite(t)
+	tests := map[string]struct {
+		br       bool // the site serves brotli
+		accept   string
+		encoding string
+	}{
+		"brotli to a browser that accepts it":    {br: true, accept: "gzip, deflate, br, zstd", encoding: "br"},
+		"gzip to a browser that accepts only it": {br: true, accept: "gzip", encoding: "gzip"},
+		"plain to a browser that accepts none":   {br: true, accept: "", encoding: ""},
+		"a coding with a weight":                 {br: true, accept: "gzip;q=0.5, br;q=1.0", encoding: "br"},
+		"not a coding that only contains br":     {br: true, accept: "gzip, xbr", encoding: "gzip"},
+		"gzip from a site that does not serve brotli, whatever the browser accepts": {
+			br: false, accept: "gzip, deflate, br, zstd", encoding: "gzip"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s, err := load(root, tree, tt.br)
+			require.NoError(t, err)
+			bodies := map[string]string{"/udone/src/plain.js": script, "/npm/react@19.2.0/index.js": "export default 'react';"}
+			for p, body := range bodies {
+				req := httptest.NewRequest(http.MethodGet, p, nil)
+				req.Header.Set("Accept-Encoding", tt.accept)
+				rec := httptest.NewRecorder()
+				s.ServeHTTP(rec, req)
+
+				require.Equal(t, http.StatusOK, rec.Code)
+				assert.Equal(t, tt.encoding, rec.Header().Get("Content-Encoding"), p)
+				assert.Equal(t, "Accept-Encoding", rec.Header().Get("Vary"))
+				assert.Equal(t, body, decode(t, tt.encoding, rec.Body.Bytes()), p)
+			}
+		})
+	}
+}
+
+func TestLoad_Brotli(t *testing.T) {
+	root, tree := testSite(t)
+
+	gz, err := load(root, tree, false)
+	require.NoError(t, err)
+	br, err := load(root, tree, true)
+	require.NoError(t, err)
+
+	for p, f := range gz.pages {
+		assert.Nil(t, f.brotli, "a gzip site compresses nothing with brotli: %s", p)
+		assert.Equal(t, f.gzipped, br.pages[p].gzipped, "the same gzip either way: %s", p)
+	}
+	plain := br.pages["/udone/src/plain.js"]
+	assert.Less(t, len(plain.brotli), len(plain.plain), "text is smaller with brotli")
+}
+
 func TestSite_ServeHTTP_NotModified(t *testing.T) {
 	root, tree := testSite(t)
-	s, err := load(root, tree)
+	s, err := load(root, tree, false)
 	require.NoError(t, err)
 
 	first := httptest.NewRecorder()
@@ -230,7 +294,7 @@ func TestSite_ServeHTTP_NotModified(t *testing.T) {
 
 func TestLoad_NoTree(t *testing.T) {
 	root, _ := testSite(t)
-	s, err := load(root, "")
+	s, err := load(root, "", false)
 	require.NoError(t, err)
 
 	rec := httptest.NewRecorder()
@@ -239,7 +303,7 @@ func TestLoad_NoTree(t *testing.T) {
 }
 
 func TestLoad_MissingRoot(t *testing.T) {
-	_, err := load(filepath.Join(t.TempDir(), "missing"), "")
+	_, err := load(filepath.Join(t.TempDir(), "missing"), "", false)
 	assert.Error(t, err)
 }
 
@@ -262,7 +326,7 @@ func TestServe(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			port := freePort(t)
-			srv, err := Serve(root, tree, port, tt.http1, cert)
+			srv, err := Serve(root, tree, port, tt.http1, false, cert)
 			require.NoError(t, err)
 			defer func() { _ = srv.Close() }() // not actionable: the test is over
 
@@ -303,6 +367,21 @@ func gunzip(tb testing.TB, b []byte) string {
 	return string(got)
 }
 
+// decode is body as it was before it was sent with encoding: "gzip", "br" or
+// "" for none.
+func decode(tb testing.TB, encoding string, body []byte) string {
+	tb.Helper()
+	switch encoding {
+	case "gzip":
+		return gunzip(tb, body)
+	case "br":
+		got, err := io.ReadAll(brotli.NewReader(bytes.NewReader(body)))
+		require.NoError(tb, err)
+		return string(got)
+	}
+	return string(body)
+}
+
 func TestServeDeploy(t *testing.T) {
 	before, after := t.TempDir(), t.TempDir()
 	for dir, body := range map[string]string{before: "old", after: "new"} {
@@ -316,7 +395,7 @@ func TestServeDeploy(t *testing.T) {
 	pool := x509.NewCertPool()
 	pool.AddCert(leaf)
 	port := freePort(t)
-	srv, deploy, err := ServeDeploy(before, after, port, false, cert)
+	srv, deploy, err := ServeDeploy(before, after, port, false, false, cert)
 	require.NoError(t, err)
 	defer func() { _ = srv.Close() }() // not actionable: the test is over
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}, ForceAttemptHTTP2: true}}
@@ -342,7 +421,7 @@ func TestServeDeploy_MissingAfter(t *testing.T) {
 	cert, _, err := Certificate()
 	require.NoError(t, err)
 
-	_, _, err = ServeDeploy(root, filepath.Join(t.TempDir(), "missing"), freePort(t), false, cert)
+	_, _, err = ServeDeploy(root, filepath.Join(t.TempDir(), "missing"), freePort(t), false, false, cert)
 	assert.Error(t, err)
 }
 
@@ -353,4 +432,31 @@ func TestReport_Changed(t *testing.T) {
 	data, err := json.Marshal(r)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"repeat":true,"changed":true`, "the site reads these names")
+}
+
+func TestReport_Brotli(t *testing.T) {
+	r := Report{Browser: "Chrome/1", Protocol: "h2", RTT: 50, Mbps: 20, Encoding: "br", Runs: 3, A: "vite", B: "udone", Stalled: map[string]int{}}
+
+	assert.Contains(t, r.String(), "h2, br, rtt 50 ms")
+	data, err := json.Marshal(r)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"encoding":"br"`, "the site reads this name")
+
+	r.Encoding = ""
+	data, err = json.Marshal(r)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "encoding", "a gzip row keeps its shape")
+}
+
+func TestContentType(t *testing.T) {
+	tests := map[string]string{
+		"a.js":  "text/javascript; charset=utf-8",
+		"a.mjs": "text/javascript; charset=utf-8",
+		"a.css": "text/css; charset=utf-8",
+	}
+	for name, want := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, want, contentType(name, nil))
+		})
+	}
 }

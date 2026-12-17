@@ -3,12 +3,16 @@ package dev
 import (
 	"context"
 	"log/slog"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -103,4 +107,61 @@ func TestServer_Change_CSSModule(t *testing.T) {
 			assert.False(t, read)
 		})
 	}
+}
+
+// A style sheet that Tailwind watches is reported when it is ready, but an
+// error in it, such as a CSS module that uses Tailwind, is reported at once:
+// there is nothing for Tailwind to build.
+func TestServer_Watch_TrackedSheetError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "src"), 0o755))
+	file := filepath.Join(dir, "src", "card.module.css")
+	require.NoError(t, os.WriteFile(file, []byte(`.title { color: green }`), 0o644))
+	log := slog.New(slog.DiscardHandler)
+	s := &server{dir: dir, app: os.DirFS(dir), log: log, imports: &mapping{}, clients: &hub{log: log, conns: map[*websocket.Conn]bool{}}}
+	s.sheets = testSheets(ctx, &fakeStyles{}, nil)
+	defer s.sheets.wait()
+	pages := httptest.NewServer(s.clients)
+	defer pages.Close()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(pages.URL, "http"), nil)
+	require.NoError(t, err)
+	defer func() { _ = conn.CloseNow() }() // not actionable: the test is over
+	require.Eventually(t, func() bool {
+		s.clients.mu.Lock()
+		defer s.clients.mu.Unlock()
+		return len(s.clients.conns) == 1
+	}, 5*time.Second, 10*time.Millisecond)
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		s.watch(ctx)
+	}()
+	defer func() { cancel(); <-watched }()
+
+	sent := make(chan message, 1)
+	go func() {
+		var m message
+		if wsjson.Read(ctx, conn, &m) == nil {
+			sent <- m
+		}
+	}()
+
+	// The watch first notes the files as they are, so an edit made before
+	// that is no change: it is made again, a little longer each time, until
+	// the page is told.
+	var m message
+	for edit := ""; m.Type == ""; edit += " " {
+		require.NoError(t, os.WriteFile(file, []byte(`@import "tailwindcss"; .title {}`+edit), 0o644))
+		select {
+		case m = <-sent:
+		case <-time.After(500 * time.Millisecond):
+		case <-ctx.Done():
+			require.Fail(t, "the page was not told")
+		}
+	}
+
+	assert.Equal(t, "error", m.Type)
+	assert.Contains(t, m.Message, "a CSS module that uses Tailwind is not supported")
 }

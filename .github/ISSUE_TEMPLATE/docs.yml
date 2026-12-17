@@ -1,0 +1,19 @@
+name: Docs
+description: Something on docs.udone.dev or udone.dev is wrong, unclear or missing.
+labels: [documentation]
+body:
+  - type: input
+    id: page
+    attributes:
+      label: Page
+      description: The URL of the page.
+      placeholder: https://docs.udone.dev/packages
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong or missing?
+      description: Quote the passage, and say what it should say or what you looked for and did not find.
+    validations:
+      required: true

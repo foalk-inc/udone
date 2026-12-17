@@ -58,6 +58,11 @@ type styleCompiler interface {
 // It returns what the user should know of the build that did not stop it,
 // and what it left out at the top of the app.
 func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir, pkgDir, cacheDir, lockID string, plugins []string) (warnings, leftOut []string, err error) {
+	// esbuild names files by their real paths (#350). clearOut takes the
+	// directories as given: an -out that is a link is removed as a link, not
+	// emptied where it leads.
+	givenApp, givenOut := appDir, outDir
+	appDir, outDir, pkgDir = compat.Real(appDir), compat.Real(outDir), compat.Real(pkgDir)
 	minifiedDir, pack := "", ""
 	if cacheDir != "" {
 		// The pack of one app, by its directory: builds of two apps at once
@@ -78,14 +83,17 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	}
 	// The packages are minified meanwhile: they need nothing of the bundle,
 	// which leaves cores idle. Their errors come after the bundle's, as
-	// they would if they were minified after it.
+	// they would if they were minified after it. A return before then stops
+	// them, and waits for them to stop.
+	hostCtx, cancelHost := context.WithCancel(ctx)
 	var hosted *hostedPackages
 	var hostErr error
 	var minifying sync.WaitGroup
-	minifying.Go(func() {
-		hosted, hostErr = hostPackages(pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
-	})
 	defer minifying.Wait()
+	defer cancelHost()
+	minifying.Go(func() {
+		hosted, hostErr = hostPackages(hostCtx, pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
+	})
 	// The bundle finds the packages the app imports, which spares a walk of
 	// the app's modules to check the record, but for when it cannot tell, or
 	// fails: then the walk's error comes first, as it would without the
@@ -96,24 +104,26 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if envErr == nil {
 		scripts, bundleErr = bundle(ctx, c, env, appDir, outDir, entries)
 	}
-	if bundleErr != nil || !scripts.covers(&made.Production) {
+	if bundleErr != nil || !scripts.covers(appDir, &made.Production) {
 		if err := walkedRecord(ctx, c, appDir, entries, made); err != nil {
 			return nil, nil, err
 		}
 	}
 	cc.keep()
-	if err := clearOut(appDir, outDir); err != nil {
-		return nil, nil, err
-	}
 	if bundleErr != nil {
 		return nil, nil, bundleErr
-	}
-	if err := scripts.write(outDir); err != nil {
-		return nil, nil, err
 	}
 	minifying.Wait()
 	if hostErr != nil {
 		return nil, nil, hostErr
+	}
+	// Only a build that got this far replaces the last one.
+	if err := clearOut(givenApp, givenOut); err != nil {
+		return nil, nil, err
+	}
+	outDir = compat.Real(givenOut)
+	if err := scripts.write(outDir); err != nil {
+		return nil, nil, err
 	}
 	if err := hosted.write(outDir); err != nil {
 		return nil, nil, err

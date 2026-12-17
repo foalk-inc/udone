@@ -1,6 +1,6 @@
 import { BuildCache, buildLabel, LoadChart } from "./Build.tsx";
 import CodeBlock from "./components/CodeBlock.tsx";
-import { BarChart, GroupedBarChart } from "./components/BarChart.tsx";
+import { BarChart, GroupedBarChart, range } from "./components/BarChart.tsx";
 import { buildLarge } from "./build.data.ts";
 import { large } from "./large.data.ts";
 
@@ -55,6 +55,10 @@ export default function Large() {
                 seconds(udoneFirst?.totalMs.median ?? 0),
                 seconds(udoneAgain?.totalMs.median ?? 0),
               ],
+              ranges: [
+                range(udoneFirst?.totalMs.medianRange, seconds),
+                range(udoneAgain?.totalMs.medianRange, seconds),
+              ],
             },
             {
               label: `Vite (${modCount})`,
@@ -62,6 +66,10 @@ export default function Large() {
               details: [
                 seconds(viteFirst?.totalMs.median ?? 0),
                 seconds(viteAgain?.totalMs.median ?? 0),
+              ],
+              ranges: [
+                range(viteFirst?.totalMs.medianRange, seconds),
+                range(viteAgain?.totalMs.medianRange, seconds),
               ],
             },
           ];
@@ -79,6 +87,7 @@ export default function Large() {
             value: b.medianMs,
             highlight: b.tool !== "vite",
             detail: seconds(b.medianMs),
+            range: range(b.medianMsRange, seconds),
           }))}
         />
         <BarChart
@@ -94,10 +103,10 @@ export default function Large() {
       </div>
       <BuildCache />
       <p>
-        At this size udone builds in about half Vite's time with its cache cleared, and in under
+        At this size udone builds in about two-thirds of Vite's time with its cache cleared, and in a little over
         half rebuilding with it. Its output loads in as many requests as the counter's and
-        transfers about a sixteenth more than Vite's. Over HTTP/1.1 it shows its first content about
-        a fortieth later; over HTTP/2, with no emulation and on a returning visit, the two are
+        transfers about a seventeenth more than Vite's. Over HTTP/1.1 it is ready about a hundredth
+        later; over HTTP/2, with no emulation and on a returning visit, the two are
         within the noise. The load is
         tracked in{" "}
         <a href="https://github.com/udone-dev/udone/issues/83">#83</a>.

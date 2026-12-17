@@ -522,7 +522,6 @@ func (c *chromeClient) readLoop() {
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
 					_ = c.call(ctx, sid, "Network.enable", nil, nil)
-					_ = c.call(ctx, sid, "Runtime.enable", nil, nil)
 					_ = c.call(ctx, sid, "Target.setAutoAttach", map[string]any{
 						"autoAttach":             true,
 						"waitForDebuggerOnStart": false,
@@ -715,6 +714,22 @@ func (c *chromeClient) findIframeText(ctx context.Context, expect string) (bool,
 	return false, ""
 }
 
+// replayConsole turns Runtime on in the tab and every frame and worker
+// attached to it. V8 then reports the console messages and exceptions it
+// stored before, which readLoop keeps for the timeout message.
+func (c *chromeClient) replayConsole(ctx context.Context, tabSID string) {
+	sids := []string{tabSID}
+	c.attachMu.Lock()
+	for _, sid := range c.attached {
+		sids = append(sids, sid)
+	}
+	c.attachMu.Unlock()
+	for _, sid := range sids {
+		// not actionable: a frame may be gone already; its messages with it.
+		_ = c.call(ctx, sid, "Runtime.enable", nil, nil)
+	}
+}
+
 func openTab(ctx context.Context, c *chromeClient, bctxID string) (string, string, error) {
 	var target struct {
 		ID string `json:"targetId"`
@@ -735,7 +750,12 @@ func openTab(ctx context.Context, c *chromeClient, bctxID string) (string, strin
 		return "", "", err
 	}
 	sid := attached.SessionID
-	for _, m := range []string{"Page.enable", "Runtime.enable", "Network.enable", "Performance.enable"} {
+	// No Runtime.enable: with it on, V8 records source positions for stack
+	// traces, which costs a preview that sets React up again per edit about
+	// 15 ms that a user without DevTools open does not pay. Runtime.evaluate
+	// works without it; the console is read only after a timeout, by
+	// replayConsole.
+	for _, m := range []string{"Page.enable", "Network.enable", "Performance.enable"} {
 		if err := c.call(ctx, sid, m, nil, nil); err != nil {
 			return "", "", err
 		}
@@ -791,6 +811,7 @@ func measureRun(parentCtx context.Context, c *chromeClient, url, expect string, 
 				diagCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				phase, _ := c.eval(diagCtx, curSID, `window.__benchPhase || ""`)
 				benchLog, _ := c.eval(diagCtx, curSID, `window.__benchLog || ""`)
+				c.replayConsole(diagCtx, curSID)
 				cancel()
 				c.logMu.Lock()
 				consoleTail := strings.Join(c.consoleLogs, " | ")

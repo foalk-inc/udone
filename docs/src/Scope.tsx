@@ -7,6 +7,7 @@ const rules = [
   "No fixes for one particular library. What udone handles follows from a web or npm convention that any package can use.",
   "A different way of running packages is a plugin, which you turn on by name.",
   "What udone decides about your packages is written in js.importmap.json, where you can read it.",
+  "Package code never runs with your machine's rights. udone runs no install scripts and no package code while it resolves, builds or checks; package code runs only in a browser, inside its sandbox.",
   "What does not fit these rules is an error that says why, not a workaround.",
 ] as const;
 
@@ -41,6 +42,12 @@ const handled: readonly Handled[] = [
     body: "The package's name points at a small module that re-exports just what your app imports.",
   },
   {
+    name: 'Entries that also have code of their own, in packages marked "sideEffects": false',
+    body:
+      "The same, as long as your app imports only names the entry re-exports from its files and its code leaves alone, as with lucide's icons. build writes the files those names need into that module.",
+    since: "0.5.0",
+  },
+  {
     name: "Packages that read process.env",
     body: "The page defines process.env.NODE_ENV, and nothing else of Node.",
   },
@@ -57,7 +64,7 @@ const handled: readonly Handled[] = [
   {
     name: "Packages in a build",
     body:
-      "Written into the output, minified with their license comments kept, so the page loads them from its own host, still apart from the app's code. Each CommonJS file becomes an ES module that runs its code when it is first required, so the page needs no loader, and a file that only passes on another file's exports is left out.",
+      "Written into the output, minified, with their license comments kept in each file before 0.6.0 and from 0.6.0 gathered in udone/licenses.txt instead, so the page loads them from its own host, still apart from the app's code. Each CommonJS file becomes an ES module that runs its code when it is first required, so the page needs no loader, and a file that only passes on another file's exports is left out.",
   },
   {
     name: "CommonJS entries in a build",
