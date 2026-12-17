@@ -1,9 +1,12 @@
 package main
 
 import (
+	"flag"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,7 +66,6 @@ func TestCompilerFor(t *testing.T) {
 
 func TestParse(t *testing.T) {
 	t.Setenv("UDONE_CACHE", "/cache")
-	t.Setenv("UDONE_WASM", "")
 	tests := map[string]struct {
 		args    []string
 		want    config
@@ -104,6 +106,8 @@ func TestParse(t *testing.T) {
 		"flag after the directory":  {args: []string{"build", "my-app", "-out", "x"}, wantErr: "flags before it"},
 		"flag of another command":   {args: []string{"build", "-addr", ":1"}, wantErr: "-addr"},
 		"cdn, which only dev uses":  {args: []string{"build", "-cdn", "https://cdn.test/"}, wantErr: "-cdn"},
+		"wasm, now UDONE_WASM":      {args: []string{"build", "-wasm", "x.wasm"}, wantErr: "set UDONE_WASM"},
+		"common flags":              {args: []string{"tidy", "-cache", "/c", "-min-age", "1h", "-offline", "-v"}, want: config{command: "tidy", app: ".", cache: "/c", minAge: time.Hour, offline: true, verbose: true}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -116,6 +120,64 @@ func TestParse(t *testing.T) {
 			assert.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 		})
+	}
+}
+
+// The help lists the commands in their groups, the app's steps first and env
+// apart, and the flags every command takes once.
+func TestUsage(t *testing.T) {
+	help := usage()
+
+	groups := []struct {
+		heading  string
+		commands []string
+	}{
+		{"The app:", []string{"new", "dev", "build", "check"}},
+		{"Packages:", []string{"tidy"}},
+		{"udone itself:", []string{"upgrade", "version"}},
+		{"For editors and tools:", []string{"env"}},
+		{"Flags of every command but upgrade and version:", []string{"-cache", "-min-age", "-offline", "-v"}},
+		{"Environment:", []string{"UDONE_CACHE", "UDONE_VERSION", "UDONELS", "UDONE_WASM"}},
+	}
+	var listed []string
+	rest := help
+	for i, g := range groups {
+		start := strings.Index(rest, "\n"+g.heading+"\n")
+		require.NotEqual(t, -1, start, "%q, after the groups before it", g.heading)
+		rest = rest[start+len(g.heading)+2:]
+		section := rest
+		if i+1 < len(groups) {
+			section = rest[:strings.Index(rest, "\n"+groups[i+1].heading+"\n")]
+		}
+		var names []string
+		for _, line := range strings.Split(section, "\n") {
+			if strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "   ") {
+				names = append(names, strings.Fields(line)[0])
+			}
+		}
+		assert.Equal(t, g.commands, names, g.heading)
+		if !strings.HasPrefix(g.commands[0], "-") && !strings.HasPrefix(g.commands[0], "UDONE") {
+			listed = append(listed, names...)
+		}
+	}
+	// Every command is in a group, once.
+	assert.ElementsMatch(t, append(slices.Clone(commands), "upgrade", "version"), listed)
+	assert.NotContains(t, help, "-wasm")
+}
+
+// A command's -h lists its own flags and points at the help for the common
+// ones.
+func TestParse_CommandHelp(t *testing.T) {
+	var out strings.Builder
+
+	_, err := parse([]string{"dev", "-h"}, &out)
+
+	assert.ErrorIs(t, err, flag.ErrHelp)
+	assert.Contains(t, out.String(), "Usage: udone dev [flags] [DIR]")
+	assert.Contains(t, out.String(), "-addr")
+	assert.Contains(t, out.String(), `see "udone help"`)
+	for _, common := range []string{"-cache ", "-min-age ", "-offline\n", "-v\t", "-wasm"} {
+		assert.NotContains(t, out.String(), "  "+common)
 	}
 }
 
