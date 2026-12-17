@@ -82,7 +82,7 @@ export default function C%[2]d(props: Props) {
 // replaces their source with a generated app if modules is above 0, and
 // readies both alike before anything is timed: udone's packages fetched into
 // cache, Vite's installed by npm. It returns the two apps.
-func Ready(ctx context.Context, root, dir, bin, wasm, cache string, modules int) (udoneApp, viteApp string, err error) {
+func Ready(ctx context.Context, root, dir, bin, cache string, modules int) (udoneApp, viteApp string, err error) {
 	udoneApp, viteApp = filepath.Join(dir, "udone-app"), filepath.Join(dir, "vite-app")
 	if err := os.CopyFS(udoneApp, os.DirFS(filepath.Join(root, "examples", "react"))); err != nil {
 		return "", "", err
@@ -97,7 +97,7 @@ func Ready(ctx context.Context, root, dir, bin, wasm, cache string, modules int)
 			}
 		}
 	}
-	if _, err := lab.Output(ctx, root, bin, "tidy", "-wasm", wasm, "-cache", cache, udoneApp); err != nil {
+	if _, err := lab.Output(ctx, root, bin, "tidy", "-cache", cache, udoneApp); err != nil {
 		return "", "", err
 	}
 	if _, err := lab.Output(ctx, viteApp, "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"); err != nil {

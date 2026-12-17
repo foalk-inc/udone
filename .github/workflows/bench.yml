@@ -135,8 +135,8 @@ jobs:
         run: |
           cache="$RUNNER_TEMP/cache"
           # tidy fetches the locked packages into the cache, where the server finds them.
-          "$RUNNER_TEMP/udone" tidy -wasm "$WASM" -cache "$cache" site
-          "$RUNNER_TEMP/udone" build -wasm "$WASM" -cache "$cache" -out "$RUNNER_TEMP/dist" site
+          UDONE_WASM="$WASM" "$RUNNER_TEMP/udone" tidy -cache "$cache" site
+          UDONE_WASM="$WASM" "$RUNNER_TEMP/udone" build -cache "$cache" -out "$RUNNER_TEMP/dist" site
           tree=$(ls -d "$cache"/trees/* | head -1)
           for args in "-rtt 20" "-rtt 50" "-rtt 100" "-rtt 100 -http1" "-rtt 0 -mbps 0" "-rtt 50 -repeat"; do
             name=$(echo "$args" | tr -c 'a-z0-9' '-')

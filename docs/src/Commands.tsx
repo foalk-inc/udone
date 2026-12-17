@@ -124,12 +124,6 @@ const flags = [
     body:
       "Skip versions published more recently than this when choosing versions. Default: 24h. 0 turns it off.",
   },
-  {
-    name: "-wasm",
-    value: "path",
-    body:
-      "A udone-solid.wasm to use in place of the one built in, or UDONE_WASM. For developing udone.",
-  },
   { name: "-v", value: "", body: "Also log every request and fetched package." },
   {
     name: "-offline",

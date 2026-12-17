@@ -40,6 +40,10 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
+	// udone takes the Solid compiler from UDONE_WASM, in every command run here.
+	if err := os.Setenv("UDONE_WASM", *wasm); err != nil {
+		log.Fatal(err)
+	}
 	ctx := context.Background()
 	root, err := lab.Output(ctx, ".", "git", "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -90,7 +94,7 @@ func run(ctx context.Context, root, bin, wasm string) (report, error) {
 	}
 	defer func() { _ = os.RemoveAll(work) }() // not actionable: a temporary directory
 	cache := filepath.Join(work, "cache")
-	udoneApp, viteApp, err := app.Ready(ctx, root, work, bin, wasm, cache, 0)
+	udoneApp, viteApp, err := app.Ready(ctx, root, work, bin, cache, 0)
 	if err != nil {
 		return rep, err
 	}

@@ -88,28 +88,62 @@ var (
 //go:embed embed
 var embedded embed.FS
 
-const usage = `udone builds React, Preact, Solid and Hono apps without Node.js.
+// usage is udone's help: the commands in groups, the app's steps first, and
+// the flags they all take once.
+func usage() string {
+	common := flag.NewFlagSet("udone", flag.ContinueOnError)
+	commonFlags(common, &config{}, "")
+	var flags strings.Builder
+	common.SetOutput(&flags)
+	common.PrintDefaults()
+	return `udone builds React, Preact, Solid and Hono apps without Node.js.
 
-Usage:
-  udone new [flags] DIR      write a new app into DIR (-template react, preact or solid)
-  udone dev [flags] [DIR]    serve the app for development
-  udone build [flags] [DIR]  write static files for production
-  udone check [flags] [DIR]  report the app's type errors (-baseline widely: and
-                             web features beyond it; -browsers: the browsers it needs)
-  udone env [flags] [DIR]    print the app as udonels takes it, as JSON
-  udone tidy [flags] [DIR]   match package.json and js.lock to the imports
-                             (-u also takes the newest versions)
-  udone upgrade              replace udone with the latest release
-  udone version              print the version
+Usage: udone <command> [flags] [DIR]
+
+The app:
+  new [flags] DIR      write a new app into DIR (-template react, preact or solid)
+  dev [flags] [DIR]    serve the app for development
+  build [flags] [DIR]  write static files for production
+  check [flags] [DIR]  report the app's type errors (-baseline widely: and
+                       web features beyond it; -browsers: the browsers it needs)
+
+Packages:
+  tidy [flags] [DIR]   match package.json and js.lock to the imports
+                       (-u also takes the newest versions)
+
+udone itself:
+  upgrade              replace udone with the latest release
+  version              print the version
+
+For editors and tools:
+  env [flags] [DIR]    print the app as udonels takes it, as JSON
+
+Flags of every command but upgrade and version:
+` + flags.String() + `
+Environment:
+  UDONE_CACHE    the cache directory, where -cache is not given
+  UDONE_VERSION  the release upgrade installs, in place of the latest
+  UDONELS        the udonels that check and dev run, in place of udone's
+  UDONE_WASM     a udone-solid.wasm to use in place of the built-in one,
+                 for developing udone
 
 DIR is the app, the current directory by default. Flags come before it.
-Run "udone <command> -h" for a command's flags. Docs: https://docs.udone.dev
+Run "udone <command> -h" for a command's own flags. Docs: https://docs.udone.dev
 `
+}
+
+// commonFlags defines the flags every command of an app takes on set.
+func commonFlags(set *flag.FlagSet, cfg *config, cacheDefault string) {
+	set.StringVar(&cfg.cache, "cache", cacheDefault, "cache `directory`, outside the app (default: UDONE_CACHE, or udone in the user cache directory)")
+	set.DurationVar(&cfg.minAge, "min-age", 24*time.Hour, "ignore versions published more recently than this; 0 disables")
+	set.BoolVar(&cfg.offline, "offline", false, "make no request: use only what the cache holds, and fail naming what it lacks")
+	set.BoolVar(&cfg.verbose, "v", false, "also log every request and fetched package")
+}
 
 var commands = []string{"new", "dev", "build", "check", "env", "tidy"}
 
 type config struct {
-	command, wasm, app, cache, cdn, addr, out, template    string
+	command, app, cache, cdn, addr, out, template          string
 	baseline                                               string
 	minAge                                                 time.Duration
 	update, verbose, check, browsers, webFeatures, offline bool
@@ -136,7 +170,7 @@ func cli(args []string) int {
 	}
 	switch cfg.command {
 	case "help":
-		fmt.Print(usage)
+		fmt.Print(usage())
 		return 0
 	case "version":
 		fmt.Println(versionLine())
@@ -227,7 +261,7 @@ func versionLine() string {
 // parse reads the command, its flags and the app directory from args.
 func parse(args []string, stderr io.Writer) (config, error) {
 	if len(args) == 0 {
-		return config{}, errors.New(strings.TrimRight(usage, "\n"))
+		return config{}, errors.New(strings.TrimRight(usage(), "\n"))
 	}
 	cfg := config{command: args[0]}
 	switch cfg.command {
@@ -245,7 +279,7 @@ func parse(args []string, stderr io.Writer) (config, error) {
 		return config{}, errors.New("udone: there is no update command. Did you mean:\n  udone upgrade   to upgrade udone itself\n  udone tidy -u   to update your app's packages")
 	}
 	if !slices.Contains(commands, cfg.command) {
-		return config{}, fmt.Errorf("udone: unknown command %q\n\n%s", cfg.command, strings.TrimRight(usage, "\n"))
+		return config{}, fmt.Errorf("udone: unknown command %q\n\n%s", cfg.command, strings.TrimRight(usage(), "\n"))
 	}
 
 	cacheDefault := os.Getenv("UDONE_CACHE")
@@ -254,31 +288,40 @@ func parse(args []string, stderr io.Writer) (config, error) {
 			cacheDefault = filepath.Join(dir, "udone")
 		}
 	}
-	set := flag.NewFlagSet("udone "+cfg.command, flag.ContinueOnError)
-	set.SetOutput(stderr)
-	set.StringVar(&cfg.wasm, "wasm", os.Getenv("UDONE_WASM"), "udone-solid.wasm to use in place of the built-in one")
-	set.StringVar(&cfg.cache, "cache", cacheDefault, "cache directory, outside the app")
-	set.DurationVar(&cfg.minAge, "min-age", 24*time.Hour, "ignore versions published more recently than this (0 disables)")
-	set.BoolVar(&cfg.verbose, "v", false, "also log every request and fetched package")
-	set.BoolVar(&cfg.offline, "offline", false, "make no request: use only what the cache holds, and fail naming what it lacks")
+	// The command's own flags, which its -h lists; the common ones are in
+	// udone's help.
+	own := flag.NewFlagSet("udone "+cfg.command, flag.ContinueOnError)
 	switch cfg.command {
 	case "tidy":
-		set.BoolVar(&cfg.update, "u", false, "resolve every package again, taking the newest versions package.json allows")
+		own.BoolVar(&cfg.update, "u", false, "resolve every package again, taking the newest versions package.json allows")
 	case "dev":
-		set.StringVar(&cfg.addr, "addr", "127.0.0.1:5199", "listen address")
-		set.StringVar(&cfg.cdn, "cdn", "https://cdn.jsdelivr.net/npm/", "where the browser loads packages that are not cached")
-		set.BoolVar(&cfg.check, "check", true, "print the app's type errors as they change, as udone check finds them")
+		own.StringVar(&cfg.addr, "addr", "127.0.0.1:5199", "listen address")
+		own.StringVar(&cfg.cdn, "cdn", "https://cdn.jsdelivr.net/npm/", "where the browser loads packages that are not cached")
+		own.BoolVar(&cfg.check, "check", true, "print the app's type errors as they change, as udone check finds them")
 	case "check":
-		set.BoolVar(&cfg.browsers, "browsers", false, "also print the earliest version of each browser that supports every web feature the app uses")
-		set.StringVar(&cfg.baseline, "baseline", "", "report each use of a web feature beyond this Baseline, and fail: widely, newly or a year, such as 2024")
+		own.BoolVar(&cfg.browsers, "browsers", false, "also print the earliest version of each browser that supports every web feature the app uses")
+		own.StringVar(&cfg.baseline, "baseline", "", "report each use of a web feature beyond this Baseline, and fail: widely, newly or a year, such as 2024")
 	case "env":
-		set.BoolVar(&cfg.webFeatures, "web-features", false, "fetch web-features too, as udonels check -browsers needs")
+		own.BoolVar(&cfg.webFeatures, "web-features", false, "fetch web-features too, as udonels check -browsers needs")
 	case "build":
-		set.StringVar(&cfg.out, "out", "", "output directory (default DIR/dist)")
+		own.StringVar(&cfg.out, "out", "", "output directory (default DIR/dist)")
 	case "new":
-		set.StringVar(&cfg.template, "template", "react", "the app to write: "+strings.Join(scaffold.Templates(), ", "))
+		own.StringVar(&cfg.template, "template", "react", "the app to write: "+strings.Join(scaffold.Templates(), ", "))
+	}
+	set := flag.NewFlagSet("udone "+cfg.command, flag.ContinueOnError)
+	set.SetOutput(stderr)
+	commonFlags(set, &cfg, cacheDefault)
+	own.VisitAll(func(f *flag.Flag) { set.Var(f.Value, f.Name, f.Usage) })
+	set.Usage = func() {
+		own.SetOutput(stderr)
+		fmt.Fprintf(stderr, "Usage: udone %s [flags] %s\n\nFlags:\n", cfg.command, dirArg(cfg.command))
+		own.PrintDefaults()
+		fmt.Fprintln(stderr, "\nIt takes the flags of every command too, -cache, -min-age, -offline and -v:\nsee \"udone help\".")
 	}
 	if err := set.Parse(args[1:]); err != nil {
+		if strings.HasSuffix(err.Error(), "-wasm") {
+			return config{}, fmt.Errorf("%w: set UDONE_WASM to use another udone-solid.wasm", err)
+		}
 		return config{}, err
 	}
 	// A usage error, as a flag's is, before anything is fetched.
@@ -301,14 +344,22 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	return cfg, nil
 }
 
-// solidCompiler is the WASM -wasm names, or else the one built in.
+// dirArg is how the usage of command names the app's directory.
+func dirArg(command string) string {
+	if command == "new" {
+		return "DIR"
+	}
+	return "[DIR]"
+}
+
+// solidCompiler is the WASM at path, UDONE_WASM's, or else the one built in.
 func solidCompiler(path string) ([]byte, error) {
 	if path != "" {
 		return os.ReadFile(path)
 	}
 	binary, err := embedded.ReadFile("embed/udone-solid.wasm")
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, errors.New("this udone was built without udone-solid.wasm: pass -wasm or set UDONE_WASM")
+		return nil, errors.New("this udone was built without udone-solid.wasm: set UDONE_WASM")
 	}
 	return binary, err
 }
@@ -340,7 +391,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
-	binary, err := solidCompiler(cfg.wasm)
+	binary, err := solidCompiler(os.Getenv("UDONE_WASM"))
 	if err != nil {
 		return err
 	}

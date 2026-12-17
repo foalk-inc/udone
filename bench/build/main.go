@@ -56,12 +56,16 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
+	// udone takes the Solid compiler from UDONE_WASM, in every command run here.
+	if err := os.Setenv("UDONE_WASM", *wasm); err != nil {
+		log.Fatal(err)
+	}
 	ctx := context.Background()
 	root, err := lab.Output(ctx, ".", "git", "rev-parse", "--show-toplevel")
 	if err != nil {
 		log.Fatal(err)
 	}
-	cfg := config{root: root, bin: *bin, wasm: *wasm, chrome: *chrome, port: *port, builds: *builds, loads: *loads, modules: *modules}
+	cfg := config{root: root, bin: *bin, chrome: *chrome, port: *port, builds: *builds, loads: *loads, modules: *modules}
 	rep, err := run(ctx, cfg)
 	if err != nil {
 		log.Fatal(err)
@@ -81,9 +85,9 @@ func main() {
 }
 
 type config struct {
-	root, bin, wasm, chrome string
-	port, builds, loads     int
-	modules                 int // 0: the counter as committed
+	root, bin, chrome   string
+	port, builds, loads int
+	modules             int // 0: the counter as committed
 }
 
 // build is what one tool's production build costs and writes.
@@ -115,14 +119,14 @@ func run(ctx context.Context, cfg config) (report, error) {
 	defer func() { _ = os.RemoveAll(work) }() // not actionable: a temporary directory
 
 	cache := filepath.Join(work, "cache")
-	udoneApp, viteApp, err := app.Ready(ctx, cfg.root, work, cfg.bin, cfg.wasm, cache, cfg.modules)
+	udoneApp, viteApp, err := app.Ready(ctx, cfg.root, work, cfg.bin, cache, cfg.modules)
 	if err != nil {
 		return rep, err
 	}
 	rep.Modules = cfg.modules
 	site := filepath.Join(work, "site")
 	udone := func(out string) *exec.Cmd {
-		return exec.CommandContext(ctx, cfg.bin, "build", "-wasm", cfg.wasm, "-cache", cache, "-out", out, udoneApp)
+		return exec.CommandContext(ctx, cfg.bin, "build", "-cache", cache, "-out", out, udoneApp)
 	}
 	tools := []struct {
 		name string
