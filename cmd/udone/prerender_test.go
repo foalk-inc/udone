@@ -144,8 +144,10 @@ func assertTakesOver(t *testing.T, out, page, drawn string) {
 	defer func() { assert.NoError(t, b.Stop()) }()
 	files := http.FileServer(http.Dir(out))
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if path.Ext(r.URL.Path) == ".js" {
-			w.Header().Set("Content-Type", "text/javascript") // whatever Windows' table says
+		// Whatever Windows' table says: on GitHub's runners, not JavaScript,
+		// and a browser runs no module of another type. Preact's are .mjs.
+		if ext := path.Ext(r.URL.Path); ext == ".js" || ext == ".mjs" {
+			w.Header().Set("Content-Type", "text/javascript")
 		}
 		files.ServeHTTP(w, r)
 	}))
