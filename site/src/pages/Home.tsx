@@ -1,4 +1,5 @@
 import { For } from "solid-js";
+import BrandIcon from "../components/BrandIcon.tsx";
 import ButtonLink from "../components/ButtonLink.tsx";
 import FeatureGrid from "../components/FeatureGrid.tsx";
 import type { Feature } from "../components/FeatureGrid.tsx";
@@ -138,7 +139,10 @@ export default function Home() {
           <For each={frameworks}>
             {(fw) => (
               <li class={fw.class}>
-                <strong>{fw.name}</strong>
+                <strong>
+                  <BrandIcon name={fw.name} />
+                  {fw.name}
+                </strong>
                 <span>{fw.note}</span>
               </li>
             )}
@@ -148,7 +152,10 @@ export default function Home() {
 
       <section class="section" aria-labelledby="dx-title">
         <p class="kicker">Developer experience</p>
-        <h2 id="dx-title" class="section-title">npm packages, without node_modules</h2>
+        <h2 id="dx-title" class="section-title">
+          <BrandIcon name="npm" />
+          npm packages, without node_modules
+        </h2>
         <Footprint />
         <FeatureGrid items={features} />
       </section>

@@ -381,6 +381,23 @@ code {
   color: var(--code-amber);
 }
 
+/* A logo beside a name, in the name's color. */
+.brand-icon {
+  width: 1em;
+  height: 1em;
+  margin-right: 0.4em;
+  vertical-align: -0.125em;
+  fill: currentColor;
+}
+
+/* Smaller beside a heading, so the mark does not outweigh the words. */
+.section-title .brand-icon {
+  width: 0.8em;
+  height: 0.8em;
+  margin-right: 0.3em;
+  vertical-align: -0.05em;
+}
+
 /* ---------- Tabs ---------- */
 .tabs {
   display: flex;
