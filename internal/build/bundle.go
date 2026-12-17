@@ -164,6 +164,9 @@ func (b *bundled) covers(appDir string, made *importmap.Map) bool {
 // load and run before the app's first module, even those only an import()
 // needs.
 //
+// appDir has its links followed (compat.Real), as Build passes it: esbuild
+// names the files it resolves by their real path.
+//
 // bundle writes nothing; bundled.write does.
 func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, entries []string) (*bundled, error) {
 	made := &bundled{

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/foalk-inc/udone/internal/apptest"
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/jsx"
 	"github.com/foalk-inc/udone/internal/viteenv"
@@ -975,13 +976,13 @@ console.log(import.meta.env.MODE, import.meta.url, logo, hello);`,
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			app := apptest.App(t, map[string]string{
+			app := compat.Real(apptest.App(t, map[string]string{ // as Build resolves it for bundle
 				"index.html":    testPage,
 				"src/main.tsx":  tt.main,
 				"src/b.ts":      `import { hello } from "greet"; console.log(hello, import.meta.url);`,
 				"src/style.css": `a {}`,
 				"src/logo.svg":  `<svg/>`,
-			})
+			}))
 			entries, err := importmap.Entries(app)
 			require.NoError(t, err)
 			env, err := viteenv.New([]string{viteenv.Plugin}, app, "production")
@@ -1023,7 +1024,7 @@ console.log(Alpha, Bravo, Charlie, Delta, Echo, Foxtrot, Golf, Hotel, India, Jul
 	for name, files := range tests {
 		t.Run(name, func(t *testing.T) {
 			files["index.html"] = testPage
-			app := apptest.App(t, files)
+			app := compat.Real(apptest.App(t, files)) // as Build resolves it for bundle
 			entries, err := importmap.Entries(app)
 			require.NoError(t, err)
 			env, err := viteenv.New(nil, app, "production")
@@ -1047,11 +1048,11 @@ console.log(Alpha, Bravo, Charlie, Delta, Echo, Foxtrot, Golf, Hotel, India, Jul
 func TestBundle_NamesUnused(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
-	app := apptest.App(t, map[string]string{
+	app := compat.Real(apptest.App(t, map[string]string{ // as Build resolves it for bundle
 		"index.html":   testPage,
 		"src/main.tsx": `import "./other.js";`,
 		"src/other.js": `import { used, unused } from "one"; import { never } from "two"; console.log(used);`,
-	})
+	}))
 	entries, err := importmap.Entries(app)
 	require.NoError(t, err)
 	env, err := viteenv.New(nil, app, "production")
