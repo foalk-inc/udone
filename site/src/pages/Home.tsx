@@ -26,11 +26,25 @@ const session: readonly Line[] = [
   { kind: "dim", text: "no node_modules · no install scripts · nothing bundled" },
 ];
 
-const frameworks = [
-  { name: "React", note: "as npm publishes it", class: "fw-react" },
-  { name: "Preact", note: "with preact-compat", class: "fw-preact" },
-  { name: "Solid", note: "official compiler", class: "fw-solid" },
-  { name: "Hono", note: "hono/jsx/dom", class: "fw-hono" },
+// What udone builds with, in two kinds: the UI frameworks it compiles, and
+// what it works with beside them.
+const stack = [
+  {
+    label: "UI frameworks",
+    items: [
+      { name: "React", note: "as npm publishes it" },
+      { name: "Preact", note: "with preact-compat" },
+      { name: "Solid", note: "official compiler" },
+    ],
+  },
+  {
+    label: "Works with",
+    items: [
+      { name: "Hono", note: "typed calls to your API" },
+      { name: "Tailwind CSS", note: "built in, no Node" },
+      { name: "npm", note: "packages as published" },
+    ],
+  },
 ] as const;
 
 // Projects built with udone, as listed in ADOPTERS.md.
@@ -133,29 +147,32 @@ export default function Home() {
         </div>
       </section>
 
-      <section class="frameworks" aria-label="Frameworks">
-        <p>Works with the JS, TS, JSX and TSX you already write</p>
-        <ul>
-          <For each={frameworks}>
-            {(fw) => (
-              <li class={fw.class}>
-                <strong>
-                  <BrandIcon name={fw.name} />
-                  {fw.name}
-                </strong>
-                <span>{fw.note}</span>
-              </li>
-            )}
-          </For>
-        </ul>
+      <section class="frameworks" aria-label="Frameworks and tools">
+        <For each={stack}>
+          {(group) => (
+            <>
+              <p>{group.label}</p>
+              <ul>
+                <For each={group.items}>
+                  {(item) => (
+                    <li>
+                      <strong>
+                        <BrandIcon name={item.name} />
+                        {item.name}
+                      </strong>
+                      <span>{item.note}</span>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </>
+          )}
+        </For>
       </section>
 
       <section class="section" aria-labelledby="dx-title">
         <p class="kicker">Developer experience</p>
-        <h2 id="dx-title" class="section-title">
-          <BrandIcon name="npm" />
-          npm packages, without node_modules
-        </h2>
+        <h2 id="dx-title" class="section-title">npm packages, without node_modules</h2>
         <Footprint />
         <FeatureGrid items={features} />
       </section>

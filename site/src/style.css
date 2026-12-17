@@ -390,14 +390,6 @@ code {
   fill: currentColor;
 }
 
-/* Smaller beside a heading, so the mark does not outweigh the words. */
-.section-title .brand-icon {
-  width: 0.8em;
-  height: 0.8em;
-  margin-right: 0.3em;
-  vertical-align: -0.05em;
-}
-
 /* ---------- Tabs ---------- */
 .tabs {
   display: flex;
@@ -546,6 +538,10 @@ code {
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--panel);
+}
+
+.frameworks ul + p {
+  margin-top: 1.5rem;
 }
 
 .frameworks strong {
