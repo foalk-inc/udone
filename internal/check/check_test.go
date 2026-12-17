@@ -236,3 +236,21 @@ export const x: string = logo + import.meta.env.MODE + styles.title;
 	require.NoError(t, err)
 	assert.Empty(t, got.Errors)
 }
+
+func TestCheck_TestAPI(t *testing.T) {
+	app := apptest.App(t, map[string]string{
+		"src/a_test.ts": `import { test } from "udone:test";
+test("a", () => {});
+test({ name: "b", ignore: true, fn: async (t) => { const ok: boolean = await t.step("c", () => {}); console.log(ok); } });
+test("d", { only: true }, () => {});
+test(function named() {});
+test("e", 1);
+`,
+	})
+
+	got, err := check.Check(t.Context(), check.Config{AppDir: filepath.ToSlash(app), PkgDir: filepath.ToSlash(t.TempDir())})
+
+	require.NoError(t, err)
+	require.Len(t, got.Errors, 1, "a test imports udone:test with no runner's types: %v", got.Errors)
+	assert.Contains(t, got.Errors[0], "src/a_test.ts:6:")
+}

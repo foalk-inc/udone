@@ -7,10 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `udone test` supports `?__udone_prelude=<path>` when serving worker scripts so test packages such as `synctest` can inject a same-origin prelude into module and classic workers without modifying worker source.
+- `udone test` runs the app's tests in a real browser, headless, which udone drives itself, with no Node.js and no Playwright: chrome-headless-shell from Chrome for Testing, at a version udone pins with each platform's SHA-256, downloaded into the cache the first time (about 130 MB) and checked, so CI needs no step for it. `UDONE_BROWSER`, the DevTools endpoint of a running Chromium, is the one setting that runs the tests elsewhere. On Linux systems that forbid unprivileged user namespaces, such as Ubuntu 24.04, or as root, the browser runs without its sandbox, and udone says so. A test imports `test` from `"udone:test"`, which takes what `Deno.test` takes (`test(name, fn)`, `test({ name, fn, ignore, only })`, `t.step`), so a Deno test moves by a rename and an import; `udone check` knows its types. The tests are served as `dev` serves the app, each file in a page of its own, and the results print as `go test` prints them, with `-run` to pick tests by name. Each module is compiled once for all the files. A first version: stacks point at the compiled code, and a test cannot read files.
+
 ### Changed
 
 - `build` takes the license comments of the packages, those esbuild calls legal comments (`/*! … */`, `//!`, and comments with `@license` or `@preserve`), out of the files the page loads, and writes them into one file, `udone/licenses.txt`, under the name and version of each package, each once; there is none when no package has any. The page does not load it, so it downloads less: the React counter 0.7 kB less gzipped (77.2 kB to 76.5; Vite: 71.4) and 0.3 kB less with brotli, and the notices still ship with the app. The app's own modules keep none, as before.
-
 
 ## [v0.5.0] - 2026-12-18
 
