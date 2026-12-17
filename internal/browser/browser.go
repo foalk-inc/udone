@@ -22,8 +22,8 @@ type Browser struct {
 	stderr  *prefix       // what the browser printed first
 	profile string
 	cdp     *cdp
-	untie   func() // ends what is left of the browser's processes
-	ws      string // the DevTools endpoint, ws://…/devtools/browser/…
+	untie   func() error // ends what is left of the browser's processes
+	waited  error        // what waiting for the process gave, once exited is closed
 }
 
 // browserArgs start a headless browser with the profile in dir that
@@ -71,16 +71,16 @@ func startBrowser(ctx context.Context, exe string, extra []string) (*Browser, er
 		return nil, errors.Join(fmt.Errorf("start %s: %w", exe, err), b.Stop())
 	}
 	go func() {
-		_ = b.cmd.Wait() // not actionable: a browser that ends early fails below
+		b.waited = b.cmd.Wait()
 		close(b.exited)
 	}()
 	b.untie, err = tie(b.cmd.Process)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("tie the browser to udone: %w", err), b.Stop())
 	}
-	b.ws, err = b.endpoint(ctx)
+	ws, err := b.endpoint(ctx)
 	if err == nil {
-		b.cdp, err = dialCDP(ctx, b.ws)
+		b.cdp, err = dialCDP(ctx, ws)
 	}
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("%s: %w", exe, err), b.Stop())
@@ -107,7 +107,11 @@ func (b *Browser) endpoint(ctx context.Context) (string, error) {
 		}
 		select {
 		case <-b.exited:
-			return "", exitedEarly(b.cmd.ProcessState.String(), b.stderr.String())
+			state := "exit status 0"
+			if b.waited != nil {
+				state = b.waited.Error()
+			}
+			return "", exitedEarly(state, b.stderr.String())
 		case <-ctx.Done():
 			return "", fmt.Errorf("the browser did not listen for the DevTools protocol: %w", ctx.Err())
 		case <-tick.C:
@@ -144,10 +148,6 @@ func activePort(content string) (string, bool) {
 	return "ws://127.0.0.1:" + strconv.Itoa(port) + path, true
 }
 
-// Endpoint is the DevTools endpoint of a browser udone started, as
-// UDONE_BROWSER would name it; "" for one it connected to.
-func (b *Browser) Endpoint() string { return b.ws }
-
 // Version is the browser's product, as HeadlessChrome/159.0.8154.59.
 func (b *Browser) Version(ctx context.Context) (string, error) {
 	var version struct {
@@ -161,14 +161,13 @@ func (b *Browser) Version(ctx context.Context) (string, error) {
 type Page struct {
 	b       *Browser
 	session string
-	close   func()
+	close   func() error
 }
 
 // Open opens url in a page of a browser context of its own, so that pages
 // share no storage. listen hears each of the page's Network events, one at a
-// time, from its first request; RequestFailures makes one. script, unless it
-// is "", runs in the page before any script of the page's own. A page that
-// does not load at all is a *LoadError.
+// time, from its first request. script, unless it is "", runs in the page
+// before any script of the page's own.
 //
 // The browser disposes of the context when udone's connection ends, so that
 // a browser UDONE_BROWSER names keeps no pages of a run stopped by Ctrl-C.
@@ -180,11 +179,12 @@ func (b *Browser) Open(ctx context.Context, url, script string, listen func(meth
 		return nil, err
 	}
 	unlisten := func() {}
-	dispose := func() {
+	dispose := func() error {
 		unlisten()
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = b.cdp.call(ctx, "Target.disposeBrowserContext", map[string]any{"browserContextId": bc.BrowserContextID}, nil) // closes its pages; not actionable
+		// Closes its pages.
+		return b.cdp.call(ctx, "Target.disposeBrowserContext", map[string]any{"browserContextId": bc.BrowserContextID}, nil)
 	}
 	// The page starts blank, so that its requests are heard from the first.
 	var target struct {
@@ -215,17 +215,16 @@ func (b *Browser) Open(ctx context.Context, url, script string, listen func(meth
 		err = b.cdp.callIn(ctx, attached.SessionID, "Page.navigate", map[string]any{"url": url}, &navigated)
 	}
 	if err == nil && navigated.ErrorText != "" {
-		err = &LoadError{text: navigated.ErrorText}
+		err = errors.New("the browser could not load the page: " + navigated.ErrorText)
 	}
 	if err != nil {
-		dispose()
-		return nil, err
+		return nil, errors.Join(err, dispose())
 	}
 	return &Page{b: b, session: attached.SessionID, close: dispose}, nil
 }
 
 // Close closes the page and its browser context.
-func (p *Page) Close() { p.close() }
+func (p *Page) Close() error { return p.close() }
 
 // Eval evaluates the JavaScript expression expr in the page, awaiting it if
 // it is a promise, and decodes its value, as JSON, into result. An
@@ -257,44 +256,6 @@ func (p *Page) Eval(ctx context.Context, expr string, result any) error {
 	return json.Unmarshal(out.Result.Value, result)
 }
 
-// LoadError is why the browser could not load a page, as net::ERR_….
-type LoadError struct{ text string }
-
-func (e *LoadError) Error() string { return "the browser could not load the page: " + e.text }
-
-// RequestFailures is a listener of a page's Network events that tells
-// failed of each request that fails, as "url: net::ERR_…", but those the
-// page canceled. That says why a module did not load when the server saw
-// nothing wrong.
-func RequestFailures(failed func(string)) func(method string, params json.RawMessage) {
-	urls := map[string]string{} // by request; the listener is called one event at a time
-	return func(method string, params json.RawMessage) {
-		var e struct {
-			RequestID string `json:"requestId"`
-			Request   struct {
-				URL string `json:"url"`
-			} `json:"request"`
-			ErrorText string `json:"errorText"`
-			Canceled  bool   `json:"canceled"`
-		}
-		switch method {
-		case "Network.requestWillBeSent":
-			if json.Unmarshal(params, &e) == nil {
-				urls[e.RequestID] = e.Request.URL
-			}
-		case "Network.loadingFinished":
-			if json.Unmarshal(params, &e) == nil {
-				delete(urls, e.RequestID)
-			}
-		case "Network.loadingFailed":
-			if json.Unmarshal(params, &e) == nil && !e.Canceled {
-				failed(urls[e.RequestID] + ": " + e.ErrorText)
-				delete(urls, e.RequestID)
-			}
-		}
-	}
-}
-
 // browserStopTimeout is how long a browser has to close by itself before
 // it is killed.
 const browserStopTimeout = 5 * time.Second
@@ -305,28 +266,34 @@ const browserStopTimeout = 5 * time.Second
 func (b *Browser) Stop() error {
 	if b.cmd == nil {
 		if b.cdp != nil {
-			b.cdp.close()
+			return b.cdp.close()
 		}
 		return nil
 	}
+	var err error
 	if b.cmd.Process != nil {
+		var closed error
 		if b.cdp != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			_ = b.cdp.call(ctx, "Browser.close", nil, nil) // the connection may end before the reply
+			// The connection may end before the reply: closed matters only
+			// if the browser then does not exit.
+			closed = b.cdp.call(ctx, "Browser.close", nil, nil)
 			cancel()
-			b.cdp.close()
+			err = b.cdp.close()
 		}
 		select {
 		case <-b.exited:
 		case <-time.After(browserStopTimeout):
-			_ = b.cmd.Process.Kill() // not actionable: nothing more to try
+			if kill := b.cmd.Process.Kill(); kill != nil {
+				err = errors.Join(err, fmt.Errorf("the browser did not close (%v), nor could it be killed: %w", closed, kill))
+			}
 			<-b.exited
 		}
 	}
 	if b.untie != nil {
-		b.untie() // the helper processes, should one be left
+		err = errors.Join(err, b.untie()) // the helper processes, should one be left
 	}
-	return removeAll(b.profile)
+	return errors.Join(err, removeAll(b.profile))
 }
 
 // removeAll removes dir, retrying for a while: on Windows the browser's

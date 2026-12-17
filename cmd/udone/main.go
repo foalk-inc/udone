@@ -689,9 +689,6 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	return nil
 }
 
-// tailwindPin returns the pin of the Tailwind that the app's plugin runs, or
-// nil without the plugin. The one js.importmap.json records is kept as long as
-// js.lock has its version.
 // prerenderPages renders the pages of the app built into outDir into their
 // HTML: the prerender experiment.
 func prerenderPages(ctx context.Context, outDir, cacheDir, runtime string, paths []string) error {
@@ -720,6 +717,9 @@ func prerenderPages(ctx context.Context, outDir, cacheDir, runtime string, paths
 	return nil
 }
 
+// tailwindPin returns the pin of the Tailwind that the app's plugin runs, or
+// nil without the plugin. The one js.importmap.json records is kept as long as
+// js.lock has its version.
 func tailwindPin(ctx context.Context, releases string, declared npm.Manifest, packages []npm.Package, appDir string) (*tailwind.Pin, error) {
 	if !slices.Contains(declared.Udone.Plugins, tailwind.Plugin) {
 		return nil, nil

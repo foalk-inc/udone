@@ -94,7 +94,8 @@ func shellServer(t *testing.T, archive []byte) (*httptest.Server, *atomic.Int32)
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = w.Write(archive)
+		_, err := w.Write(archive)
+		assert.NoError(t, err)
 	}))
 	t.Cleanup(server.Close)
 	return server, &requests

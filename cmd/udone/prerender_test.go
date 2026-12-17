@@ -152,7 +152,7 @@ func assertTakesOver(t *testing.T, out, page, drawn string) {
 	defer host.Close()
 	p, err := b.Open(t.Context(), host.URL+page, watchFrames, nil)
 	require.NoError(t, err)
-	defer p.Close()
+	defer func() { assert.NoError(t, p.Close()) }()
 	waitFor(t, p, `document.readyState === "complete" && window.__watch.frames > 10`)
 	var w struct {
 		Frames int      `json:"frames"`
@@ -163,7 +163,7 @@ func assertTakesOver(t *testing.T, out, page, drawn string) {
 	assert.Zero(t, w.Empty, "%s: no frame shows #root empty", page)
 	assert.Empty(t, w.Errors, page)
 	var count int
-	require.NoError(t, p.Eval(t.Context(), `document.querySelectorAll(`+strconvQuote(drawn)+`).length`, &count))
+	require.NoError(t, p.Eval(t.Context(), `document.querySelectorAll(`+strconvQuote(t, drawn)+`).length`, &count))
 	assert.Equal(t, 1, count, "%s: what was written is gone, not doubled", page)
 	var button bool
 	require.NoError(t, p.Eval(t.Context(), `(() => {
@@ -178,8 +178,10 @@ func assertTakesOver(t *testing.T, out, page, drawn string) {
 	}
 }
 
-func strconvQuote(s string) string {
-	q, _ := json.Marshal(s) // not actionable: a string always marshals
+func strconvQuote(t *testing.T, s string) string {
+	t.Helper()
+	q, err := json.Marshal(s)
+	require.NoError(t, err)
 	return string(q)
 }
 

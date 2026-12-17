@@ -80,7 +80,7 @@ func (s shell) executable(dir string) string {
 // hash and unpacking it the first time. Fetching calls downloading first,
 // since it takes a few seconds. With -offline, a shell already in the cache
 // is used, and one that is not fails as every other request does.
-func (s shell) fetch(ctx context.Context, cacheDir string, downloading func()) (string, error) {
+func (s shell) fetch(ctx context.Context, cacheDir string, downloading func()) (_ string, err error) {
 	if cacheDir == "" {
 		return "", errors.New("udone needs a cache to keep chrome-headless-shell in")
 	}
@@ -107,7 +107,7 @@ func (s shell) fetch(ctx context.Context, cacheDir string, downloading func()) (
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = os.Remove(archive) }() // not actionable: a leftover in the cache
+	defer func() { err = errors.Join(err, os.Remove(archive)) }()
 	if err := unpack(archive, dir); err != nil {
 		return "", fmt.Errorf("unpack %s: %w", s.url(), err)
 	}
@@ -129,7 +129,7 @@ func (s shell) download(ctx context.Context, dir string) (name string, err error
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = res.Body.Close() }() // not actionable: only read
+	defer func() { err = errors.Join(err, res.Body.Close()) }()
 	if res.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("download %s: %s", url, res.Status)
 	}
@@ -160,7 +160,7 @@ func unpack(archive, dir string) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = z.Close() }() // not actionable: only read
+	defer func() { err = errors.Join(err, z.Close()) }()
 	temp, err := os.MkdirTemp(filepath.Dir(dir), "unpack-*")
 	if err != nil {
 		return err
@@ -193,7 +193,7 @@ func unpack(archive, dir string) (err error) {
 	return nil
 }
 
-func unpackFile(f *zip.File, target string, perm fs.FileMode) error {
+func unpackFile(f *zip.File, target string, perm fs.FileMode) (err error) {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}
@@ -201,7 +201,7 @@ func unpackFile(f *zip.File, target string, perm fs.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = r.Close() }() // not actionable: only read
+	defer func() { err = errors.Join(err, r.Close()) }()
 	w, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err != nil {
 		return err

@@ -44,24 +44,19 @@ const collectScript = `((ids) => {
   return { rendered: { mounts, title: document.title }, links };
 })(%s)`
 
-// timing is how long a page has to render, and how long it must be still
-// to count as rendered.
-type timing struct {
-	timeout time.Duration
-	quiet   time.Duration
-}
-
 // pageResult is what rendering a page found.
 type pageResult struct {
 	rendered rendered
 	links    []string // as the browser resolved them
 }
 
-// network counts a page's requests that have not ended, and when one last
-// started or ended.
+// network keeps a page's requests that have not ended, by id, with their
+// URLs; when one last started or ended; and those that failed, as
+// "url: net::ERR_…", but those the page canceled. The failures say why a
+// module did not load when the server saw nothing wrong.
 type network struct {
 	mu       sync.Mutex
-	inFlight map[string]bool
+	inFlight map[string]string
 	changed  time.Time
 	failed   []string
 }
@@ -69,6 +64,11 @@ type network struct {
 func (n *network) listen(method string, params json.RawMessage) {
 	var e struct {
 		RequestID string `json:"requestId"`
+		Request   struct {
+			URL string `json:"url"`
+		} `json:"request"`
+		ErrorText string `json:"errorText"`
+		Canceled  bool   `json:"canceled"`
 	}
 	if json.Unmarshal(params, &e) != nil {
 		return
@@ -77,8 +77,13 @@ func (n *network) listen(method string, params json.RawMessage) {
 	defer n.mu.Unlock()
 	switch method {
 	case "Network.requestWillBeSent":
-		n.inFlight[e.RequestID] = true
-	case "Network.loadingFinished", "Network.loadingFailed":
+		n.inFlight[e.RequestID] = e.Request.URL
+	case "Network.loadingFinished":
+		delete(n.inFlight, e.RequestID)
+	case "Network.loadingFailed":
+		if !e.Canceled {
+			n.failed = append(n.failed, n.inFlight[e.RequestID]+": "+e.ErrorText)
+		}
 		delete(n.inFlight, e.RequestID)
 	default:
 		return
@@ -94,34 +99,30 @@ func (n *network) idle(quiet time.Duration) bool {
 	return len(n.inFlight) == 0 && time.Since(n.changed) >= quiet
 }
 
-func (n *network) failures() []string {
+// explain adds to err the requests that failed, if any.
+func (n *network) explain(err error) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return append([]string(nil), n.failed...)
+	if len(n.failed) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w; requests that failed: %s", err, strings.Join(n.failed, ", "))
 }
 
 // render opens url in a page of b and waits until it is rendered: loaded,
-// with no request in flight and its DOM unchanged for t.quiet. It then
+// with no request in flight and its DOM unchanged for pageQuiet. It then
 // takes what the elements of mounts hold, and the page's links. An error
 // thrown that nothing caught fails the page.
-func render(ctx context.Context, b *browser.Browser, url string, mounts []string, t timing) (pageResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, t.timeout)
+func render(ctx context.Context, b *browser.Browser, url string, mounts []string) (_ pageResult, err error) {
+	ctx, cancel := context.WithTimeout(ctx, pageTimeout)
 	defer cancel()
-	n := &network{inFlight: map[string]bool{}, changed: time.Now()}
-	failures := browser.RequestFailures(func(request string) {
-		n.mu.Lock()
-		defer n.mu.Unlock()
-		n.failed = append(n.failed, request)
-	})
-	page, err := b.Open(ctx, url, watchScript, func(method string, params json.RawMessage) {
-		failures(method, params)
-		n.listen(method, params)
-	})
+	n := &network{inFlight: map[string]string{}, changed: time.Now()}
+	page, err := b.Open(ctx, url, watchScript, n.listen)
 	if err != nil {
 		return pageResult{}, err
 	}
-	defer page.Close()
-	tick := time.NewTicker(t.quiet / 4)
+	defer func() { err = errors.Join(err, page.Close()) }()
+	tick := time.NewTicker(pageQuiet / 4)
 	defer tick.Stop()
 	for {
 		var state struct {
@@ -134,17 +135,13 @@ func render(ctx context.Context, b *browser.Browser, url string, mounts []string
 			if len(state.Errors) > 0 {
 				return pageResult{}, fmt.Errorf("the page threw: %s", state.Errors[0])
 			}
-			if state.Complete && time.Duration(state.Quiet*float64(time.Millisecond)) >= t.quiet && n.idle(t.quiet) {
+			if state.Complete && time.Duration(state.Quiet*float64(time.Millisecond)) >= pageQuiet && n.idle(pageQuiet) {
 				break
 			}
 		}
 		select {
 		case <-ctx.Done():
-			err := fmt.Errorf("not rendered within %s", t.timeout)
-			if failed := n.failures(); len(failed) > 0 {
-				err = fmt.Errorf("%w; requests that failed: %s", err, strings.Join(failed, ", "))
-			}
-			return pageResult{}, err
+			return pageResult{}, n.explain(fmt.Errorf("not rendered within %s", pageTimeout))
 		case <-tick.C:
 		}
 	}
@@ -160,19 +157,7 @@ func render(ctx context.Context, b *browser.Browser, url string, mounts []string
 		return pageResult{}, err
 	}
 	if len(out.Rendered.Mounts) == 0 {
-		err := errors.New("the app rendered nothing into " + strings.Join(prefixed("#", mounts), ", "))
-		if failed := n.failures(); len(failed) > 0 {
-			err = fmt.Errorf("%w; requests that failed: %s", err, strings.Join(failed, ", "))
-		}
-		return pageResult{}, err
+		return pageResult{}, n.explain(errors.New("the app rendered nothing into #" + strings.Join(mounts, ", #")))
 	}
 	return pageResult{rendered: out.Rendered, links: out.Links}, nil
-}
-
-func prefixed(prefix string, names []string) []string {
-	out := make([]string, len(names))
-	for i, name := range names {
-		out[i] = prefix + name
-	}
-	return out
 }

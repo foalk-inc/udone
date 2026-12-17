@@ -3,7 +3,9 @@ package browser
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"sync"
 
 	"github.com/coder/websocket"
@@ -40,7 +42,7 @@ type cdpReply struct {
 // dialCDP connects to the browser's endpoint, ws://…/devtools/browser/….
 // The connection lasts until ctx is done or close is called.
 func dialCDP(ctx context.Context, url string) (*cdp, error) {
-	conn, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPClient: direct}) //nolint:bodyclose // the library closes it
+	conn, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPClient: direct})
 	if err != nil {
 		return nil, fmt.Errorf("connect to the browser: %w", err)
 	}
@@ -151,6 +153,9 @@ func (c *cdp) callIn(ctx context.Context, session, method string, params, result
 }
 
 // close ends the connection, which the browser may have ended already.
-func (c *cdp) close() {
-	_ = c.conn.CloseNow() // not actionable: the browser is being stopped
+func (c *cdp) close() error {
+	if err := c.conn.CloseNow(); !errors.Is(err, net.ErrClosed) {
+		return err
+	}
+	return nil
 }
