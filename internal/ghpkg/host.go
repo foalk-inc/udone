@@ -13,13 +13,13 @@ import (
 	"time"
 )
 
-// host is where a shorthand such as "github:" points. Listing the tags is
+// host is where a host such as "github.com" points. Listing the tags is
 // git's and the same everywhere; only the archive of a commit is the host's.
 type host interface {
 	// Repo is the repository's git URL, which info/refs is below.
-	Repo(owner, repo string) string
+	Repo(repoPath string) string
 	// Archive is the URL of a gzipped tar of the files at commit.
-	Archive(owner, repo, commit string) string
+	Archive(repoPath, commit string) string
 }
 
 var _ host = GitHub{}
@@ -33,20 +33,17 @@ type GitHub struct {
 // DefaultGitHub is the real one.
 var DefaultGitHub = GitHub{GitBase: "https://github.com", ArchiveBase: "https://codeload.github.com"}
 
-// Repo returns the git URL of owner/repo.
-func (g GitHub) Repo(owner, repo string) string {
-	return strings.TrimSuffix(g.GitBase, "/") + "/" + owner + "/" + repo + ".git"
+// Repo returns the git URL of repoPath (owner/repo).
+func (g GitHub) Repo(repoPath string) string {
+	return strings.TrimSuffix(g.GitBase, "/") + "/" + repoPath + ".git"
 }
 
 // Archive is by commit, not by tag: a tag can be moved, and GitHub names the
 // archive's top directory after what the URL names, so the two URLs give
 // different bytes for the same files.
-func (g GitHub) Archive(owner, repo, commit string) string {
-	return strings.TrimSuffix(g.ArchiveBase, "/") + "/" + owner + "/" + repo + "/tar.gz/" + commit
+func (g GitHub) Archive(repoPath, commit string) string {
+	return strings.TrimSuffix(g.ArchiveBase, "/") + "/" + repoPath + "/tar.gz/" + commit
 }
-
-// isKnownHost reports whether name is a shorthand ParseSpec accepts.
-func isKnownHost(name string) bool { return name == "github" }
 
 // Source fetches from the hosts.
 type Source struct {
@@ -54,10 +51,10 @@ type Source struct {
 	http  *http.Client
 }
 
-// NewSource returns a source that reaches github: through g.
+// NewSource returns a source that reaches github.com through g.
 func NewSource(g GitHub) *Source {
 	return &Source{
-		hosts: map[string]host{"github": g},
+		hosts: map[string]host{"github.com": g},
 		http:  &http.Client{Timeout: 2 * time.Minute},
 	}
 }
@@ -65,18 +62,17 @@ func NewSource(g GitHub) *Source {
 func (s *Source) host(spec Spec) (host, error) {
 	h, ok := s.hosts[spec.Host]
 	if !ok {
-		return nil, fmt.Errorf("%s: no host %q", spec, spec.Host)
+		return nil, fmt.Errorf("%s: host %q has no archive adapter yet", spec.CanonicalName(), spec.Host)
 	}
 	return h, nil
 }
 
 // RepoURL is spec's repository's git URL.
 func (s *Source) RepoURL(spec Spec) (string, error) {
-	h, err := s.host(spec)
-	if err != nil {
-		return "", err
+	if h, ok := s.hosts[spec.Host]; ok {
+		return h.Repo(spec.Path), nil
 	}
-	return h.Repo(spec.Owner, spec.Repo), nil
+	return "https://" + spec.Host + "/" + spec.Path + ".git", nil
 }
 
 // ArchiveURL is the URL of the files of spec's repository at commit.
@@ -85,7 +81,7 @@ func (s *Source) ArchiveURL(spec Spec, commit string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return h.Archive(spec.Owner, spec.Repo, commit), nil
+	return h.Archive(spec.Path, commit), nil
 }
 
 // Tags lists the tags of the repository at gitURL with their commits, as
