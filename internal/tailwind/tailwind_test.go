@@ -221,6 +221,38 @@ func TestUsesFile_Missing(t *testing.T) {
 	assert.ErrorIs(t, err, fs.ErrNotExist)
 }
 
+// A sheet it cannot tell about is an error, not one that has no Tailwind.
+func TestUsesFile_StatError(t *testing.T) {
+	app := fakeStatErrFS{
+		MapFS: fstest.MapFS{
+			"src/a.css":  {Data: []byte(`@import "./tw.css";`)},
+			"src/tw.css": {Data: []byte(`@import "tailwindcss";`)},
+		},
+		name: "src/tw.css",
+		err:  fs.ErrPermission,
+	}
+
+	_, err := UsesFile(app, "src/a.css")
+
+	assert.ErrorIs(t, err, fs.ErrPermission)
+}
+
+// fakeStatErrFS is app with the file name there, but err from Stat of it.
+type fakeStatErrFS struct {
+	fstest.MapFS
+	name string
+	err  error
+}
+
+var _ fs.StatFS = fakeStatErrFS{}
+
+func (f fakeStatErrFS) Stat(name string) (fs.FileInfo, error) {
+	if name == f.name {
+		return nil, &fs.PathError{Op: "stat", Path: name, Err: f.err}
+	}
+	return f.MapFS.Stat(name)
+}
+
 func TestSheets(t *testing.T) {
 	tests := map[string]struct {
 		app  fs.FS
@@ -346,4 +378,20 @@ func TestAssetFor(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// A line longer than a bufio.Scanner takes does not stop the reading: what
+// Tailwind prints after it, and the builds, still come.
+func TestFollow_LongLine(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "out.css")
+	require.NoError(t, os.WriteFile(output, []byte(".ok{}"), 0o644))
+	stderr := "│ " + strings.Repeat("a", 128*1024) + "\nDone in 5ms\nDone in 5ms\n"
+	var got []string
+	built := func(css []byte) { got = append(got, "built "+string(css)) }
+	failed := func(err error) { got = append(got, "failed") }
+
+	err := follow(strings.NewReader(stderr), "src/app.css", output, built, failed)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"failed", "built .ok{}"}, got)
 }

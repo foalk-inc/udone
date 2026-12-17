@@ -632,9 +632,6 @@ func (s *server) notServed(w http.ResponseWriter, rel string) {
 // notes the classes it gives, by which the next change to it tells whether
 // the page must reload to have them.
 func (s *server) cssModule(name string) (css, classes string, err error) {
-	if _, err := fs.Stat(s.app, name); err != nil {
-		return "", "", err
-	}
 	if uses, err := tailwind.UsesFile(s.app, name); err != nil {
 		return "", "", err
 	} else if uses {
