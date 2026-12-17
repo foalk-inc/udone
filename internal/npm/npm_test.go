@@ -292,6 +292,33 @@ func TestManifest_ViteTools(t *testing.T) {
 	assert.Equal(t, []string{"@preact/preset-vite", "@tailwindcss/vite", "@vitejs/plugin-react", "vite", "vite-plugin-solid", "vite-tsconfig-paths"}, m.ViteTools())
 }
 
+func TestManifest_SolidBeforeTwo(t *testing.T) {
+	tests := map[string]struct {
+		manifest string
+		want     string
+	}{
+		"caret 1":            {manifest: `{"dependencies": {"solid-js": "^1.9.12"}}`, want: "^1.9.12"},
+		"tilde 1":            {manifest: `{"dependencies": {"solid-js": "~1.9"}}`, want: "~1.9"},
+		"x range":            {manifest: `{"dependencies": {"solid-js": "1.x"}}`, want: "1.x"},
+		"exact":              {manifest: `{"dependencies": {"solid-js": "1.9.12"}}`, want: "1.9.12"},
+		"lower bound only":   {manifest: `{"dependencies": {"solid-js": ">=1.8"}}`},
+		"dev dependency":     {manifest: `{"devDependencies": {"solid-js": "^1"}}`, want: "^1"},
+		"solid 2":            {manifest: `{"dependencies": {"solid-js": "^2.0.5"}}`},
+		"10 is not 1":        {manifest: `{"dependencies": {"solid-js": "^10.0.0"}}`},
+		"either major":       {manifest: `{"dependencies": {"solid-js": "^1 || ^2"}}`},
+		"any":                {manifest: `{"dependencies": {"solid-js": "*"}}`},
+		"not declared":       {manifest: `{"dependencies": {"react": "^19"}}`},
+		"another package v1": {manifest: `{"dependencies": {"solid-js": "^2", "@solidjs/router": "^0.16.1"}}`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			m, err := npm.ParseManifest([]byte(tt.manifest))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, m.SolidBeforeTwo())
+		})
+	}
+}
+
 func TestManifest_Gone(t *testing.T) {
 	tests := map[string]struct {
 		content string

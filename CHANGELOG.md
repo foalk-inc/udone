@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- An app that declares `solid-js` 1, as `^1.9.12`, stops `tidy`, `dev`, `build`, `check` and `env` with an error that says udone compiles Solid 2 only and the app must move first. Before, `tidy` went on and the Solid 2.0 compiler failed on the first module that used what Solid 2 removed, such as `classList`, or wrote code that called Solid 2's runtime, which Solid 1's does not have. [Moving from Vite](https://docs.udone.dev/from-vite) says it too.
+
 ## [v0.5.0] - 2026-12-18
 
 ### Added

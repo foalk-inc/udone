@@ -3,6 +3,7 @@ package npm
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -103,6 +104,30 @@ func IsViteTool(name string) bool {
 		return true
 	}
 	return base == "vite" || strings.HasPrefix(base, "vite-") || strings.HasSuffix(base, "-vite")
+}
+
+// solidMajor is the one major version an npm range allows, as in ^1.9.12,
+// ~1.9, 1.x, 1.9.12 or =v1. A range that starts with > or < may reach
+// another major, so it does not match.
+var solidMajor = regexp.MustCompile(`^\s*(?:[\^~]|=)?\s*v?(\d+)(?:[.\s]|$)`)
+
+// SolidBeforeTwo is the range declared for solid-js when it asks for a
+// version before 2.0, or empty. udone compiles Solid with the official Solid
+// 2.0 compiler, whose output needs Solid 2's runtime (ADR 0001), so an app on
+// Solid 1 must move first. A range udone cannot read as one major is left
+// alone: the resolver then settles it.
+func (m Manifest) SolidBeforeTwo() string {
+	for _, deps := range []map[string]string{m.Dependencies, m.DevDependencies} {
+		r, ok := deps["solid-js"]
+		if !ok || strings.Contains(r, "||") {
+			continue
+		}
+		found := solidMajor.FindStringSubmatch(r)
+		if found != nil && (found[1] == "0" || found[1] == "1") {
+			return r
+		}
+	}
+	return ""
 }
 
 // Declares reports whether name is a dependency of either kind.

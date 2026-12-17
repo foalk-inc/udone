@@ -14,6 +14,13 @@ export default function FromVite() {
         <code>import.meta.env</code> with the <code>vite-env</code> plugin. Moving one takes a few
         steps, and udone says each one when it is missing.
       </p>
+      <p data-since="0.5.1">
+        A Solid app must be on Solid 2 first, with <code>solid-js</code> 2 and{" "}
+        <code>@solidjs/web</code>: udone compiles Solid with Solid's own 2.0 compiler, whose code
+        needs Solid 2's runtime, and Solid 1 has no compiler that runs without Node. With{" "}
+        <code>solid-js</code> 1 declared, <code>tidy</code>, <code>dev</code> and{" "}
+        <code>build</code> stop and say so. React and Preact apps move as they are.
+      </p>
 
       <h2>1. Run tidy, and turn on the plugins it names</h2>
       <p>
