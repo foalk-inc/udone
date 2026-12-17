@@ -447,3 +447,16 @@ func TestReport_Brotli(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(data), "encoding", "a gzip row keeps its shape")
 }
+
+func TestContentType(t *testing.T) {
+	tests := map[string]string{
+		"a.js":  "text/javascript; charset=utf-8",
+		"a.mjs": "text/javascript; charset=utf-8",
+		"a.css": "text/css; charset=utf-8",
+	}
+	for name, want := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, want, contentType(name, nil))
+		})
+	}
+}

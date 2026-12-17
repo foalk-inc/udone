@@ -150,20 +150,18 @@ func isDark(img image.Image, x, y int) bool {
 	return r+g+b < 3*0x8000
 }
 
-// TestShot_Built takes shots of a built app in chrome-headless-shell, which
-// it connects to as to the browser UDONE_BROWSER names.
+// TestShot_Built takes shots of a built app in chrome-headless-shell.
 func TestShot_Built(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	shell, endpoint := startTestShell(ctx, t)
-	defer func() { assert.NoError(t, shell.stop()) }()
+	b := testBrowser(t)
 	app := apptest.App(t, map[string]string{"dist/index.html": tallPage})
 	out := filepath.Join(t.TempDir(), "shots")
 	var log bytes.Buffer
 
 	err := Shot(ctx, ShotOptions{
 		Built: filepath.Join(app, "dist"), Routes: []string{"/", "/milestones"}, Out: out,
-		Width: 400, Height: 300, Scale: 2, Dark: true, Browser: endpoint, Log: &log,
+		Width: 400, Height: 300, Scale: 2, Dark: true, Browser: b, Log: &log,
 	})
 
 	require.NoError(t, err)
@@ -173,7 +171,6 @@ func TestShot_Built(t *testing.T) {
 	route := decodePNG(t, filepath.Join(out, "milestones.png"))
 	assert.Equal(t, home.Bounds(), route.Bounds(), "a route gets index.html")
 	assert.Contains(t, log.String(), "wrote "+filepath.Join(out, "milestones.png"))
-	assert.NoError(t, shell.cdp.call(ctx, "Browser.getVersion", nil, nil), "the browser udone connected to is still running")
 }
 
 // TestShot_Dev takes a shot of a route of an app served as dev serves it,
@@ -181,8 +178,7 @@ func TestShot_Built(t *testing.T) {
 func TestShot_Dev(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	shell, endpoint := startTestShell(ctx, t)
-	defer func() { assert.NoError(t, shell.stop()) }()
+	b := testBrowser(t)
 	app := apptest.App(t, map[string]string{
 		"index.html": `<!doctype html><html><head><!-- importmap --><style>html, body { margin: 0; background: #fff; }</style>
 <script type="module" src="/src/main.ts"></script></head><body></body></html>`,
@@ -200,7 +196,7 @@ document.documentElement.style.background = data.trim();`,
 			Compiler: jsx.Compiler{}, Fetcher: npmtest.Client(t, ""), AppDir: app, CacheDir: cache, PkgDir: filepath.Join(cache, "tree"),
 			LockID: "lock-1", Packages: []npm.Package{}, Log: slog.New(slog.DiscardHandler),
 		},
-		Routes: []string{"/a/b"}, Out: file, Width: 200, Height: 100, Scale: 1, Browser: endpoint, Log: io.Discard,
+		Routes: []string{"/a/b"}, Out: file, Width: 200, Height: 100, Scale: 1, Browser: b, Log: io.Discard,
 	})
 
 	require.NoError(t, err)
@@ -212,13 +208,12 @@ document.documentElement.style.background = data.trim();`,
 func TestShot_NotFound(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	shell, endpoint := startTestShell(ctx, t)
-	defer func() { assert.NoError(t, shell.stop()) }()
+	b := testBrowser(t)
 	app := apptest.App(t, map[string]string{"dist/index.html": tallPage})
 	out := t.TempDir()
 
 	err := Shot(ctx, ShotOptions{
-		Built: filepath.Join(app, "dist"), Routes: []string{"/gone.js"}, Out: out, Width: 400, Height: 300, Scale: 1, Browser: endpoint,
+		Built: filepath.Join(app, "dist"), Routes: []string{"/gone.js"}, Out: out, Width: 400, Height: 300, Scale: 1, Browser: b,
 	})
 
 	assert.ErrorContains(t, err, "/gone.js: the server answered 404 Not Found")
@@ -228,11 +223,10 @@ func TestShot_NotFound(t *testing.T) {
 func TestShot_ServerFails(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	shell, endpoint := startTestShell(ctx, t)
-	defer func() { assert.NoError(t, shell.stop()) }()
+	b := testBrowser(t)
 
 	err := Shot(ctx, ShotOptions{
-		Built: filepath.Join(t.TempDir(), "dist"), Routes: []string{"/"}, Out: t.TempDir(), Width: 400, Height: 300, Scale: 1, Browser: endpoint,
+		Built: filepath.Join(t.TempDir(), "dist"), Routes: []string{"/"}, Out: t.TempDir(), Width: 400, Height: 300, Scale: 1, Browser: b,
 	})
 
 	assert.ErrorContains(t, err, "run udone build first", "the server's error, not the page's")

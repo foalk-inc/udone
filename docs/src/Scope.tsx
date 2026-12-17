@@ -64,7 +64,7 @@ const handled: readonly Handled[] = [
   {
     name: "Packages in a build",
     body:
-      "Written into the output, minified with their license comments kept, so the page loads them from its own host, still apart from the app's code. Each CommonJS file becomes an ES module that runs its code when it is first required, so the page needs no loader, and a file that only passes on another file's exports is left out.",
+      "Written into the output, minified, with their license comments kept in each file before 0.6.0 and from 0.6.0 gathered in udone/licenses.txt instead, so the page loads them from its own host, still apart from the app's code. Each CommonJS file becomes an ES module that runs its code when it is first required, so the page needs no loader, and a file that only passes on another file's exports is left out.",
   },
   {
     name: "CommonJS entries in a build",

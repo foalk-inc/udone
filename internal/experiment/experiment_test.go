@@ -12,10 +12,11 @@ func TestRead(t *testing.T) {
 		on       Set
 		warnings []string
 	}{
-		"none":    {},
-		"one":     {names: []string{"prerender"}, on: Set{"prerender"}},
-		"twice":   {names: []string{"prerender", "prerender"}, on: Set{"prerender"}},
-		"unknown": {names: []string{"prerender", "prerendr"}, on: Set{"prerender"}, warnings: []string{`udone.experiments: "prerendr" is not an experiment of this udone; it has "prerender"`}},
+		"none":     {},
+		"one":      {names: []string{"prerender"}, on: Set{"prerender"}},
+		"packages": {names: []string{"packages"}, on: Set{"packages"}},
+		"twice":    {names: []string{"prerender", "prerender"}, on: Set{"prerender"}},
+		"unknown":  {names: []string{"prerender", "prerendr"}, on: Set{"prerender"}, warnings: []string{`udone.experiments: "prerendr" is not an experiment of this udone; it has "prerender", "packages"`}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -28,8 +29,9 @@ func TestRead(t *testing.T) {
 }
 
 func TestSet_On(t *testing.T) {
-	on := Set{Prerender}
+	on := Set{Prerender, Packages}
 
 	assert.True(t, on.On(Prerender))
+	assert.True(t, on.On(Packages))
 	assert.False(t, on.On("other"))
 }

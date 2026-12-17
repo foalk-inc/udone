@@ -6,6 +6,7 @@ package testrun
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/foalk-inc/udone/internal/browser"
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/dev"
 	"github.com/foalk-inc/udone/internal/testapi"
@@ -30,10 +32,9 @@ type Options struct {
 	Dev   dev.Options
 	Files []string // the test files, relative to the app, slash-separated
 	Run   string   // a regular expression the names of the tests to run match
-	// Browser is UDONE_BROWSER, the DevTools endpoint of a running browser
-	// to run the tests in. Empty: udone starts chrome-headless-shell, which
-	// it keeps in Dev.CacheDir.
-	Browser string
+	// Browser is the browser to run the tests in: the one UDONE_BROWSER
+	// names, or chrome-headless-shell.
+	Browser browser.Options
 	// Timeout ends a test file's page that has not finished by then; 0, never.
 	Timeout  time.Duration
 	Parallel int // pages at once; 0: up to 4, fewer on fewer CPUs
@@ -116,11 +117,14 @@ const reachTimeout = 10 * time.Second
 type reach struct {
 	reached event // a page has connected to the server
 	opened  event // a page has been opened
-	failed  event // a page did not load
+	origin  string
+	// endpoint is where the browser UDONE_BROWSER names listens, "" for one
+	// udone started.
+	endpoint string
 }
 
-func newReach() *reach {
-	return &reach{reached: newEvent(), opened: newEvent(), failed: newEvent()}
+func newReach(origin, endpoint string) *reach {
+	return &reach{reached: newEvent(), opened: newEvent(), origin: origin, endpoint: endpoint}
 }
 
 // event is something that happens once, or more but counts once.
@@ -133,10 +137,25 @@ func newEvent() event { return event{ch: make(chan struct{}), once: &sync.Once{}
 
 func (e event) happen() { e.once.Do(func() { close(e.ch) }) }
 
-// watch returns, once a page has been opened, the error that the browser did
-// not reach origin: when a page fails to load before any has reached it, or
-// none has within reachTimeout; nil once one has, or ctx is done.
-func (r *reach) watch(ctx context.Context, origin, endpoint string) error {
+// err is the error that the browser did not reach the server, until a page
+// has; then nil.
+func (r *reach) err() error {
+	select {
+	case <-r.reached.ch:
+		return nil
+	default:
+	}
+	err := fmt.Errorf("the browser did not reach udone's test server at %s", r.origin)
+	if r.endpoint != "" {
+		err = fmt.Errorf("%w: the browser UDONE_BROWSER names, at %s, must run on this machine, where udone listens on 127.0.0.1 only", err, r.endpoint)
+	}
+	return err
+}
+
+// watch returns, once a page has been opened, err if no page has reached
+// the server within reachTimeout; nil once one has, or ctx is done. A page
+// that does not load before any has reached it, Run tells by itself.
+func (r *reach) watch(ctx context.Context) error {
 	select {
 	case <-r.opened.ch:
 	case <-r.reached.ch:
@@ -151,19 +170,9 @@ func (r *reach) watch(ctx context.Context, origin, endpoint string) error {
 		return nil
 	case <-ctx.Done():
 		return nil
-	case <-r.failed.ch:
 	case <-timer.C:
 	}
-	select {
-	case <-r.reached.ch: // meanwhile
-		return nil
-	default:
-	}
-	err := fmt.Errorf("the browser did not reach udone's test server at %s", origin)
-	if endpoint != "" {
-		err = fmt.Errorf("%w: the browser UDONE_BROWSER names, at %s, must run on this machine, where udone listens on 127.0.0.1 only", err, endpoint)
-	}
-	return err
+	return r.err()
 }
 
 // Run runs the tests of o.Files, printing how each file went to o.Out in
@@ -172,18 +181,11 @@ func Run(ctx context.Context, o Options) (err error) {
 	if _, err := regexp.Compile(o.Run); err != nil {
 		return fmt.Errorf("-run: %w", err)
 	}
-	var endpoint *url.URL
-	if o.Browser != "" {
-		if endpoint, err = parseEndpoint(o.Browser); err != nil {
-			return err
-		}
-	}
 	parallel := o.Parallel
 	if parallel <= 0 {
 		parallel = min(4, runtime.NumCPU())
 	}
 	pages := make(map[string]*page, len(o.Files))
-	reach := newReach()
 	for _, file := range o.Files {
 		pages[file] = &page{ended: make(chan struct{})}
 	}
@@ -193,6 +195,11 @@ func Run(ctx context.Context, o Options) (err error) {
 		return err
 	}
 	origin := "http://" + ln.Addr().String()
+	where := ""
+	if o.Browser.Endpoint != nil {
+		where = o.Browser.Endpoint.Host
+	}
+	reach := newReach(origin, where)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ready := make(chan struct{})
@@ -218,17 +225,14 @@ func Run(ctx context.Context, o Options) (err error) {
 	}()
 
 	// The browser starts while the server makes its import map.
-	b, err := launch(ctx, endpoint, o.Dev.CacheDir, o.notef, o.logf)
+	b, err := browser.Launch(ctx, o.Browser)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, b.stop()) }()
+	defer func() { err = errors.Join(err, b.Stop()) }()
 	if o.Verbose {
-		var version struct {
-			Product string `json:"product"`
-		}
-		_ = b.cdp.call(ctx, "Browser.getVersion", nil, &version) // not actionable: only for the log
-		o.logf("browser %s ready in %s", version.Product, time.Since(start).Round(time.Millisecond))
+		version, _ := b.Version(ctx) // not actionable: only for the log
+		o.logf("browser %s ready in %s", version, time.Since(start).Round(time.Millisecond))
 	}
 	select {
 	case <-ready:
@@ -242,11 +246,7 @@ func Run(ctx context.Context, o Options) (err error) {
 
 	unreached := make(chan error, 1)
 	go func() {
-		where := ""
-		if endpoint != nil {
-			where = endpoint.Host
-		}
-		if err := reach.watch(ctx, origin, where); err != nil {
+		if err := reach.watch(ctx); err != nil {
 			unreached <- err
 			cancel()
 		}
@@ -282,6 +282,11 @@ func Run(ctx context.Context, o Options) (err error) {
 				return ctx.Err()
 			}
 		}
+		if r.notLoaded {
+			if err := reach.err(); err != nil {
+				return err
+			}
+		}
 		text, ok := report(r, origin, o.Verbose)
 		failed = failed || !ok
 		if _, err := io.WriteString(o.Out, text); err != nil {
@@ -302,7 +307,7 @@ const settleTimeout = 5 * time.Second
 
 // runFile runs the test file named file in a page of b, and waits until it
 // ends, times out or ctx is done.
-func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p *page, reach *reach) fileResult {
+func (o Options) runFile(ctx context.Context, b *browser.Browser, origin, file string, p *page, reach *reach) fileResult {
 	start := time.Now()
 	q := url.Values{"file": {file}}
 	if o.Run != "" {
@@ -315,13 +320,11 @@ func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p
 		return r
 	default:
 	}
-	pg, err := b.open(ctx, origin+dev.PagePath+"?"+q.Encode(), p.failed)
-	var notLoaded *loadError
+	pg, err := b.Open(ctx, origin+dev.PagePath+"?"+q.Encode(), "", requestFailures(p.failed))
 	switch {
-	case errors.As(err, &notLoaded):
+	case errors.Is(err, browser.ErrNotLoaded):
 		reach.opened.happen()
-		reach.failed.happen()
-		r.ended = err.Error()
+		r.ended, r.notLoaded = err.Error(), true
 	case err != nil:
 		r.ended = "the browser did not open the page: " + err.Error()
 	default:
@@ -334,31 +337,61 @@ func (o Options) runFile(ctx context.Context, b *browser, origin, file string, p
 		}
 		select {
 		case <-p.ended:
-			// Why a module did not load may come after the page said it ended.
+			// Why a module did not load may come after the page said it ended:
+			// the page tells udone's test server over a socket of its own, and
+			// the browser tells of the request over CDP. The page sends its
+			// events and replies in order, so once a reply comes, the events
+			// before it have been heard.
 			settle, cancel := context.WithTimeout(ctx, settleTimeout)
-			_ = pg.settle(settle) // not actionable: a request's failure goes unsaid
+			_ = pg.Eval(settle, "0", nil) // not actionable: a request's failure goes unsaid
 			cancel()
 		case <-timedOut:
 			r.ended = fmt.Sprintf("timed out after %s", o.Timeout)
 		case <-ctx.Done():
 			r.ended = "stopped"
 		}
-		pg.close()
+		_ = pg.Close() // not actionable: the browser disposes of the page's context when udone disconnects
 	}
 	r.elapsed = time.Since(start)
 	r.events, r.requests = p.said()
 	return r
 }
 
-// notef says what the user should know however the tests go.
-func (o Options) notef(format string, args ...any) {
-	if o.Log != nil {
-		_, _ = fmt.Fprintf(o.Log, "udone test: "+format+"\n", args...) // not actionable: only a note
-	}
-}
-
 func (o Options) logf(format string, args ...any) {
 	if o.Verbose && o.Log != nil {
 		_, _ = fmt.Fprintf(o.Log, "udone test: "+format+"\n", args...) // not actionable: only timings
+	}
+}
+
+// requestFailures is a listener of a page's Network events that tells
+// failed of each request that fails, but those the page canceled, as
+// "url: net::ERR_…": why a module did not load when the server saw nothing
+// wrong.
+func requestFailures(failed func(string)) func(method string, params json.RawMessage) {
+	urls := map[string]string{} // by request; the listener is called one event at a time
+	return func(method string, params json.RawMessage) {
+		var e struct {
+			RequestID string `json:"requestId"`
+			Request   struct {
+				URL string `json:"url"`
+			} `json:"request"`
+			ErrorText string `json:"errorText"`
+			Canceled  bool   `json:"canceled"`
+		}
+		switch method {
+		case "Network.requestWillBeSent":
+			if json.Unmarshal(params, &e) == nil {
+				urls[e.RequestID] = e.Request.URL
+			}
+		case "Network.loadingFinished":
+			if json.Unmarshal(params, &e) == nil {
+				delete(urls, e.RequestID)
+			}
+		case "Network.loadingFailed":
+			if json.Unmarshal(params, &e) == nil && !e.Canceled {
+				failed(urls[e.RequestID] + ": " + e.ErrorText)
+				delete(urls, e.RequestID)
+			}
+		}
 	}
 }

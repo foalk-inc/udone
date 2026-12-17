@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/foalk-inc/udone/internal/browser"
 	"github.com/foalk-inc/udone/internal/dev"
 )
 
@@ -29,8 +30,6 @@ type ShotOptions struct {
 	// Built is the app's built output, served as a static host serves it:
 	// a path with no extension that names no file gets its index.html.
 	Built string
-	// CacheDir keeps chrome-headless-shell.
-	CacheDir string
 	// Routes are the pages to take, such as / and /milestones.
 	Routes []string
 	// Out is where the shots go: a directory, where a route's shot is
@@ -41,8 +40,8 @@ type ShotOptions struct {
 	Width, Height int
 	Scale         float64
 	Dark          bool // prefers-color-scheme: dark, else light
-	// Browser is UDONE_BROWSER, as for Options.
-	Browser string
+	// Browser is the browser to take the shots in, as for Options.
+	Browser browser.Options
 	Verbose bool
 	Log     io.Writer // for what the user should know, and where each shot went
 }
@@ -57,12 +56,6 @@ func Shot(ctx context.Context, o ShotOptions) (err error) {
 	files, err := shotFiles(o.Routes, o.Out)
 	if err != nil {
 		return err
-	}
-	var endpoint *url.URL
-	if o.Browser != "" {
-		if endpoint, err = parseEndpoint(o.Browser); err != nil {
-			return err
-		}
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -95,11 +88,11 @@ func Shot(ctx context.Context, o ShotOptions) (err error) {
 	}()
 
 	start := time.Now()
-	b, err := launch(ctx, endpoint, o.CacheDir, o.notef, o.logf)
+	b, err := browser.Launch(ctx, o.Browser)
 	if err != nil {
 		return o.why(ctx, err)
 	}
-	defer func() { err = errors.Join(err, b.stop()) }()
+	defer func() { err = errors.Join(err, b.Stop()) }()
 	o.logf("browser ready in %s", time.Since(start).Round(time.Millisecond))
 	for i, route := range o.Routes {
 		start := time.Now()
@@ -189,20 +182,20 @@ func shotName(route string) (string, error) {
 
 // shoot opens url in a page of b at o's size and color scheme, waits for it
 // to settle, and returns a PNG of the full page.
-func (o ShotOptions) shoot(ctx context.Context, b *browser, url string) ([]byte, error) {
+func (o ShotOptions) shoot(ctx context.Context, b *browser.Browser, url string) (_ []byte, err error) {
 	ctx, cancel := context.WithTimeout(ctx, shotTimeout)
 	defer cancel()
 	life := newLifecycle()
 	failed := &page{} // only its requests
 	failures := requestFailures(failed.failed)
-	t, err := b.newTab(ctx, func(method string, params json.RawMessage) {
+	t, err := b.Open(ctx, "about:blank", "", func(method string, params json.RawMessage) {
 		failures(method, params)
 		life.hear(method, params)
 	})
 	if err != nil {
 		return nil, err
 	}
-	defer t.close()
+	defer func() { err = errors.Join(err, t.Close()) }()
 	scheme := "light"
 	if o.Dark {
 		scheme = "dark"
@@ -217,14 +210,21 @@ func (o ShotOptions) shoot(ctx context.Context, b *browser, url string) ([]byte,
 		{"Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-color-scheme", "value": scheme}}}},
 	}
 	for _, s := range steps {
-		if err := t.call(ctx, s.method, s.params, nil); err != nil {
+		if err := t.Call(ctx, s.method, s.params, nil); err != nil {
 			return nil, err
 		}
 	}
-	loader, err := t.navigate(ctx, url)
-	if err != nil {
+	var navigated struct {
+		LoaderID  string `json:"loaderId"`
+		ErrorText string `json:"errorText"`
+	}
+	if err := t.Call(ctx, "Page.navigate", map[string]any{"url": url}, &navigated); err != nil {
 		return nil, err
 	}
+	if navigated.ErrorText != "" {
+		return nil, fmt.Errorf("%w: %s", browser.ErrNotLoaded, navigated.ErrorText)
+	}
+	loader := navigated.LoaderID
 	if err := life.wait(ctx, loader, "networkIdle"); err != nil {
 		return nil, settleError(err, failed)
 	}
@@ -233,7 +233,7 @@ func (o ShotOptions) shoot(ctx context.Context, b *browser, url string) ([]byte,
 	}
 	// The fonts, and two frames, so that what they change is painted.
 	settled := `document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))`
-	if err := t.call(ctx, "Runtime.evaluate", map[string]any{"expression": settled, "awaitPromise": true}, nil); err != nil {
+	if err := t.Call(ctx, "Runtime.evaluate", map[string]any{"expression": settled, "awaitPromise": true}, nil); err != nil {
 		return nil, settleError(err, failed)
 	}
 	_, requests := failed.said()
@@ -246,7 +246,7 @@ func (o ShotOptions) shoot(ctx context.Context, b *browser, url string) ([]byte,
 			Height float64 `json:"height"`
 		} `json:"cssContentSize"`
 	}
-	if err := t.call(ctx, "Page.getLayoutMetrics", nil, &metrics); err != nil {
+	if err := t.Call(ctx, "Page.getLayoutMetrics", nil, &metrics); err != nil {
 		return nil, err
 	}
 	clip := map[string]any{
@@ -257,7 +257,7 @@ func (o ShotOptions) shoot(ctx context.Context, b *browser, url string) ([]byte,
 	var shot struct {
 		Data string `json:"data"`
 	}
-	if err := t.call(ctx, "Page.captureScreenshot", map[string]any{"format": "png", "captureBeyondViewport": true, "clip": clip}, &shot); err != nil {
+	if err := t.Call(ctx, "Page.captureScreenshot", map[string]any{"format": "png", "captureBeyondViewport": true, "clip": clip}, &shot); err != nil {
 		return nil, err
 	}
 	return base64.StdEncoding.DecodeString(shot.Data)

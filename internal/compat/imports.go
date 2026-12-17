@@ -274,7 +274,6 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 				}
 				if IsTest(filepath.ToSlash(inApp)) && !IsTest(file) { // a test may import a helper named as one
 					return asWritten, fmt.Errorf("imports %q, which is a test: tests are not part of the app", args.Path)
-
 				}
 				specifier := filepath.ToSlash(rel)
 				if !strings.HasPrefix(specifier, "../") {

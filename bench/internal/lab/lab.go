@@ -224,7 +224,7 @@ func compressBrotli(data []byte) ([]byte, error) {
 // text/plain).
 func contentType(name string, data []byte) string {
 	ext := filepath.Ext(name)
-	if ext == ".js" {
+	if ext == ".js" || ext == ".mjs" { // Windows' table has .mjs as text/plain
 		return "text/javascript; charset=utf-8"
 	}
 	if t := mime.TypeByExtension(ext); t != "" {

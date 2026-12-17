@@ -15,7 +15,8 @@ type fileResult struct {
 	elapsed time.Duration
 	// ended says why the page stopped, if not by itself: it timed out, or the
 	// browser failed to open it.
-	ended string
+	ended     string
+	notLoaded bool // the browser could not load the page at all
 	// requests are those of the page that failed in the browser, as
 	// "url: net::ERR_…".
 	requests []string
