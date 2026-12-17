@@ -82,7 +82,7 @@ func versionEndpoint(ctx context.Context, u *url.URL) (string, error) {
 	}
 }
 
-func askVersion(ctx context.Context, version string) (string, error) {
+func askVersion(ctx context.Context, version string) (_ string, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, version, nil)
 	if err != nil {
 		return "", err
@@ -91,7 +91,7 @@ func askVersion(ctx context.Context, version string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = res.Body.Close() }() // not actionable: only read
+	defer func() { err = errors.Join(err, res.Body.Close()) }()
 	if res.StatusCode != http.StatusOK {
 		return "", errors.New(res.Status)
 	}

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/foalk-inc/udone/internal/browser"
-	"github.com/foalk-inc/udone/internal/browser/browsertest"
 	"github.com/foalk-inc/udone/internal/offline"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -47,10 +46,10 @@ func TestParseEndpoint(t *testing.T) {
 }
 
 func TestConnectBrowser(t *testing.T) {
-	f := browsertest.NewFakeBrowser(t)
+	f := newFakeBrowser(t)
 	tests := map[string]string{
-		"http, at the host it was reached at": f.Server.URL,
-		"websocket":                           "ws" + strings.TrimPrefix(f.Server.URL, "http") + "/devtools/browser/1",
+		"http, at the host it was reached at": f.server.URL,
+		"websocket":                           "ws" + strings.TrimPrefix(f.server.URL, "http") + "/devtools/browser/1",
 	}
 	for name, endpoint := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -64,18 +63,14 @@ func TestConnectBrowser(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "HeadlessChrome/159.0.8154.59", version)
 			require.NoError(t, b.Stop())
-			select {
-			case <-f.Closed:
-				t.Fatal("stop closed a browser udone did not start")
-			case <-time.After(50 * time.Millisecond):
-			}
+			assert.Empty(t, f.Called("Browser.close"), "stop closed a browser udone did not start")
 		})
 	}
 }
 
 func TestBrowser_Open_DisposedOnDetach(t *testing.T) {
-	f := browsertest.NewFakeBrowser(t)
-	u, err := browser.ParseEndpoint(f.Server.URL)
+	f := newFakeBrowser(t)
+	u, err := browser.ParseEndpoint(f.server.URL)
 	require.NoError(t, err)
 	b, err := browser.Launch(t.Context(), browser.Options{Endpoint: u})
 	require.NoError(t, err)
@@ -84,17 +79,17 @@ func TestBrowser_Open_DisposedOnDetach(t *testing.T) {
 	page, err := b.Open(t.Context(), "http://127.0.0.1:1/page", "", nil)
 
 	require.NoError(t, err)
-	page.Close()
+	assert.NoError(t, page.Close())
 	assert.JSONEq(t, `{"disposeOnDetach":true}`, string(f.Called("Target.createBrowserContext")[0]), "Ctrl-C leaves no pages in the browser")
 	assert.JSONEq(t, `{"url":"http://127.0.0.1:1/page"}`, string(f.Called("Page.navigate")[0]))
 }
 
 func TestConnectBrowser_Offline(t *testing.T) {
-	f := browsertest.NewFakeBrowser(t)
+	f := newFakeBrowser(t)
 	saved := http.DefaultTransport
 	http.DefaultTransport = offline.Transport{}
 	defer func() { http.DefaultTransport = saved }()
-	u, err := browser.ParseEndpoint(f.Server.URL)
+	u, err := browser.ParseEndpoint(f.server.URL)
 	require.NoError(t, err)
 
 	b, err := browser.Launch(t.Context(), browser.Options{Endpoint: u})

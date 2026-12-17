@@ -134,7 +134,7 @@ func TestSite(t *testing.T) {
 			res, err := http.DefaultClient.Do(req)
 
 			require.NoError(t, err)
-			defer func() { _ = res.Body.Close() }()
+			defer func() { assert.NoError(t, res.Body.Close()) }()
 			assert.Equal(t, tt.status, res.StatusCode)
 			if tt.body != "" {
 				body, err := io.ReadAll(res.Body)

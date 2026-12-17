@@ -9,12 +9,12 @@
 package prerender
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"mime"
 	"net"
@@ -122,7 +122,7 @@ func Run(ctx context.Context, o Options) (rep Report, err error) {
 		return rep, nil
 	}
 	results, crawlWarnings := crawl(ctx, seeds, maxPages, func(ctx context.Context, p string) (pageResult, error) {
-		return render(ctx, b, origin+p, s.mounts, timing{timeout: pageTimeout, quiet: pageQuiet})
+		return render(ctx, b, origin+p, s.mounts)
 	}, origin, o.OutDir)
 	if err := b.Stop(); err != nil {
 		return rep, err
@@ -271,15 +271,19 @@ func (s site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p = page
 	}
 	if p != "/" {
-		f, err := os.Open(filepath.Join(s.dir, filepath.FromSlash(strings.TrimPrefix(p, "/"))))
-		if err == nil {
-			defer func() { _ = f.Close() }() // not actionable: only read
-			if info, err := f.Stat(); err == nil && !info.IsDir() {
-				w.Header().Set("Content-Type", contentType(p))
-				http.ServeContent(w, r, "", info.ModTime(), f)
+		name := filepath.Join(s.dir, filepath.FromSlash(strings.TrimPrefix(p, "/")))
+		info, err := os.Stat(name)
+		if err == nil && !info.IsDir() {
+			content, err := os.ReadFile(name)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-		} else if !errors.Is(err, fs.ErrNotExist) {
+			w.Header().Set("Content-Type", contentType(p))
+			http.ServeContent(w, r, "", info.ModTime(), bytes.NewReader(content))
+			return
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -296,7 +300,7 @@ func (s site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.WriteString(w, relocate(s.shell, depth)) // not actionable: the page sees it fail
+	http.ServeContent(w, r, "", time.Time{}, strings.NewReader(relocate(s.shell, depth)))
 }
 
 // contentType is the type of the file at p, text/javascript for a script

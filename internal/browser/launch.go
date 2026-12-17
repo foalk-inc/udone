@@ -8,7 +8,6 @@ import (
 	"context"
 	"net/url"
 	"runtime"
-	"time"
 )
 
 // Options say which browser Launch gives.
@@ -21,8 +20,6 @@ type Options struct {
 	// Notef, unless nil, is told what the user should know: that the
 	// browser is being downloaded, or runs without its sandbox.
 	Notef func(format string, args ...any)
-	// Logf, unless nil, is told how long the download took.
-	Logf func(format string, args ...any)
 }
 
 // Launch connects to the browser at o.Endpoint, or, if it is nil, starts
@@ -37,17 +34,11 @@ func Launch(ctx context.Context, o Options) (*Browser, error) {
 		return nil, err
 	}
 	s := shell{base: shellBase, version: shellVersion, platform: platform, sha256: shellSHA256[platform]}
-	start := time.Now()
-	fetched := false
 	exe, err := s.fetch(ctx, o.CacheDir, func() {
-		fetched = true
 		o.notef("downloading chrome-headless-shell %s for %s (about 130 MB, once)", s.version, s.platform)
 	})
 	if err != nil {
 		return nil, err
-	}
-	if fetched && o.Logf != nil {
-		o.Logf("chrome-headless-shell downloaded, checked and unpacked in %s", time.Since(start).Round(time.Millisecond))
 	}
 	extra, why := sandboxArgs(runtime.GOOS)
 	if why != "" {
