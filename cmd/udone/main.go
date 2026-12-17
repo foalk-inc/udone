@@ -648,12 +648,16 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		// The server's own log: only what goes wrong, such as a module that
 		// does not compile.
 		quiet := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		b, err := browserOptions("test", cacheDir)
+		if err != nil {
+			return err
+		}
 		return testrun.Run(ctx, testrun.Options{
 			Dev: dev.Options{
 				Compiler: development, Production: production, Styles: watched, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir,
 				PkgDir: pkgDir, LockID: lockID, Packages: packages, Declared: declared, Log: quiet,
 			},
-			Files: files, Run: cfg.run, Browser: os.Getenv("UDONE_BROWSER"), Timeout: cfg.timeout, Parallel: cfg.parallel, Verbose: cfg.verbose,
+			Files: files, Run: cfg.run, Browser: b, Timeout: cfg.timeout, Parallel: cfg.parallel, Verbose: cfg.verbose,
 			Out: os.Stdout, Log: os.Stderr,
 		})
 	case "dev":
@@ -761,22 +765,34 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	return nil
 }
 
-// prerenderPages renders the pages of the app built into outDir into their
-// HTML: the prerender experiment.
-func prerenderPages(ctx context.Context, outDir, cacheDir, runtime string, paths []string) error {
-	o := prerender.Options{OutDir: outDir, Paths: paths, RendersInPlace: importmap.RendersInPlace(runtime), Browser: browser.Options{
+// browserOptions are the browser of command: the Chromium whose DevTools
+// endpoint UDONE_BROWSER names, or chrome-headless-shell, kept in cacheDir.
+// What the user should know of it goes to stderr.
+func browserOptions(command, cacheDir string) (browser.Options, error) {
+	o := browser.Options{
 		CacheDir: cacheDir,
 		Notef: func(format string, args ...any) {
-			fmt.Fprintf(os.Stderr, "udone build: "+format+"\n", args...)
+			fmt.Fprintf(os.Stderr, "udone "+command+": "+format+"\n", args...)
 		},
-	}}
+	}
 	if value := os.Getenv("UDONE_BROWSER"); value != "" {
 		endpoint, err := browser.ParseEndpoint(value)
 		if err != nil {
-			return err
+			return browser.Options{}, err
 		}
-		o.Browser.Endpoint = endpoint
+		o.Endpoint = endpoint
 	}
+	return o, nil
+}
+
+// prerenderPages renders the pages of the app built into outDir into their
+// HTML: the prerender experiment.
+func prerenderPages(ctx context.Context, outDir, cacheDir, runtime string, paths []string) error {
+	b, err := browserOptions("build", cacheDir)
+	if err != nil {
+		return err
+	}
+	o := prerender.Options{OutDir: outDir, Paths: paths, RendersInPlace: importmap.RendersInPlace(runtime), Browser: b}
 	start := time.Now()
 	rep, err := prerender.Run(ctx, o)
 	if err != nil {
