@@ -50,7 +50,7 @@ const features: readonly Feature[] = [
     icon: "layers",
     title: "Edits that keep state",
     body:
-      "Changes apply in place. Solid and React components keep their state.",
+      "Changes apply in place. Solid components keep their state, and React's with react-refresh.",
   },
   {
     icon: "globe",
