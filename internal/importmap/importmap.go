@@ -119,6 +119,25 @@ const CommonJSPlugin = "commonjs"
 // their keys in web-features: its modules load through an import map.
 var Features = []string{"html.elements.script.type.importmap"}
 
+// JSONModules is the key in web-features of JSON modules, which udone loads a
+// .json file a CommonJS file requires as: import … with { type: "json" }.
+const JSONModules = "javascript.statements.import.import_attributes.type_json"
+
+// RequiresJSON reports whether a CommonJS file of r, in dev or in the build,
+// requires a .json file, which the page then loads as a JSON module.
+func (r Record) RequiresJSON() bool {
+	for _, m := range []Map{r.Map, r.Production} {
+		for _, requires := range m.Requires {
+			for _, target := range requires {
+				if path.Ext(target) == ".json" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // ReactRefreshPlugin is the plugin that keeps React state across edits in the
 // dev server: the development build registers components with the runtime
 // of the react-refresh package, which the app then imports like any other.
@@ -371,7 +390,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		TsconfigRaw: compat.Tsconfig(appDir),
 		Plugins: []api.Plugin{{Name: "compiled", Setup: func(b api.PluginBuild) {
 			resolveApp := compat.Resolver(b, appDir)
-			styleSheetsAlone(b, appDir, pkgDir)
+			styleSheetsAlone(b, appDir, pkgDir, packages)
 			if slices.Contains(plugins, PreactCompatPlugin) {
 				b.OnResolve(api.OnResolveOptions{Filter: compatFilter}, toPreactCompat(b))
 			}
@@ -408,17 +427,23 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 				defer mu.Unlock()
 				if rel, err := filepath.Rel(pkgDir, args.Importer); err == nil && filepath.IsLocal(rel) {
 					// The first by name, since esbuild resolves in any order.
-					if by := PackageName(filepath.ToSlash(rel)); fromPackages[args.Path] == "" || by < fromPackages[args.Path] {
+					if by := packageOf(filepath.ToSlash(rel), packages); fromPackages[args.Path] == "" || by < fromPackages[args.Path] {
 						fromPackages[args.Path] = by
+					}
+					if target, ok, err := resolveGitPackage(pkgDir, packages, args.Path, conditions); ok {
+						return api.OnResolveResult{Path: target}, err
 					}
 					return api.OnResolveResult{}, nil
 				}
 				if args.Kind != api.ResolveJSImportStatement || slices.Contains(published, args.Path) {
+					if target, ok, err := resolveGitPackage(pkgDir, packages, args.Path, conditions); ok {
+						return api.OnResolveResult{Path: target}, err
+					}
 					return api.OnResolveResult{}, nil
 				}
 				f, ok := barrels[args.Path]
 				if !ok {
-					b, entry, own, err := barrel(pkgDir, args.Path, app.Names[args.Path], conditions, define)
+					b, entry, own, err := barrel(pkgDir, packages, args.Path, app.Names[args.Path], conditions, define)
 					if err != nil {
 						return api.OnResolveResult{}, err
 					}
@@ -426,6 +451,9 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 					barrels[args.Path] = f
 				}
 				if f.barrel == nil {
+					if target, ok, err := resolveGitPackage(pkgDir, packages, args.Path, conditions); ok {
+						return api.OnResolveResult{Path: target}, err
+					}
 					return api.OnResolveResult{}, nil
 				}
 				return api.OnResolveResult{Path: args.Path, Namespace: barrelNamespace}, nil
@@ -458,10 +486,15 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		return nil, err
 	}
 	versioned := func(file string) (string, error) {
+		var best npm.Package
+		var bestRest string
 		for _, p := range packages {
-			if rest, ok := strings.CutPrefix(file, p.Name+"/"); ok {
-				return p.Name + "@" + p.Version + "/" + rest, nil
+			if rest, ok := strings.CutPrefix(file, p.Name+"/"); ok && len(p.Name) > len(best.Name) {
+				best, bestRest = p, rest
 			}
+		}
+		if best.Name != "" {
+			return best.Name + "@" + best.Version + "/" + bestRest, nil
 		}
 		return "", fmt.Errorf("%s is not part of a locked package", file)
 	}
@@ -783,7 +816,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	for specifier, f := range barrels {
 		own[specifier] = f.own
 	}
-	if made.Slow, err = slow(pkgDir, app, fromPackages, own, meta.sizes(), conditions, define); err != nil {
+	if made.Slow, err = slow(pkgDir, packages, app, fromPackages, own, meta.sizes(), conditions, define); err != nil {
 		return nil, err
 	}
 	if production {
@@ -932,7 +965,7 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 		TsconfigRaw: compat.Tsconfig(appDir),
 		Plugins: []api.Plugin{{Name: "imports", Setup: func(b api.PluginBuild) {
 			resolveApp := compat.Resolver(b, appDir)
-			styleSheetsAlone(b, appDir, "")
+			styleSheetsAlone(b, appDir, "", nil)
 			b.OnResolve(api.OnResolveOptions{Filter: `^[^./]`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				switch args.Kind {
 				case api.ResolveEntryPoint:
@@ -1098,7 +1131,7 @@ func referenced(file, url string) (string, bool) {
 // packages' sheets, as sheetImport resolves them, and a style sheet of a
 // package below pkgDir, unless it is "", through its relative ones, so that
 // the record has each sheet the app's sheets pull in.
-func styleSheetsAlone(b api.PluginBuild, appDir, pkgDir string) {
+func styleSheetsAlone(b api.PluginBuild, appDir, pkgDir string, packages []npm.Package) {
 	b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 		switch args.Kind {
 		case api.ResolveCSSImportRule:
@@ -1106,7 +1139,7 @@ func styleSheetsAlone(b api.PluginBuild, appDir, pkgDir string) {
 				if strings.HasPrefix(args.Path, ".") {
 					return api.OnResolveResult{}, nil
 				}
-			} else if result, ok, err := sheetImport(appDir, pkgDir, args); ok {
+			} else if result, ok, err := sheetImport(appDir, pkgDir, packages, args); ok {
 				return result, err
 			}
 			return api.OnResolveResult{Path: args.Path, External: true}, nil
