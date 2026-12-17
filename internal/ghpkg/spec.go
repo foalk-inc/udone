@@ -36,13 +36,13 @@ var repoPart = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 // names a git host, as "github:owner/repo#v1.2.0" does.
 func IsSpec(text string) bool {
 	host, _, ok := strings.Cut(text, ":")
-	return ok && knownHosts[host]
+	return ok && isKnownHost(host)
 }
 
 // ParseSpec reads text, the value of a dependency in package.json.
 func ParseSpec(text string) (Spec, error) {
 	host, rest, ok := strings.Cut(text, ":")
-	if !ok || !knownHosts[host] {
+	if !ok || !isKnownHost(host) {
 		return Spec{}, fmt.Errorf("%q is not a dependency on a git host udone knows (github:)", text)
 	}
 	repo, ref, ok := strings.Cut(rest, "#")
@@ -69,6 +69,7 @@ func ParseSpec(text string) (Spec, error) {
 	return s, nil
 }
 
+// String formats s back into its dependency specifier form.
 func (s Spec) String() string {
 	if s.Tag != "" {
 		return s.Host + ":" + s.Owner + "/" + s.Repo + "#" + s.Tag

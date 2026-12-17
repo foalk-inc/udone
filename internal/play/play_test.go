@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestBuild_React(t *testing.T) {
-	resp := play.Build(t.Context(), play.Request{
+func TestBuilder_Build_React(t *testing.T) {
+	resp := new(play.Builder).Build(t.Context(), play.Request{
 		Framework: "react",
 		Files: map[string]string{
 			"main.tsx": `import { createRoot } from "react-dom/client";
@@ -35,8 +35,8 @@ createRoot(document.getElementById("root")!).render(<Hello name="udone" />);`,
 	assert.Contains(t, resp.ImportMap, `"/@udone/cjs/react.js"`)
 }
 
-func TestBuild_Preact(t *testing.T) {
-	resp := play.Build(t.Context(), play.Request{
+func TestBuilder_Build_Preact(t *testing.T) {
+	resp := new(play.Builder).Build(t.Context(), play.Request{
 		Framework: "preact",
 		Files: map[string]string{
 			"main.tsx": `import { render } from "preact";
@@ -52,8 +52,8 @@ render(<Msg />, document.getElementById("root")!);`,
 	assert.Contains(t, resp.HTML, `"preact":"https://cdn.jsdelivr.net/npm/preact@`)
 }
 
-func TestBuild_Solid(t *testing.T) {
-	resp := play.Build(t.Context(), play.Request{
+func TestBuilder_Build_Solid(t *testing.T) {
+	resp := new(play.Builder).Build(t.Context(), play.Request{
 		Framework: "solid",
 		Files: map[string]string{
 			"main.tsx":  `// raw tsx ignored when precompiled is supplied`,
@@ -75,9 +75,9 @@ render(() => msg, document.getElementById("root")!);`,
 	assert.Contains(t, resp.HTML, `integrity="sha384-`)
 }
 
-func TestBuild_Errors(t *testing.T) {
+func TestBuilder_Build_Errors(t *testing.T) {
 	t.Run("resolves .js import to .tsx source", func(t *testing.T) {
-		resp := play.Build(t.Context(), play.Request{
+		resp := new(play.Builder).Build(t.Context(), play.Request{
 			Framework: "react",
 			Files: map[string]string{
 				"main.tsx":     `import { TaskItem } from "./TaskItem.js"; export default TaskItem;`,
@@ -89,7 +89,7 @@ func TestBuild_Errors(t *testing.T) {
 	})
 
 	t.Run("syntax error", func(t *testing.T) {
-		resp := play.Build(t.Context(), play.Request{
+		resp := new(play.Builder).Build(t.Context(), play.Request{
 			Framework: "react",
 			Files:     map[string]string{"main.tsx": `export const x = <;`},
 		})
@@ -98,7 +98,7 @@ func TestBuild_Errors(t *testing.T) {
 	})
 
 	t.Run("missing relative import", func(t *testing.T) {
-		resp := play.Build(t.Context(), play.Request{
+		resp := new(play.Builder).Build(t.Context(), play.Request{
 			Framework: "preact",
 			Files:     map[string]string{"main.tsx": `import "./missing.tsx";`},
 		})
@@ -107,7 +107,7 @@ func TestBuild_Errors(t *testing.T) {
 	})
 
 	t.Run("missing entry", func(t *testing.T) {
-		resp := play.Build(t.Context(), play.Request{
+		resp := new(play.Builder).Build(t.Context(), play.Request{
 			Framework: "react",
 			Files:     map[string]string{"other.tsx": `export const a = 1;`},
 		})
@@ -116,7 +116,7 @@ func TestBuild_Errors(t *testing.T) {
 	})
 
 	t.Run("invalid framework", func(t *testing.T) {
-		resp := play.Build(t.Context(), play.Request{
+		resp := new(play.Builder).Build(t.Context(), play.Request{
 			Framework: "vue",
 			Files:     map[string]string{"main.tsx": `export const a = 1;`},
 		})
@@ -127,7 +127,7 @@ func TestBuild_Errors(t *testing.T) {
 	t.Run("cancelled context", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		resp := play.Build(ctx, play.Request{
+		resp := new(play.Builder).Build(ctx, play.Request{
 			Framework: "react",
 			Files:     map[string]string{"main.tsx": `export const a = 1;`},
 		})
@@ -135,7 +135,7 @@ func TestBuild_Errors(t *testing.T) {
 	})
 
 	t.Run("ignores relative import text in comments and strings", func(t *testing.T) {
-		resp := play.Build(t.Context(), play.Request{
+		resp := new(play.Builder).Build(t.Context(), play.Request{
 			Framework: "react",
 			Files: map[string]string{
 				"main.tsx": `// copied from "./missing.tsx"
@@ -151,7 +151,7 @@ export const tpl = ` + "`" + `import("./nope.js")` + "`" + `;`,
 
 	t.Run("rejects importing non-mappable package.json or index.html", func(t *testing.T) {
 		for _, target := range []string{"./package.json", "./index.html"} {
-			resp := play.Build(t.Context(), play.Request{
+			resp := new(play.Builder).Build(t.Context(), play.Request{
 				Framework: "react",
 				Files: map[string]string{
 					"index.html":   `<!doctype html><html><body><div id="root"></div><script type="module" src="/main.tsx"></script></body></html>`,
@@ -165,8 +165,8 @@ export const tpl = ` + "`" + `import("./nope.js")` + "`" + `;`,
 	})
 }
 
-func TestBuild_EscapesClosingTags(t *testing.T) {
-	resp := play.Build(t.Context(), play.Request{
+func TestBuilder_Build_EscapesClosingTags(t *testing.T) {
+	resp := new(play.Builder).Build(t.Context(), play.Request{
 		Framework: "preact",
 		Files: map[string]string{
 			"index.html":      `<!doctype html><html><head><!-- importmap --><link rel="stylesheet" href="/style.css"></head><body><div id="root"></div><script type="module" src="/main.tsx"></script></body></html>`,
@@ -182,8 +182,8 @@ func TestBuild_EscapesClosingTags(t *testing.T) {
 	assert.Contains(t, resp.HTML, `<\/style>`)
 }
 
-func TestBuild_NestedProjectWithIndexHTML(t *testing.T) {
-	resp := play.Build(t.Context(), play.Request{
+func TestBuilder_Build_NestedProjectWithIndexHTML(t *testing.T) {
+	resp := new(play.Builder).Build(t.Context(), play.Request{
 		Framework: "react",
 		Files: map[string]string{
 			"index.html": `<!doctype html>
@@ -237,9 +237,9 @@ func TestImportMapsMatchDemos(t *testing.T) {
 	}
 }
 
-func TestBuild_ResolverAndAssets(t *testing.T) {
+func TestBuilder_Build_ResolverAndAssets(t *testing.T) {
 	t.Run("nested template literals and regex literals do not confuse import rewriting", func(t *testing.T) {
-		resp := play.Build(t.Context(), play.Request{
+		resp := new(play.Builder).Build(t.Context(), play.Request{
 			Framework: "preact",
 			Files: map[string]string{
 				"main.tsx": `import { x } from "./dep";
@@ -255,7 +255,7 @@ console.log(x, re1, re2, tpl);`,
 	})
 
 	t.Run("resolves dotted stems, directory index, .mjs, and .jsx to .tsx", func(t *testing.T) {
-		resp := play.Build(t.Context(), play.Request{
+		resp := new(play.Builder).Build(t.Context(), play.Request{
 			Framework: "preact",
 			Files: map[string]string{
 				"main.tsx": `import { ping } from "./api.client";
@@ -277,7 +277,7 @@ console.log(ping, Box, util, Card);`,
 	})
 
 	t.Run("json import requires with type json", func(t *testing.T) {
-		bad := play.Build(t.Context(), play.Request{
+		bad := new(play.Builder).Build(t.Context(), play.Request{
 			Framework: "preact",
 			Files: map[string]string{
 				"main.tsx":  `import data from "./data.json"; console.log(data);`,
@@ -287,7 +287,7 @@ console.log(ping, Box, util, Card);`,
 		assert.False(t, bad.OK)
 		assert.Contains(t, bad.Error, `with { type: "json" }`)
 
-		good := play.Build(t.Context(), play.Request{
+		good := new(play.Builder).Build(t.Context(), play.Request{
 			Framework: "preact",
 			Files: map[string]string{
 				"main.tsx":  `import data from "./data.json" with { type: "json" }; console.log(data);`,
@@ -300,7 +300,7 @@ console.log(ping, Box, util, Card);`,
 	})
 
 	t.Run("css side-effect module, with type css, and unreferenced css", func(t *testing.T) {
-		resp := play.Build(t.Context(), play.Request{
+		resp := new(play.Builder).Build(t.Context(), play.Request{
 			Framework: "preact",
 			Files: map[string]string{
 				"main.tsx": `import "./extra.css";
@@ -319,7 +319,7 @@ console.log(sheet);`,
 	})
 
 	t.Run("css containing html markers does not break importmap injection", func(t *testing.T) {
-		resp := play.Build(t.Context(), play.Request{
+		resp := new(play.Builder).Build(t.Context(), play.Request{
 			Framework: "preact",
 			Files: map[string]string{
 				"index.html": `<!doctype html><html><head><!-- importmap --><link rel="stylesheet" href="/evil.css"></head><body><div id="root"></div><script type="module" src="/main.tsx"></script></body></html>`,
@@ -331,4 +331,41 @@ console.log(sheet);`,
 		assert.Contains(t, resp.HTML, `<script type="importmap">`)
 		assert.Contains(t, resp.HTML, `<style data-file="evil.css">/* </head> <!-- importmap --> */ body { color: #000; }</style></head>`)
 	})
+}
+
+func TestBuilder_Build_AfterEdit(t *testing.T) {
+	main := `import { createRoot } from "react-dom/client";
+import App from "./App";
+import "./style.css";
+createRoot(document.getElementById("root")!).render(<App />);`
+	app := `export default () => <h1>a</h1>;`
+	tests := map[string]struct {
+		before, after play.Request
+	}{
+		"one file edited": {
+			before: play.Request{Framework: "react", Files: map[string]string{"main.tsx": main, "App.tsx": app, "style.css": `h1 {}`}},
+			after:  play.Request{Framework: "react", Files: map[string]string{"main.tsx": main, "App.tsx": `export default () => <h1>b</h1>;`, "style.css": `h1 {}`}},
+		},
+		"an import of an unchanged file leads elsewhere": {
+			before: play.Request{Framework: "react", Files: map[string]string{"main.tsx": main, "App.tsx": app, "style.css": `h1 {}`}},
+			after:  play.Request{Framework: "react", Files: map[string]string{"main.tsx": main, "App/index.tsx": app, "style.css": `h1 {}`}},
+		},
+		"an import of an unchanged file is gone": {
+			before: play.Request{Framework: "react", Files: map[string]string{"main.tsx": main, "App.tsx": app, "style.css": `h1 {}`}},
+			after:  play.Request{Framework: "react", Files: map[string]string{"main.tsx": main, "style.css": `h1 {}`}},
+		},
+		"the framework changed": {
+			before: play.Request{Framework: "react", Files: map[string]string{"main.tsx": `export const a = <b />;`}},
+			after:  play.Request{Framework: "preact", Files: map[string]string{"main.tsx": `export const a = <b />;`}},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var b play.Builder
+			first := b.Build(t.Context(), tt.before)
+			require.True(t, first.OK, first.Error)
+			want := new(play.Builder).Build(t.Context(), tt.after)
+			assert.Equal(t, want, b.Build(t.Context(), tt.after))
+		})
+	}
 }

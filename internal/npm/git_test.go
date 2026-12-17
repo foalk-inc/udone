@@ -1,13 +1,14 @@
-package npm_test
+package npm
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/foalk-inc/udone/internal/npm"
 )
 
 const gitLock = `{
@@ -28,16 +29,18 @@ const gitLock = `{
 // A frozen resolve of a locked git dependency reads js.lock alone: no
 // source, no resolver, and the lock comes back as it was.
 func TestClient_Resolve_GitFrozen(t *testing.T) {
-	client := npm.NewClient("", nil, 0, "", slog.New(slog.DiscardHandler))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client := NewClient("", &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
 
-	packages, lock, err := client.Resolve(t.Context(), []string{"greet@github:acme/greet#v1.0.0"}, []byte(gitLock), true)
+	packages, lock, err := client.Resolve(ctx, []string{"greet@github:acme/greet#v1.0.0"}, []byte(gitLock), true)
 
 	require.NoError(t, err)
 	assert.Equal(t, gitLock, string(lock))
 	require.Len(t, packages, 1)
 	assert.Equal(t, "greet@1.0.0", packages[0].ID)
 	assert.Equal(t, "h1:caOGQlPuBmA1S7QfQgUJgrWodWlyO4CHE31rIRA23Ao=", packages[0].Dist.Integrity)
-	assert.True(t, npm.IsGit(packages[0]))
+	assert.True(t, IsGit(packages[0]))
 }
 
 func TestClient_Resolve_GitFrozenMismatch(t *testing.T) {
@@ -51,9 +54,11 @@ func TestClient_Resolve_GitFrozenMismatch(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			client := npm.NewClient("", nil, 0, "", slog.New(slog.DiscardHandler))
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			client := NewClient("", &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
 
-			_, _, err := client.Resolve(t.Context(), tt.reqs, []byte(gitLock), true)
+			_, _, err := client.Resolve(ctx, tt.reqs, []byte(gitLock), true)
 
 			assert.ErrorContains(t, err, tt.wantErr)
 		})
@@ -63,16 +68,18 @@ func TestClient_Resolve_GitFrozenMismatch(t *testing.T) {
 // Without EnableGit, which the "packages" experiment gives, a git dependency
 // that is not locked is an error that says so.
 func TestClient_Resolve_GitNotEnabled(t *testing.T) {
-	client := npm.NewClient("", nil, 0, "", slog.New(slog.DiscardHandler))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client := NewClient("", &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
 
-	_, _, err := client.Resolve(t.Context(), []string{"greet@github:acme/greet#v1.0.0"}, nil, false)
+	_, _, err := client.Resolve(ctx, []string{"greet@github:acme/greet#v1.0.0"}, nil, false)
 
 	assert.ErrorContains(t, err, "udone.experiments")
 }
 
 // TestClient_Resolve_GitFrozenWithStaleNPM ensures that removing the last npm
 // dependency from a project with a git dependency still fails frozen resolve
-// when js.lock has stale npm specifiers, while an empty npm lock succeeds in Go.
+// when js.lock has stale npm specifiers.
 func TestClient_Resolve_GitFrozenWithStaleNPM(t *testing.T) {
 	staleLock := `{
   "version": "5",
@@ -94,12 +101,12 @@ func TestClient_Resolve_GitFrozenWithStaleNPM(t *testing.T) {
   }
 }
 `
-	client := npm.NewClient("", nil, 0, "", slog.New(slog.DiscardHandler))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	errAsked := errors.New("asked the resolver")
+	client := NewClient("", &fakeResolver{err: errAsked}, 0, "", slog.New(slog.DiscardHandler))
 
-	// With resolver=nil, lockAnswer rejects the stale npm specifier and falls
-	// through to c.resolver.Resolve, panicking or failing instead of silently
-	// succeeding. Check that it does not return nil error.
-	assert.Panics(t, func() {
-		_, _, _ = client.Resolve(t.Context(), []string{"greet@github:acme/greet#v1.0.0"}, []byte(staleLock), true)
-	}, "stale npm specifier must not bypass resolveNPM")
+	_, _, err := client.Resolve(ctx, []string{"greet@github:acme/greet#v1.0.0"}, []byte(staleLock), true)
+
+	assert.ErrorIs(t, err, errAsked)
 }
