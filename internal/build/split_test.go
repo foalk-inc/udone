@@ -531,3 +531,30 @@ func TestBuild_Split_RecordWithoutLazy(t *testing.T) {
 	_, main := readHashed(t, out, "src/main.js")
 	assert.Contains(t, main, `__udoneLoad([],["@solidjs/web"],[]),import("@udone/chunk/src/Lazy.js")`)
 }
+
+// A style sheet the page's modules load by import() is linked from
+// index.html when the page is split too, as when it is one file: the
+// import() is already applied.
+func TestBuild_Split_DynamicSheet(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":    testPage,
+		"src/main.tsx":  `import("./late.css"); console.log(() => import("./Lazy.ts"));`,
+		"src/Lazy.ts":   `import("./later.css"); console.log("lazy");`,
+		"src/late.css":  `i { color: green }`,
+		"src/later.css": `b { color: blue }`,
+	})
+	out := filepath.Join(app, "dist")
+	made, err := importmap.Read(filepath.Join(app, "js.importmap.json"))
+	require.NoError(t, err)
+
+	require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, made.Lock, made.Plugins))
+
+	_, lazy := readHashed(t, out, "src/Lazy.js")
+	assert.Contains(t, lazy, `"lazy"`, "the page is split")
+	page, err := os.ReadFile(filepath.Join(out, "index.html"))
+	require.NoError(t, err)
+	assert.Contains(t, string(page), `href="./src/late.`)
+	assert.Regexp(t, `"\./later\.[0-9a-f]{8}\.css"`, lazy, "a route's, by the route")
+}
