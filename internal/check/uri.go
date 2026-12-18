@@ -5,9 +5,8 @@ import (
 	stdjson "encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
-	"strconv"
+	stdpath "path"
 	"strings"
 
 	"github.com/foalk-inc/udone/internal/tsgo/json"
@@ -15,45 +14,40 @@ import (
 	"github.com/foalk-inc/udone/internal/tsgo/lsp/lsproto"
 )
 
-// uriRemap maps the app's virtual node_modules, which the compiler sees, to
-// the lock's package tree in the cache, where the files are, and back. An
-// editor opens the files the server points it at, so a URI of a package's
-// file goes out as the cache's and comes back as the virtual one.
-type uriRemap struct {
-	app, tree string // paths with slashes
-	foldCase  bool
+// uriRewrite rewrites the URIs of local files in protocol messages between
+// the app's node_modules, which the compiler sees, and the lock's package
+// tree in the cache, where the files are. An editor opens the files the
+// server points it at, so a URI of a package's file goes out as the tree's
+// and comes back as the one in node_modules.
+type uriRewrite struct {
+	// find is the path that a path stands for, or the path itself.
+	find func(string) string
+	// needle is in every message with a path that find maps, or empty when
+	// any message may have one.
+	needle string
+	fold   bool // file names are compared case-insensitively
 }
 
-func (r *uriRemap) replace(path, from, to string) (string, bool) {
-	if path == "" || from == "" || to == "" {
-		return "", false
+// outwardRewrite is the rewrite of the server's messages to the editor: from
+// the app's node_modules, as o sees it, to the package tree.
+func outwardRewrite(o *overlay) *uriRewrite {
+	return &uriRewrite{find: o.real, needle: "node_modules", fold: !o.UseCaseSensitiveFileNames()}
+}
+
+// inwardRewrite is the rewrite of the editor's messages to the server: from
+// the package tree back to the app's node_modules, as o sees it. The needle
+// is the tree's last name, which a URI has as it is unless it has characters
+// a URI escapes.
+func inwardRewrite(o *overlay) *uriRewrite {
+	needle := stdpath.Base(o.tree)
+	if url.PathEscape(needle) != needle {
+		needle = ""
 	}
-	if r.same(path, from) {
-		return to, true
-	}
-	if len(path) > len(from) && path[len(from)] == '/' && r.same(path[:len(from)], from) {
-		return to + path[len(from):], true
-	}
-	return "", false
+	return &uriRewrite{find: o.virtual, needle: needle, fold: !o.UseCaseSensitiveFileNames()}
 }
 
-func (r *uriRemap) same(a, b string) bool {
-	if r.foldCase {
-		return strings.EqualFold(a, b)
-	}
-	return a == b
-}
-
-func (r *uriRemap) outward(path string) (string, bool) {
-	return r.replace(path, r.app+"/node_modules", r.tree)
-}
-
-func (r *uriRemap) inward(path string) (string, bool) {
-	return r.replace(path, r.tree, r.app+"/node_modules")
-}
-
-// uri rewrites a local file URI whose file is found by find.
-func (r *uriRemap) uri(s string, find func(string) (string, bool)) string {
+// uri is s with its path mapped by find, if it is the URI of a local file.
+func (r *uriRewrite) uri(s string) string {
 	u, err := url.Parse(s)
 	if err != nil || !strings.EqualFold(u.Scheme, "file") || u.Host != "" {
 		return s
@@ -62,8 +56,8 @@ func (r *uriRemap) uri(s string, find func(string) (string, bool)) string {
 	if rest, ok := strings.CutPrefix(path, "/"); ok && len(rest) >= 2 && isLetter(rest[0]) && rest[1] == ':' {
 		path = rest // /C:/... is C:/... on Windows
 	}
-	to, ok := find(path)
-	if !ok {
+	to := r.find(path)
+	if to == path {
 		return s
 	}
 	if len(to) >= 2 && isLetter(to[0]) && to[1] == ':' {
@@ -72,10 +66,12 @@ func (r *uriRemap) uri(s string, find func(string) (string, bool)) string {
 	return "file://" + escapedPath(to)
 }
 
+// isLetter reports whether b is an ASCII letter, as a drive is named.
 func isLetter(b byte) bool {
 	return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
 }
 
+// escapedPath is path as a URI writes it.
 func escapedPath(path string) string {
 	return (&url.URL{Path: path}).EscapedPath()
 }
@@ -98,8 +94,11 @@ var uriKeyedMaps = map[string]bool{
 	"relatedDocuments": true, // diagnostic reports
 }
 
-func (r *uriRemap) rewriteJSON(data []byte, find func(string) (string, bool)) []byte {
-	if len(data) == 0 {
+// rewriteJSON is the message data with its URIs rewritten, or data itself
+// when none changes. A message without the needle is not decoded at all:
+// most, such as a keystroke's, have no URI to rewrite.
+func (r *uriRewrite) rewriteJSON(data []byte) []byte {
+	if len(data) == 0 || !r.mayHave(data) {
 		return data
 	}
 	dec := stdjson.NewDecoder(bytes.NewReader(data))
@@ -108,7 +107,7 @@ func (r *uriRemap) rewriteJSON(data []byte, find func(string) (string, bool)) []
 	if err := dec.Decode(&v); err != nil {
 		return data // let the message's unmarshal report it
 	}
-	nv, changed := r.rewriteValue(v, find)
+	nv, changed := r.rewriteValue(v)
 	if !changed {
 		return data
 	}
@@ -121,14 +120,33 @@ func (r *uriRemap) rewriteJSON(data []byte, find func(string) (string, bool)) []
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 }
 
-func (r *uriRemap) rewriteValue(v any, find func(string) (string, bool)) (any, bool) {
+// mayHave reports whether data has the needle, as file names are compared.
+func (r *uriRewrite) mayHave(data []byte) bool {
+	if r.needle == "" {
+		return true
+	}
+	needle := []byte(r.needle)
+	if !r.fold {
+		return bytes.Contains(data, needle)
+	}
+	for i := 0; i+len(needle) <= len(data); i++ {
+		if bytes.EqualFold(data[i:i+len(needle)], needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// rewriteValue is v, decoded JSON, with its URIs rewritten, and whether any
+// was.
+func (r *uriRewrite) rewriteValue(v any) (any, bool) {
 	switch x := v.(type) {
 	case map[string]any:
 		changed := false
 		for k, val := range x {
 			if uriKeys[k] {
 				if s, ok := val.(string); ok {
-					if ns := r.uri(s, find); ns != s {
+					if ns := r.uri(s); ns != s {
 						x[k] = ns
 						changed = true
 					}
@@ -137,15 +155,14 @@ func (r *uriRemap) rewriteValue(v any, find func(string) (string, bool)) (any, b
 			}
 			if uriKeyedMaps[k] {
 				if m, ok := val.(map[string]any); ok {
-					nm, c := r.rewriteURIMap(m, find)
-					if c {
+					if nm, c := r.rewriteURIMap(m); c {
 						x[k] = nm
 						changed = true
 					}
 					continue
 				}
 			}
-			if nv, c := r.rewriteValue(val, find); c {
+			if nv, c := r.rewriteValue(val); c {
 				x[k] = nv
 				changed = true
 			}
@@ -154,7 +171,7 @@ func (r *uriRemap) rewriteValue(v any, find func(string) (string, bool)) (any, b
 	case []any:
 		changed := false
 		for i, val := range x {
-			if nv, c := r.rewriteValue(val, find); c {
+			if nv, c := r.rewriteValue(val); c {
 				x[i] = nv
 				changed = true
 			}
@@ -164,15 +181,17 @@ func (r *uriRemap) rewriteValue(v any, find func(string) (string, bool)) (any, b
 	return v, false
 }
 
-func (r *uriRemap) rewriteURIMap(m map[string]any, find func(string) (string, bool)) (map[string]any, bool) {
+// rewriteURIMap is m, an object keyed by URIs, with its keys and values
+// rewritten, and whether any was.
+func (r *uriRewrite) rewriteURIMap(m map[string]any) (map[string]any, bool) {
 	out := make(map[string]any, len(m))
 	changed := false
 	for k, val := range m {
-		nk := r.uri(k, find)
+		nk := r.uri(k)
 		if nk != k {
 			changed = true
 		}
-		if nv, c := r.rewriteValue(val, find); c {
+		if nv, c := r.rewriteValue(val); c {
 			val = nv
 			changed = true
 		}
@@ -185,20 +204,23 @@ func (r *uriRemap) rewriteURIMap(m map[string]any, find func(string) (string, bo
 }
 
 // remapReader reads protocol messages, mapping URIs from the editor back to
-// the app's virtual node_modules.
+// the app's node_modules.
 type remapReader struct {
-	r     *lsproto.BaseReader
-	remap *uriRemap
+	r       *lsproto.BaseReader
+	rewrite *uriRewrite
 }
 
 var _ lsp.Reader = (*remapReader)(nil)
 
+// Read reads the next message. It is a copy of the Read of lsp.ToReader's
+// reader, which is not exported, with the message's URIs rewritten before it
+// is unmarshaled.
 func (r *remapReader) Read() (*lsproto.Message, error) {
 	data, err := r.r.Read()
 	if err != nil {
 		return nil, err
 	}
-	data = r.remap.rewriteJSON(data, r.remap.inward)
+	data = r.rewrite.rewriteJSON(data)
 	req := &lsproto.Message{}
 	if err := json.Unmarshal(data, req); err != nil {
 		if errors.Is(err, lsproto.ErrorCodeInvalidParams) {
@@ -209,60 +231,24 @@ func (r *remapReader) Read() (*lsproto.Message, error) {
 	return req, nil
 }
 
-// remapWriter receives the server's framed messages and maps the URIs of the
-// app's virtual node_modules to the cache tree before they go out.
+// remapWriter writes protocol messages, mapping the URIs of the app's
+// node_modules to the package tree before they go out.
 type remapWriter struct {
-	w     io.Writer
-	remap *uriRemap
-	buf   []byte
+	w *lsproto.BaseWriter
+	// plain is lsp.ToWriter's writer, for a message that does not marshal:
+	// it fails with the error the server answers such a response with, which
+	// is not exported.
+	plain   lsp.Writer
+	rewrite *uriRewrite
 }
 
-var _ io.Writer = (*remapWriter)(nil)
+var _ lsp.Writer = (*remapWriter)(nil)
 
-func (w *remapWriter) Write(p []byte) (int, error) {
-	w.buf = append(w.buf, p...)
-	for {
-		headerEnd := bytes.Index(w.buf, []byte("\r\n\r\n"))
-		if headerEnd < 0 {
-			break
-		}
-		length, err := contentLength(w.buf[:headerEnd])
-		if err != nil {
-			return 0, err
-		}
-		frameEnd := headerEnd + 4 + length
-		if len(w.buf) < frameEnd {
-			break
-		}
-		body := w.buf[headerEnd+4 : frameEnd]
-		out := w.remap.rewriteJSON(body, w.remap.outward)
-		if bytes.Equal(out, body) {
-			if _, err := w.w.Write(w.buf[:frameEnd]); err != nil {
-				return 0, err
-			}
-		} else {
-			if _, err := io.WriteString(w.w, fmt.Sprintf("Content-Length: %d\r\n\r\n", len(out))); err != nil {
-				return 0, err
-			}
-			if _, err := w.w.Write(out); err != nil {
-				return 0, err
-			}
-		}
-		n := copy(w.buf, w.buf[frameEnd:])
-		w.buf = w.buf[:n]
+// Write writes msg, with its URIs rewritten.
+func (w *remapWriter) Write(msg *lsproto.Message) error {
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return w.plain.Write(msg)
 	}
-	return len(p), nil
-}
-
-func contentLength(header []byte) (int, error) {
-	for _, line := range bytes.Split(header, []byte("\r\n")) {
-		if key, value, ok := bytes.Cut(line, []byte(":")); ok && bytes.EqualFold(bytes.TrimSpace(key), []byte("Content-Length")) {
-			length, err := strconv.Atoi(string(bytes.TrimSpace(value)))
-			if err != nil {
-				return 0, fmt.Errorf("invalid Content-Length: %w", err)
-			}
-			return length, nil
-		}
-	}
-	return 0, errors.New("message has no Content-Length")
+	return w.w.Write(w.rewrite.rewriteJSON(data))
 }
