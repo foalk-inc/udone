@@ -18,10 +18,6 @@
   --chart-track: #1b1b1b;
   --chart-grid: rgb(255 255 255 / 0.08);
   --chart-range: rgb(255 255 255 / 0.75);
-  --chart-seg-1: #8ab4f8;
-  --chart-seg-2: #f28b82;
-  --chart-seg-3: #c58af9;
-  --chart-seg-4: #f7d777;
   --radius: 10px;
   --space-1: 0.25rem;
   --space-2: 0.5rem;
@@ -53,11 +49,7 @@
     --chart-track: #efefef;
     --chart-grid: rgb(0 0 0 / 0.08);
     --chart-range: rgb(0 0 0 / 0.7);
-    --chart-seg-1: #2563eb;
-    --chart-seg-2: #dc2626;
-    --chart-seg-3: #7c3aed;
-    --chart-seg-4: #c99212;
-  }
+          }
 }
 
 /* ---------- Base ---------- */
@@ -424,18 +416,6 @@ td:first-child {
 }
 
 /* ---------- Benchmark charts ---------- */
-.chart-grid {
-  display: grid;
-  gap: var(--space-3);
-  margin: var(--space-3) 0 var(--space-4);
-}
-
-@media (min-width: 42rem) {
-  .chart-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 .chart-card {
   margin: var(--space-3) 0 var(--space-4);
   padding: var(--space-3);
@@ -443,10 +423,6 @@ td:first-child {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   container-type: inline-size;
-}
-
-.chart-grid .chart-card {
-  margin: 0;
 }
 
 .chart-head {
@@ -685,11 +661,6 @@ td:first-child {
   height: 0.55rem;
 }
 
-.chart-track-stacked {
-  display: flex;
-  gap: 1px;
-}
-
 .chart-bar {
   height: 100%;
   min-width: 4px;
@@ -712,54 +683,14 @@ td:first-child {
   background: var(--chart-udone-alt);
 }
 
-.chart-seg {
-  height: 100%;
-  min-width: 2px;
-}
-
-.chart-seg:first-child {
-  border-top-left-radius: 999px;
-  border-bottom-left-radius: 999px;
-}
-
-.chart-seg:last-child {
-  border-top-right-radius: 999px;
-  border-bottom-right-radius: 999px;
-}
-
-.chart-badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin: var(--space-3) 0 var(--space-4);
-}
-
-.chart-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0.35rem 0.7rem;
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  font-size: 0.85rem;
-}
-
-.chart-badge.is-udone {
-  border-color: var(--chart-udone);
-}
-
-.chart-badge-label {
-  color: var(--text-dim);
-}
-
-.chart-badge.is-udone .chart-badge-label {
-  color: var(--text);
-  font-weight: 600;
-}
-
-.chart-badge-value {
-  color: var(--text);
+/* A second series in rows of one tool: its color, striped with the track's. */
+.chart-bar.is-striped,
+.chart-swatch.is-striped {
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 3px,
+    var(--chart-track) 3px 5px
+  );
 }
 
 @media (max-width: 30rem) {

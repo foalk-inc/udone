@@ -38,113 +38,109 @@ interface PlaygroundReportValues {
 export type PlaygroundReport = PlaygroundReportValues & Ranges<PlaygroundReportValues>;
 
 export const playground: PlaygroundReport = {
-  "date": "2026-12-17",
-  "commit": "bb6e334",
-  "browser": "Chrome/158.0.8127.88",
+  "date": "2026-12-18",
+  "commit": "204cae0",
+  "browser": "Chrome/159.0.8154.58",
   "machine": "linux/amd64, 4 cpus",
   "runs": 5,
   "edits": 5,
   "replicas": [
     {
       "replica": 1,
-      "run": 50125610896,
+      "run": 50217813345,
       "attempt": 1,
-      "runner": "GitHub Actions 1000001282",
-      "cpu": "AMD EPYC 7763 64-Core Processor"
+      "runner": "GitHub Actions 1000001758",
+      "cpu": "AMD EPYC 9V45 96-Core Processor"
     },
     {
       "replica": 2,
-      "run": 50125610896,
+      "run": 50217813345,
       "attempt": 1,
-      "runner": "GitHub Actions 1000001283",
-      "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz"
+      "runner": "GitHub Actions 1000001759",
+      "cpu": "AMD EPYC 7763 64-Core Processor"
     },
     {
       "replica": 3,
-      "run": 50125610896,
+      "run": 50217813345,
       "attempt": 1,
-      "runner": "GitHub Actions 1000001284",
-      "cpu": "AMD EPYC 9V74 80-Core Processor"
+      "runner": "GitHub Actions 1000001757",
+      "cpu": "AMD EPYC 9V45 96-Core Processor"
     }
   ],
-  "timestamp": "2026-12-17T19:29:52Z",
-  "runUrl": "https://github.com/udone-dev/udone/actions/runs/50125610896",
+  "timestamp": "2026-12-18T04:35:50Z",
+  "runUrl": "https://github.com/udone-dev/udone/actions/runs/50217813345",
   "engines": [
     {
       "name": "udone",
       "coop_coep_required": false,
       "cold_ms": {
-        "median": 1079.7,
+        "median": 714.1,
         "medianRange": [
-          1002.7,
-          1113.7
+          665,
+          1062.8
         ],
-        "min": 1048.2,
+        "min": 709.1,
         "minRange": [
-          952.3,
-          1093.1
+          642.3,
+          1017.9
         ],
-        "max": 1173.1,
+        "max": 854.5,
         "maxRange": [
-          1018.7,
-          1221.1
+          680.7,
+          1263.5
         ]
       },
       "warm_ms": {
-        "median": 813,
+        "median": 570.7,
         "medianRange": [
-          759.1,
-          836.6
+          492,
+          799.2
         ],
-        "min": 797.8,
+        "min": 548,
         "minRange": [
-          724.9,
-          799.6
+          463.1,
+          794.1
         ],
-        "max": 846.6,
+        "max": 572.5,
         "maxRange": [
-          791.7,
-          855.2
+          506,
+          937.6
         ]
       },
       "edit_ms": {
-        "median": 231.4,
+        "median": 51.4,
         "medianRange": [
-          219.9,
-          238.2
+          46.2,
+          59.3
         ],
-        "min": 145.6,
+        "min": 17.1,
         "minRange": [
-          135.8,
-          150.5
+          12.2,
+          20.2
         ],
-        "max": 327.2,
+        "max": 77.4,
         "maxRange": [
-          287.9,
-          340.5
+          58.4,
+          84.5
         ]
       },
       "requests": {
-        "median": 31,
-        "medianRange": [
-          31,
-          32
-        ],
-        "min": 25,
+        "median": 40,
+        "min": 39,
         "minRange": [
-          25,
-          31
+          38,
+          40
         ],
-        "max": 33,
+        "max": 41,
         "maxRange": [
-          32,
-          33
+          40,
+          41
         ]
       },
       "transfer_mb": {
-        "median": 4.3,
-        "min": 4.3,
-        "max": 4.3
+        "median": 4.4,
+        "min": 4.4,
+        "max": 4.4
       },
       "js_heap_mb": {
         "median": 1,
@@ -156,68 +152,68 @@ export const playground: PlaygroundReport = {
       "name": "udone-solid",
       "coop_coep_required": false,
       "cold_ms": {
-        "median": 1159.5,
+        "median": 850.4,
         "medianRange": [
-          1124.1,
-          1192.2
+          760.4,
+          1166.5
         ],
-        "min": 1142.5,
+        "min": 818.6,
         "minRange": [
-          1060.3,
-          1168.7
+          740.1,
+          1145.7
         ],
-        "max": 1253.7,
+        "max": 966.2,
         "maxRange": [
-          1203.1,
-          1468
+          840.5,
+          1346.5
         ]
       },
       "warm_ms": {
-        "median": 808.3,
+        "median": 608.2,
         "medianRange": [
-          745.2,
-          816.5
+          533.6,
+          888.5
         ],
-        "min": 772.6,
+        "min": 586,
         "minRange": [
-          744,
-          786.5
+          514,
+          831
         ],
-        "max": 818.3,
+        "max": 655,
         "maxRange": [
-          772.7,
-          827.9
+          593.3,
+          1701.5
         ]
       },
       "edit_ms": {
-        "median": 176.6,
+        "median": 45,
         "medianRange": [
-          172.7,
-          177.8
+          27.2,
+          52.1
         ],
-        "min": 121.4,
+        "min": 14,
         "minRange": [
-          120.9,
-          133.2
+          11.6,
+          18.5
         ],
-        "max": 249.2,
+        "max": 67.6,
         "maxRange": [
-          205.4,
-          262.9
+          55.5,
+          72
         ]
       },
       "requests": {
-        "median": 55,
+        "median": 18,
         "medianRange": [
-          55,
-          56
+          17,
+          18
         ],
-        "min": 53,
+        "min": 17,
         "minRange": [
-          52,
-          55
+          16,
+          18
         ],
-        "max": 56
+        "max": 18
       },
       "transfer_mb": {
         "median": 5.8,
@@ -234,140 +230,152 @@ export const playground: PlaygroundReport = {
       "name": "webcontainer",
       "coop_coep_required": true,
       "cold_ms": {
-        "median": 13067.1,
+        "median": 8690.3,
         "medianRange": [
-          12462.7,
-          13249.5
+          7975.1,
+          11426.8
         ],
-        "min": 12866.4,
+        "min": 8455.9,
         "minRange": [
-          12202.4,
-          12950
+          7669.1,
+          11245
         ],
-        "max": 15652.7,
+        "max": 11040.1,
         "maxRange": [
-          15080,
-          16337
+          10905.8,
+          14068.3
         ]
       },
       "warm_ms": {
-        "median": 11756.9,
+        "median": 7576.9,
         "medianRange": [
-          11485.6,
-          11836.9
+          6690.3,
+          10511.7
         ],
-        "min": 11592.7,
+        "min": 7277.8,
         "minRange": [
-          11331.2,
-          11658.8
+          6653.4,
+          10477.3
         ],
-        "max": 12033.3,
+        "max": 8361.7,
         "maxRange": [
-          11555,
-          12556.9
+          6964.8,
+          10682.7
         ]
       },
       "edit_ms": {
-        "median": 140.3,
+        "median": 103.6,
         "medianRange": [
-          109.9,
-          141.8
+          99.4,
+          108.6
         ],
-        "min": 106.7,
+        "min": 98.9,
         "minRange": [
-          103.4,
-          107.2
+          96.8,
+          103.4
         ],
-        "max": 186.4,
+        "max": 176.5,
         "maxRange": [
-          177,
-          189.7
+          140.2,
+          183.4
         ]
       },
       "requests": {
-        "median": 259,
+        "median": 258,
         "medianRange": [
-          259,
+          258,
           260
         ],
-        "min": 258,
+        "min": 256,
         "minRange": [
-          257,
-          259
+          253,
+          257
         ],
-        "max": 260
+        "max": 260,
+        "maxRange": [
+          260,
+          261
+        ]
       },
       "transfer_mb": {
-        "median": 25.5,
-        "medianRange": [
-          25.5,
-          26.2
-        ],
+        "median": 26.2,
         "min": 25.5,
         "minRange": [
           25.5,
-          26.2
+          26.1
         ],
         "max": 26.2
       },
       "js_heap_mb": {
-        "median": 1.3,
-        "min": 1.3,
-        "max": 1.4
+        "median": 1.2,
+        "medianRange": [
+          1.2,
+          1.3
+        ],
+        "min": 1.2,
+        "minRange": [
+          1.2,
+          1.3
+        ],
+        "max": 1.3,
+        "maxRange": [
+          1.3,
+          1.4
+        ]
       }
     },
     {
       "name": "sandpack",
       "coop_coep_required": false,
       "cold_ms": {
-        "median": 1372,
+        "median": 948.1,
         "medianRange": [
-          1292.7,
-          1411.3
+          811.4,
+          1121.9
         ],
-        "min": 1258.4,
+        "min": 866.8,
         "minRange": [
-          1152.4,
-          1267.5
+          783.6,
+          1040.9
         ],
-        "max": 1556.6,
+        "max": 1095.1,
         "maxRange": [
-          1520.3,
-          1602.8
+          1019.3,
+          2032.5
         ]
       },
       "warm_ms": {
-        "median": 741.9,
+        "median": 494,
         "medianRange": [
-          724.6,
-          749.6
+          443.2,
+          695.6
         ],
-        "min": 719.1,
+        "min": 487.5,
         "minRange": [
-          711.2,
-          727.3
+          425.7,
+          680.3
         ],
-        "max": 754.6,
+        "max": 497.7,
         "maxRange": [
-          735.9,
-          758.2
+          447.3,
+          706.5
         ]
       },
       "edit_ms": {
-        "median": 66.9,
+        "median": 64.8,
         "medianRange": [
-          66.6,
-          67.1
+          63.7,
+          66.4
         ],
-        "min": 65.9,
+        "min": 63.9,
         "minRange": [
-          65.7,
-          66.1
+          63.1,
+          65.5
         ],
-        "max": 70.4,
+        "max": 67.4,
         "maxRange": [
-          68.7,
-          71.1
+          65.3,
+          71.2
         ]
       },
       "requests": {
@@ -382,12 +390,12 @@ export const playground: PlaygroundReport = {
       },
       "js_heap_mb": {
         "median": 1.6,
-        "medianRange": [
+        "min": 1.6,
+        "max": 1.6,
+        "maxRange": [
           1.6,
           1.7
-        ],
-        "min": 1.6,
-        "max": 1.7
+        ]
       }
     }
   ]
