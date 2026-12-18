@@ -114,32 +114,21 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 			return nil, nil, err
 		}
 	}
-	// The packages are shaken with what the app's scripts take of them once
-	// both are ready.
-	var shaking sync.WaitGroup
-	var shakeErr error
-	if bundleErr == nil {
-		var app [][]byte
-		for _, name := range slices.Sorted(maps.Keys(scripts.files)) {
-			app = append(app, []byte(scripts.files[name]))
-		}
-		shaking.Go(func() {
-			if minifying.Wait(); hostErr == nil {
-				shakeErr = hosted.shake(app)
-			}
-		})
-	}
-	defer shaking.Wait()
 	cc.keep()
 	if bundleErr != nil {
 		return nil, nil, bundleErr
 	}
-	shaking.Wait()
+	minifying.Wait()
 	if hostErr != nil {
 		return nil, nil, hostErr
 	}
-	if shakeErr != nil {
-		return nil, nil, shakeErr
+	// The packages are shaken with what the app's scripts take of them.
+	var appScripts [][]byte
+	for _, name := range slices.Sorted(maps.Keys(scripts.files)) {
+		appScripts = append(appScripts, []byte(scripts.files[name]))
+	}
+	if err := hosted.shake(appScripts); err != nil {
+		return nil, nil, err
 	}
 	// Only a build that got this far replaces the last one.
 	if err := clearOut(givenApp, givenOut); err != nil {
