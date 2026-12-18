@@ -23,7 +23,6 @@ import (
 	"github.com/foalk-inc/udone/internal/jsx"
 	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/reach"
-	"github.com/foalk-inc/udone/internal/viteenv"
 )
 
 // appEntry is the output, relative to the output directory and without .js,
@@ -169,7 +168,7 @@ func (b *bundled) covers(appDir string, made *importmap.Map) bool {
 // names the files it resolves by their real path.
 //
 // bundle writes nothing; bundled.write does.
-func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, entries []string) (*bundled, error) {
+func bundle(ctx context.Context, c compiler, env rewriter, appDir, outDir string, entries []string) (*bundled, error) {
 	locals, err := localpkg.Read(appDir)
 	if err != nil {
 		return nil, err
@@ -262,7 +261,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 // it may rewrite. A local package gives the bundle its modules only: its
 // style sheets reach the page through an app sheet's @import of them, and
 // its assets are not supported yet.
-func appModules(ctx context.Context, c compiler, loads bool, env viteenv.Env, appDir string, locals []localpkg.Package, entries []string, made *bundled) api.Plugin {
+func appModules(ctx context.Context, c compiler, loads bool, env rewriter, appDir string, locals []localpkg.Package, entries []string, made *bundled) api.Plugin {
 	var mu sync.Mutex
 	return api.Plugin{Name: "app", Setup: func(b api.PluginBuild) {
 		resolve := compat.Resolver(b, appDir)

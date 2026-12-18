@@ -24,6 +24,7 @@ import (
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/testapi"
 	"github.com/foalk-inc/udone/internal/viteenv"
+	"github.com/foalk-inc/udone/internal/viteglob"
 
 	"github.com/foalk-inc/udone/internal/tsgo/ast"
 	"github.com/foalk-inc/udone/internal/tsgo/bundled"
@@ -202,6 +203,12 @@ func envTypes(plugins []string) string {
 	if slices.Contains(plugins, viteenv.Plugin) {
 		b.WriteString("interface ImportMetaEnv {\n\treadonly MODE: string;\n\treadonly DEV: boolean;\n\treadonly PROD: boolean;\n\treadonly SSR: boolean;\n\treadonly BASE_URL: string;\n\treadonly [key: string]: any;\n}\n")
 		b.WriteString("interface ImportMeta {\n\treadonly env: ImportMetaEnv;\n}\n")
+	}
+	if slices.Contains(plugins, viteglob.Plugin) {
+		// A file's text or URL is a string; a module is what the call says it is.
+		b.WriteString("interface ImportMeta {\n" +
+			"\tglob(pattern: string | readonly string[], options: { eager: true; query: \"?raw\" | \"?url\"; import: \"default\" }): Record<string, string>;\n" +
+			"\tglob<T = unknown>(pattern: string | readonly string[], options: { eager: true; query?: \"?raw\" | \"?url\"; import?: string }): Record<string, T>;\n}\n")
 	}
 	return b.String()
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/foalk-inc/udone/internal/reach"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/viteenv"
+	"github.com/foalk-inc/udone/internal/viteglob"
 	"github.com/tdewolff/parse/v2"
 	htmllex "github.com/tdewolff/parse/v2/html"
 )
@@ -106,7 +107,8 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	// the app's modules to check the record, but for when it cannot tell, or
 	// fails: then the walk's error comes first, as it would without the
 	// bundle, and nothing is written before the record is checked.
-	env, envErr := viteenv.New(plugins, appDir, "production")
+	viteEnv, envErr := viteenv.New(plugins, appDir, "production")
+	env := rewriter{env: viteEnv, glob: viteglob.New(plugins), app: os.DirFS(appDir)}
 	var scripts *bundled
 	bundleErr := envErr
 	if envErr == nil {
@@ -191,7 +193,7 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if err != nil {
 		return nil, nil, err
 	}
-	return slices.Concat(links, env.Unset(), unjoined), leftOut, nil
+	return slices.Concat(links, env.env.Unset(), unjoined), leftOut, nil
 }
 
 // pageLinks checks the links by which index.html loads files of the app
@@ -356,7 +358,7 @@ func ownPath(path string) string {
 // It returns what it left out at the top of the app, a directory with a
 // trailing /, but for what udone and the tools before it read
 // (compat.HiddenAppPath): the user may have meant the page to have it.
-func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports, joinSheet func(name string, css []byte) ([]byte, error), joiner sheetJoiner) ([]string, error) {
+func copyApp(ctx context.Context, styles styleCompiler, env rewriter, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports, joinSheet func(name string, css []byte) ([]byte, error), joiner sheetJoiner) ([]string, error) {
 	c := &copier{
 		ctx: ctx, styles: styles, env: env, sheetImports: sheetImports, joinSheet: joinSheet, joiner: joiner, appDir: appDir, outDir: outDir, app: os.DirFS(appDir),
 		written: map[string]string{}, reserved: map[string]string{}, done: map[string]copied{},
@@ -398,7 +400,7 @@ func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir,
 type copier struct {
 	ctx    context.Context
 	styles styleCompiler
-	env    viteenv.Env
+	env    rewriter
 	// sheetImports points a sheet's @imports of packages' sheets at their files.
 	sheetImports func(name string, css []byte) ([]byte, error)
 	// joinSheet gives a plain sheet, which holds css, with the sheets it

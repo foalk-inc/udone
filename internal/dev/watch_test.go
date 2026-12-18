@@ -295,3 +295,64 @@ func runFor(tb testing.TB, s *sources, edit func()) (string, time.Duration) {
 		return "", 0
 	}
 }
+
+func TestSources_Run_Globbed(t *testing.T) {
+	tests := map[string]struct {
+		change func(t *testing.T, dir string)
+		want   string
+	}{
+		"a matched file changes": {
+			change: func(t *testing.T, dir string) {
+				write(t, filepath.Join(dir, "content", "posts", "a.md"), "# A, again\n")
+			},
+			want: "content/posts/a.md",
+		},
+		"a file comes that the glob matches": {
+			change: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "content", "posts", "b.md"), "# B\n") },
+			want:   "content/posts/b.md",
+		},
+		"a matched file goes": {
+			change: func(t *testing.T, dir string) {
+				require.NoError(t, os.Remove(filepath.Join(dir, "content", "posts", "a.md")))
+			},
+			want: "content/posts/a.md",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := testApp(t)
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, "content", "posts"), 0o755))
+			write(t, filepath.Join(dir, "content", "posts", "a.md"), "# A\n")
+			// Polling only, so that the test does not wait on notifications.
+			s := &sources{dir: dir, fsys: os.DirFS(dir), log: slog.New(slog.DiscardHandler), modified: map[string]stamp{}, watched: map[string]bool{},
+				globs: func() []string { return []string{"content/posts/*.md"} }}
+			s.scan(nil)
+
+			got, _ := runFor(t, s, func() { tt.change(t, dir) })
+
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestSources_ScanGlobs_Skips(t *testing.T) {
+	dir := testApp(t)
+	for _, d := range []string{"node_modules/pkg", ".git/objects", "dist", "docs"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, filepath.FromSlash(d)), 0o755))
+	}
+	write(t, filepath.Join(dir, "docs", "a.md"), "# A\n")
+	write(t, filepath.Join(dir, "node_modules", "pkg", "b.md"), "# B\n")
+	s := newSources(dir, nil, os.DirFS(dir), slog.New(slog.DiscardHandler))
+	defer func() { assert.NoError(t, s.Close()) }()
+	s.globs = func() []string { return []string{"**/*.md"} } // a walk from the app's root
+
+	s.scan(nil)
+
+	assert.True(t, s.watched["docs"], "a folder the glob may match is watched")
+	for _, d := range []string{"node_modules", "node_modules/pkg", ".git", "dist"} {
+		assert.False(t, s.watched[d], d+" is never matched, so never watched")
+	}
+	assert.Contains(t, s.modified, "docs/a.md")
+	assert.NotContains(t, s.modified, "node_modules/pkg/b.md")
+	assert.False(t, s.globDir("node_modules/pkg/c.md"), "a file coming under node_modules is not one a glob matches")
+}

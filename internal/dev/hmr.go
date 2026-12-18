@@ -91,6 +91,7 @@ func quote(s string) string {
 // and the env files to the pages until ctx is done.
 func (s *server) watch(ctx context.Context) {
 	src := newSources(s.dir, s.locals, s.app, s.log)
+	src.globs = s.globPatterns
 	defer func() {
 		if err := src.Close(); err != nil {
 			s.log.Debug("watch", "err", err) // not actionable: the server is stopping
@@ -109,6 +110,13 @@ func (s *server) watch(ctx context.Context) {
 				s.log.Info("hmr: reload", "id", "/"+name)
 				s.clients.send(ctx, message{Type: "reload"})
 			}
+			return
+		}
+		if src.globbed(name) {
+			// What a glob gives, a module, text or URL, and which files it lists,
+			// is written into the modules that call it, which only a reload reruns.
+			s.log.Info("hmr: reload", "id", "/"+name)
+			s.clients.send(ctx, message{Type: "reload"})
 			return
 		}
 		m, code, read := s.change(ctx, name)

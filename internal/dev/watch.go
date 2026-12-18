@@ -14,6 +14,7 @@ import (
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/viteenv"
+	"github.com/foalk-inc/udone/internal/viteglob"
 	"github.com/fsnotify/fsnotify"
 )
 
@@ -44,6 +45,7 @@ type sources struct {
 	modified map[string]stamp
 	notify   *fsnotify.Watcher // nil: polling only
 	watched  map[string]bool   // directories under watch, by slash name
+	globs    func() []string   // the patterns of the modules' import.meta.glob calls; nil for none
 	failed   bool              // a directory could not be watched in the last scan
 	silent   bool              // a scan found a change no notification reported
 	warned   bool
@@ -171,12 +173,12 @@ func (s *sources) event(e fsnotify.Event) bool {
 				delete(s.watched, w)
 			}
 		}
-		if tracked(name) || inSources(name) {
+		if tracked(name) || s.globbed(name) || inSources(name) {
 			return true
 		}
 	}
 	// Create may be a new directory, whose files only a scan finds.
-	return tracked(name) || e.Has(fsnotify.Create) && inSources(name)
+	return tracked(name) || s.globbed(name) || e.Has(fsnotify.Create) && (inSources(name) || s.globDir(name))
 }
 
 // inSources tells whether the file named name is src, or a local package's
@@ -217,7 +219,7 @@ func source(name string) bool {
 // it may be half saved, truncated and not yet written.
 func (s *sources) look(file string, changed func(name string)) {
 	name := s.name(file)
-	if !tracked(name) {
+	if !tracked(name) && !s.globbed(name) {
 		return
 	}
 	info, err := fs.Stat(s.fsys, name)
@@ -275,8 +277,9 @@ func (s *sources) scan(changed func(name string)) {
 	for _, root := range roots {
 		s.walk(root, seen, changed)
 	}
+	s.scanGlobs(seen, changed)
 	for name := range s.modified {
-		if inSources(name) && !seen[name] {
+		if (inSources(name) || s.globbed(name)) && !seen[name] {
 			delete(s.modified, name)
 			if changed != nil {
 				changed(name)
@@ -317,6 +320,64 @@ func (s *sources) walk(root string, seen map[string]bool, changed func(name stri
 	})
 	if err != nil {
 		s.log.Debug("watch", "err", err) // editors briefly rename files
+	}
+}
+
+// globbed tells whether a module's import.meta.glob matches the file named name.
+func (s *sources) globbed(name string) bool {
+	return s.globs != nil && viteglob.Matches(s.globs(), name)
+}
+
+// globDir tells whether name is a directory where a glob's walk starts, or
+// below one, where files the glob matches may come.
+func (s *sources) globDir(name string) bool {
+	if s.globs == nil {
+		return false
+	}
+	for _, seg := range strings.Split(name, "/") {
+		if viteglob.Skipped(seg) {
+			return false
+		}
+	}
+	for _, d := range viteglob.Roots(s.globs()) {
+		if d == "." || name == d || strings.HasPrefix(name, d+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// scanGlobs records the files the modules' globs match, wherever they are in
+// the app, adds them to seen, and watches the directories their walks start in.
+func (s *sources) scanGlobs(seen map[string]bool, changed func(name string)) {
+	if s.globs == nil {
+		return
+	}
+	patterns := s.globs()
+	files, err := viteglob.Match(s.fsys, patterns)
+	if err != nil {
+		s.log.Debug("watch", "err", err)
+		return
+	}
+	for _, d := range viteglob.Roots(patterns) {
+		_ = fs.WalkDir(s.fsys, d, func(name string, entry fs.DirEntry, err error) error {
+			if err != nil || !entry.IsDir() {
+				return nil // not actionable: a directory that cannot be read has nothing to watch
+			}
+			if name != d && viteglob.Skipped(entry.Name()) {
+				return fs.SkipDir // as the globs never match there: no watches on node_modules or .git
+			}
+			s.watch(name)
+			return nil
+		})
+	}
+	for _, name := range files {
+		info, err := fs.Stat(s.fsys, name)
+		if err != nil {
+			continue
+		}
+		seen[name] = true
+		s.record(name, info, changed)
 	}
 }
 

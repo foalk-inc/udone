@@ -29,6 +29,7 @@ import (
 	"github.com/foalk-inc/udone/internal/reach"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/viteenv"
+	"github.com/foalk-inc/udone/internal/viteglob"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -95,6 +96,7 @@ type server struct {
 	// itself and the patterns of files it names (reach.Module), as served
 	// last.
 	named sync.Map
+	globs sync.Map // module name to the patterns of its import.meta.glob calls
 	// warnedLinks holds each link of index.html to a file the page will not
 	// have (reach.MissingLinks) that dev has warned of, by what it said.
 	warnedLinks sync.Map
@@ -642,6 +644,26 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, code) // not actionable: the page has gone
 }
 
+// globbed notes the patterns of the import.meta.glob calls of the module at
+// name, which the watcher follows.
+func (s *server) globbed(name string, patterns []string) {
+	if len(patterns) == 0 {
+		s.globs.Delete(name)
+		return
+	}
+	s.globs.Store(name, patterns)
+}
+
+// globPatterns are the patterns of every module's import.meta.glob calls.
+func (s *server) globPatterns() []string {
+	var all []string
+	s.globs.Range(func(_, v any) bool {
+		all = append(all, v.([]string)...) // not actionable: globbed stores only []string
+		return true
+	})
+	return all
+}
+
 // named is what a module names, as reach.Module finds it.
 type named struct {
 	files, patterns []string
@@ -731,6 +753,11 @@ func (s *server) module(name, code string) (string, error) {
 	env, err := s.env()
 	if err == nil {
 		code, err = env.Module(name, code)
+	}
+	if err == nil {
+		var patterns []string
+		code, patterns, err = viteglob.New(s.plugins).Module(s.app, name, code)
+		s.globbed(name, patterns)
 	}
 	if err == nil {
 		code, err = compat.Rewrite(s.dir, name, code, false)

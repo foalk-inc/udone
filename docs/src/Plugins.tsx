@@ -16,6 +16,16 @@ const tailwindConfig = `{
 
 const tailwindStyles = `@import "tailwindcss";`;
 
+const globExample = `// the blog's posts, as text, from content/ beside src
+const posts = import.meta.glob("/content/posts/*/*.md", { query: "?raw", import: "default", eager: true });
+// { "/content/posts/en/hello.md": "# Hello\\n", ... }
+
+// partner logos, as URLs build hashes
+const logos = import.meta.glob("@/assets/partners/*.{svg,png}", { query: "?url", import: "default", eager: true });
+
+// modules
+const pages = import.meta.glob<{ title: string }>("./pages/*.tsx", { eager: true });`;
+
 export default function Plugins() {
   return (
     <>
@@ -128,6 +138,38 @@ export default function Plugins() {
         The values end up in code anyone can read: put no secret in them.{" "}
         <code>build</code> warns of a name with no value; <code>${"{NAME}"}</code> is not
         expanded. Without the plugin, reading <code>import.meta.env</code> is an error.
+      </p>
+
+      <h2 data-since="0.5.1">vite-glob</h2>
+      <p data-since="0.5.1">
+        Gives your modules <code>import.meta.glob</code> as Vite defines it, in its eager form: an
+        object of the files a pattern matches, keyed by path. Each is the file's module, its text
+        with <code>query: "?raw"</code>, or its URL with <code>query: "?url"</code>;{" "}
+        <code>import</code> picks one export, such as <code>"default"</code>.
+      </p>
+      <div data-since="0.5.1">
+        <CodeBlock code={globExample} label="src/lib/posts.ts" />
+      </div>
+      <p data-since="0.5.1">
+        A pattern is a literal that starts with <code>./</code>, <code>../</code>,{" "}
+        <code>/</code> (the app's root) or <code>@/</code> (<code>src</code>), and stays in the
+        app. <code>*</code>, <code>**</code>, <code>{"{a,b}"}</code> and <code>[...]</code>{" "}
+        match as in Vite, an array of patterns takes several, and one that starts with{" "}
+        <code>!</code> leaves files out. Keys are relative when the pattern is, else from the
+        app's root. Dot files, <code>node_modules</code> and <code>dist</code> never match.
+      </p>
+      <p data-since="0.5.1">
+        udone rewrites each call into what it already serves: an import for each module, the text
+        as a string, and <code>new URL(..., import.meta.url)</code> for each URL, which{" "}
+        <code>build</code> writes with a hashed name. <code>dev</code> watches what the patterns
+        match, wherever it is in the app, and reloads the page when a file changes, comes or goes.
+        Only <code>eager: true</code> is taken for now, and the queries <code>?raw</code> and{" "}
+        <code>?url</code>. Without the plugin, calling <code>import.meta.glob</code> is an error.
+      </p>
+      <p data-since="0.5.1">
+        Media a CMS writes, which Markdown names by a fixed URL such as{" "}
+        <code>/uploads/x.jpg</code>, can go through it too: import the folder with{" "}
+        <code>?url</code>, and replace each fixed URL with the hashed one as the Markdown renders.
       </p>
     </>
   );
