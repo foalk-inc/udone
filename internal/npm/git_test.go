@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -125,7 +126,7 @@ func TestClient_Resolve_GitFrozenWithStaleNPM(t *testing.T) {
 
 func testSingleFilePack(tb testing.TB, filename, content string) (pack []byte, commitSHA string) {
 	tb.Helper()
-	return testMultiFilePack(tb, map[string]string{filename: content})
+	return testMultiFilePack(tb, map[string]string{filename: content}, time.Unix(0, 0))
 }
 
 func TestClient_Resolve_GitRejectsAliasAndNameMismatch(t *testing.T) {
@@ -190,7 +191,7 @@ func TestClient_Fetch_PathConflict(t *testing.T) {
 	assert.ErrorContains(t, err, "package path conflict")
 }
 
-func testMultiFilePack(tb testing.TB, files map[string]string) (pack []byte, commitSHA string) {
+func testMultiFilePack(tb testing.TB, files map[string]string, committed time.Time) (pack []byte, commitSHA string) {
 	tb.Helper()
 	type treeItem struct {
 		mode string
@@ -259,7 +260,7 @@ func testMultiFilePack(tb testing.TB, files map[string]string) (pack []byte, com
 		return hashObj(2, data)
 	}
 	treeSHA := buildTree(root)
-	commitData := []byte("tree " + treeSHA + "\nauthor A <a@example.com> 0 +0000\ncommitter A <a@example.com> 0 +0000\n\ninit\n")
+	commitData := []byte(fmt.Sprintf("tree %s\nauthor A <a@example.com> 0 +0000\ncommitter A <a@example.com> %d +0000\n\ninit\n", treeSHA, committed.Unix()))
 	commitSHA = hashObj(1, commitData)
 	objs = append(objs, rawObj{typ: 1, data: commitData})
 
@@ -295,7 +296,7 @@ func TestClient_ResolveAndFetch_GitMonorepoSubdirs(t *testing.T) {
 		"packages/a/index.js":     "export const a = 1;\n",
 		"packages/b/package.json": `{"name":"github.com/acme/mono/packages/b","version":"2.0.0","exports":"./index.js"}`,
 		"packages/b/index.js":     "export const b = 2;\n",
-	})
+	}, time.Unix(0, 0))
 	pkt := func(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -363,4 +364,73 @@ func TestClient_ResolveAndFetch_GitMonorepoSubdirs(t *testing.T) {
 	require.NoError(t, err)
 	err = client.Fetch(ctx, t.TempDir(), filepath.Join(t.TempDir(), "tampered"), tamperedPkgs)
 	assert.ErrorContains(t, err, "are not those js.lock recorded")
+}
+
+func TestClient_Resolve_GitMinAge(t *testing.T) {
+	manifest := func(v string) map[string]string {
+		return map[string]string{
+			"package.json": `{"name":"github.com/acme/greet","version":"` + v + `","exports":"./index.js"}`,
+			"index.js":     "export const v = \"" + v + "\";\n",
+		}
+	}
+	oldPack, oldCommit := testMultiFilePack(t, manifest("1.0.0"), time.Now().Add(-48*time.Hour))
+	newPack, newCommit := testMultiFilePack(t, manifest("1.1.0"), time.Now())
+	packs := map[string][]byte{oldCommit: oldPack, newCommit: newPack}
+	pkt := func(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body []byte
+		switch r.URL.Path {
+		case "/acme/greet.git/info/refs":
+			w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+			body = []byte(pkt("# service=git-upload-pack\n") + "0000" +
+				pkt(oldCommit+" refs/tags/v1.0.0\n") + pkt(newCommit+" refs/tags/v1.1.0\n") + "0000")
+		case "/acme/greet.git/git-upload-pack":
+			req, err := io.ReadAll(r.Body)
+			assert.NoError(t, err)
+			_, rest, _ := strings.Cut(string(req), "want ")
+			body = []byte(pkt("NAK\n") + pkt("\x01"+string(packs[rest[:40]])) + "0000")
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		_, err := w.Write(body)
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(srv.Close)
+
+	tests := map[string]struct {
+		req         string
+		minAge      time.Duration
+		wantVersion string
+		wantErr     string
+	}{
+		"newest too new: the one before": {req: "git:^1.0.0", minAge: 24 * time.Hour, wantVersion: "1.0.0"},
+		"min-age 0: the newest":          {req: "git:^1.0.0", minAge: 0, wantVersion: "1.1.0"},
+		"only tag in range too new": {
+			req: "git:^1.1.0", minAge: 24 * time.Hour,
+			wantErr: "no tag in the range, but for v1.1.0, made less than -min-age 24h0m0s ago",
+		},
+		"pinned tag too new": {
+			req: "git:v1.1.0", minAge: 24 * time.Hour,
+			wantErr: "github.com/acme/greet: v1.1.0 made less than -min-age 24h0m0s ago",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			client := NewClient(Registries{}, &fakeResolver{err: errors.New("asked the resolver")}, tt.minAge, "", slog.New(slog.DiscardHandler))
+			client.EnableGit(ghpkg.NewSource(map[string]string{"github.com": srv.URL}, srv.Client()))
+
+			pkgs, _, err := client.Resolve(ctx, []string{"github.com/acme/greet@" + tt.req}, nil, false)
+
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, pkgs, 1)
+			assert.Equal(t, tt.wantVersion, pkgs[0].Version)
+		})
+	}
 }

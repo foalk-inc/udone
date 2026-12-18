@@ -99,7 +99,12 @@ export default function SupplyChain() {
         </li>
         <li>
           Versions younger than <code>-min-age</code> (24 hours by default) are skipped, so a
-          hijacked version that is pulled soon after publishing is not chosen.
+          hijacked version that is pulled soon after publishing is not chosen.{" "}
+          <span data-since="0.6.0">
+            A package from a git tag is as old as the tag says: its tagger's date, or its
+            commit's for a lightweight tag. Its author sets that date, so a tag can claim to be
+            older than it is.
+          </span>
         </li>
         <li>
           <code>js.lock</code> and <code>js.importmap.json</code> are committed, so every change of

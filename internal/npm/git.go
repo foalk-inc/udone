@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/foalk-inc/udone/internal/ghpkg"
 )
@@ -157,11 +158,7 @@ func (c *Client) lockGit(ctx context.Context, name, text string, tags map[string
 	if err != nil {
 		return gitEntry{}, err
 	}
-	tag, ref, version, err := spec.Pick(repoTags, subdir)
-	if err != nil {
-		return gitEntry{}, err
-	}
-	pack, err := c.git.FetchPack(ctx, repo, ref.RefSHA)
+	tag, ref, version, pack, err := c.pickReleased(ctx, spec, repo, subdir, repoTags)
 	if err != nil {
 		return gitEntry{}, err
 	}
@@ -192,6 +189,47 @@ func (c *Client) lockGit(ctx context.Context, name, text string, tags map[string
 		Version: version, Repo: repo, Subdir: subdir, Tag: tag, Commit: ref.CommitSHA, Ref: entryRef, Hash: sum,
 		Dependencies: m.Dependencies,
 	}, nil
+}
+
+// maxYoungTags is how many tags too new for minAge pickReleased fetches and
+// passes over before it gives up.
+const maxYoungTags = 4
+
+// pickReleased picks the tag spec asks for among tags, as Spec.Pick does,
+// but for tags made less than minAge ago, and fetches its pack. A tag's age
+// is only known from its pack, so each one too new costs a fetch.
+func (c *Client) pickReleased(ctx context.Context, spec ghpkg.Spec, repo, subdir string, tags map[string]ghpkg.TagRef) (tag string, ref ghpkg.TagRef, version string, pack []byte, err error) {
+	var young []string
+	for {
+		tag, ref, version, err = spec.Pick(tags, subdir)
+		if err != nil {
+			if len(young) > 0 {
+				return "", ghpkg.TagRef{}, "", nil, fmt.Errorf("%w, but for %s, made less than -min-age %s ago; run with -min-age 0 to take them", err, strings.Join(young, ", "), c.minAge)
+			}
+			return "", ghpkg.TagRef{}, "", nil, err
+		}
+		if pack, err = c.git.FetchPack(ctx, repo, ref.RefSHA); err != nil {
+			return "", ghpkg.TagRef{}, "", nil, err
+		}
+		if c.minAge <= 0 {
+			return tag, ref, version, pack, nil
+		}
+		made, err := ghpkg.Released(pack, ref.RefSHA)
+		if err != nil {
+			return "", ghpkg.TagRef{}, "", nil, fmt.Errorf("%s: %w", spec.CanonicalName(), err)
+		}
+		if time.Since(made) >= c.minAge {
+			return tag, ref, version, pack, nil
+		}
+		young = append(young, tag)
+		if spec.Tag != "" || len(young) == maxYoungTags {
+			return "", ghpkg.TagRef{}, "", nil, fmt.Errorf("%s: %s made less than -min-age %s ago; run with -min-age 0 to take them", spec.CanonicalName(), strings.Join(young, ", "), c.minAge)
+		}
+		if len(young) == 1 {
+			tags = maps.Clone(tags) // the caller's map lists the repository's tags for others too
+		}
+		delete(tags, tag)
+	}
 }
 
 // keepArchive holds an archive tidy fetched, so that Fetch, in the same
