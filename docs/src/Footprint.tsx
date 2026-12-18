@@ -16,6 +16,7 @@ export default function Footprint() {
       <BarChart
         title="Tool and packages on disk"
         cue="Smaller is better"
+        compare={{ better: "smaller", worse: "larger" }}
         items={footprint.tools.map((t) => ({
           label: names[t.name] ?? t.name,
           value: t.toolBytes + t.installBytes,

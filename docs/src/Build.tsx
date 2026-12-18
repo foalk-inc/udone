@@ -20,6 +20,7 @@ export default function Build() {
       <GroupedBarChart
         title="Production build"
         cue="Shorter is better"
+        compare={{ better: "faster", worse: "slower" }}
         series={[
           { label: "udone, cache cleared", tone: "udone" },
           { label: "udone, rebuild with its cache", tone: "udone-alt" },

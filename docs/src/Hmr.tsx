@@ -24,6 +24,7 @@ export default function Hmr() {
       <GroupedBarChart
         title="Time to show an edit"
         cue="Shorter is better"
+        compare={{ better: "faster", worse: "slower" }}
         series={[
           { label: "udone", tone: "udone" },
           { label: "Vite", tone: "other" },

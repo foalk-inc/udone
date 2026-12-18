@@ -44,7 +44,7 @@
     --accent-text: #ffffff;
     --warning: #8a5a00;
     --chart-udone: #c99212;
-    --chart-udone-alt: #7a5a0b;
+    --chart-udone-alt: #e0b84d;
     --chart-other: #b5b5b5;
     --chart-track: #efefef;
     --chart-grid: rgb(0 0 0 / 0.08);
@@ -383,12 +383,17 @@ td:first-child {
   max-width: var(--reading-width);
 }
 
+.docs-article.is-wide {
+  max-width: none;
+}
+
 .docs-article h1 {
   margin-top: 0;
 }
 
 .docs-article h2 {
   margin-top: var(--space-5);
+  scroll-margin-top: var(--space-4);
 }
 
 .docs-next {
@@ -416,6 +421,70 @@ td:first-child {
 }
 
 /* ---------- Benchmark charts ---------- */
+.bench-key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  margin: var(--space-3) 0 var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text-dim);
+  font-size: 0.78rem;
+}
+
+.bench-key-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.bench-key-item strong {
+  color: var(--text);
+}
+
+.bench-key-range {
+  position: relative;
+  width: 1.6rem;
+  height: 0.55rem;
+  border-radius: 999px;
+  background: var(--chart-track);
+  border: 1px solid var(--border);
+  box-sizing: border-box;
+}
+
+.bench-key-range::after {
+  content: "";
+  position: absolute;
+  inset: 0.12rem 0.35rem 0.12rem 0.45rem;
+  border-inline: 2px solid var(--chart-range);
+  background: linear-gradient(var(--chart-range), var(--chart-range)) center / 100% 1px no-repeat;
+  box-sizing: border-box;
+}
+
+.bench-jump {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 var(--space-4);
+}
+
+.bench-jump a {
+  padding: 0.2rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-dim);
+  font-size: 0.78rem;
+  text-decoration: none;
+}
+
+.bench-jump a:hover {
+  color: var(--text);
+  border-color: var(--chart-udone);
+}
+
 .chart-card {
   margin: var(--space-3) 0 var(--space-4);
   padding: var(--space-3);
@@ -470,6 +539,7 @@ td:first-child {
 .chart-rows {
   display: grid;
   gap: 0.55rem;
+  padding-left: 0.45rem;
 }
 
 .chart-row {
@@ -477,19 +547,62 @@ td:first-child {
   grid-template-columns: minmax(6.5rem, 9.5rem) minmax(0, 1fr);
   align-items: center;
   gap: var(--space-2);
+  position: relative;
+}
+
+/* The yellow marker sits at the left of every highlighted row. */
+.chart-row::before {
+  content: "";
+  position: absolute;
+  left: -0.45rem;
+  top: 0.15rem;
+  bottom: 0.15rem;
+  width: 2px;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.chart-row.is-udone::before {
+  background: var(--chart-udone);
+}
+
+.chart-label-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+  min-width: 0;
 }
 
 .chart-label {
+  max-width: 100%;
   font-size: 0.85rem;
+  line-height: 1.25;
   color: var(--text-dim);
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .chart-row.is-udone .chart-label {
   color: var(--text);
   font-weight: 600;
+}
+
+.chart-delta {
+  display: inline-block;
+  padding: 0.02rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chart-row.is-udone .chart-delta {
+  border-color: color-mix(in srgb, var(--chart-udone) 65%, var(--border));
 }
 
 /* Log-scale charts: label, track and printed value line up across rows. */
@@ -516,8 +629,23 @@ td:first-child {
   font-variant-numeric: tabular-nums;
 }
 
+.chart-values-pair .chart-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.chart-dot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 2px;
+  background: var(--chart-other);
+}
+
 .chart-row.is-udone .chart-value {
   color: var(--text);
+  font-weight: 600;
 }
 
 .chart-row-grouped .chart-bars-pair,
@@ -575,7 +703,7 @@ td:first-child {
     row-gap: 0.2rem;
   }
 
-  .chart-rows-valued > .chart-row > .chart-label {
+  .chart-rows-valued > .chart-row > .chart-label-cell {
     grid-area: 1 / 1;
   }
 
@@ -587,7 +715,7 @@ td:first-child {
     grid-area: 2 / 1 / 3 / -1;
   }
 
-  .chart-rows-valued > .chart-row-grouped > .chart-label {
+  .chart-rows-valued > .chart-row-grouped > .chart-label-cell {
     grid-area: 1 / 1 / 2 / -1;
   }
 
@@ -611,6 +739,13 @@ td:first-child {
     grid-area: 2 / 1 / 3 / -1;
   }
 
+  .chart-tick.is-minor {
+    display: none;
+  }
+}
+
+/* Narrower cards keep the bars legible but not every 1-2-5 tick label. */
+@container (max-width: 28rem) {
   .chart-tick.is-minor {
     display: none;
   }
@@ -674,18 +809,21 @@ td:first-child {
 
 .chart-row.is-udone:not(.chart-row-grouped) .chart-bar,
 .chart-bar.tone-udone,
-.chart-swatch.tone-udone {
+.chart-swatch.tone-udone,
+.chart-dot.tone-udone {
   background: var(--chart-udone);
 }
 
 .chart-bar.tone-udone-alt,
-.chart-swatch.tone-udone-alt {
+.chart-swatch.tone-udone-alt,
+.chart-dot.tone-udone-alt {
   background: var(--chart-udone-alt);
 }
 
 /* A second series in rows of one tool: its color, striped with the track's. */
 .chart-bar.is-striped,
-.chart-swatch.is-striped {
+.chart-swatch.is-striped,
+.chart-dot.is-striped {
   background-image: repeating-linear-gradient(
     135deg,
     transparent 0 3px,
