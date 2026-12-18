@@ -64,7 +64,8 @@ export default function Experiments() {
         host/path name. <code>tidy</code> fetches it from any HTTPS git host and locks the commit
         and a hash of its files; <code>dev</code> and <code>build</code> compile its TypeScript.{" "}
         <code>udone check</code> in a package whose <code>package.json</code> declares{" "}
-        <code>exports</code> checks it is ready to tag. A package in a monorepo
+        <code>exports</code> checks it is ready to tag, and with <code>-v</code> lists the files a
+        tag would ship. A package in a monorepo
         subdirectory works the same way: <code>"github.com/owner/mono/packages/ui"</code>, tagged{" "}
         <code>packages/ui/v0.1.0</code>. A private repository needs no setup in udone: it uses the
         host's <code>machine</code> entry in <code>~/.netrc</code>, then falls back to your{" "}

@@ -1,10 +1,13 @@
 package ghpkg
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -16,36 +19,44 @@ import (
 // Check reports what in the package in dir keeps it from being one udone
 // can use from its source: "exports" that do not resolve to files, CommonJS,
 // style sheets imported by modules, imports that only resolve in the
-// author's app, and packages imported but not declared. It reads the source
-// as written, before Prepare.
-func Check(dir string) ([]string, error) {
+// author's app or not at all, and packages imported but not declared. It
+// reads the source as written, before Prepare. advice is what an app can do
+// without but the package's author should hear of: no "sideEffects", entry
+// points without types, and a "files" that a git package does not read.
+func Check(dir string) (problems, advice []string, err error) {
 	content, err := os.ReadFile(filepath.Join(dir, "package.json"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var problems []string
 	report := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	advise := func(format string, args ...any) { advice = append(advice, fmt.Sprintf(format, args...)) }
 	var m struct {
 		Type                 string            `json:"type"`
 		Dependencies         map[string]string `json:"dependencies"`
 		PeerDependencies     map[string]string `json:"peerDependencies"`
 		OptionalDependencies map[string]string `json:"optionalDependencies"`
+		SideEffects          json.RawMessage   `json:"sideEffects"`
+		Files                json.RawMessage   `json:"files"`
 	}
 	if err := json.Unmarshal(content, &m); err != nil {
-		return nil, fmt.Errorf("package.json: %w", err)
+		return nil, nil, fmt.Errorf("package.json: %w", err)
 	}
 	if m.Type == "commonjs" {
 		report(`package.json: "type": "commonjs"; a package is ES modules only`)
 	}
+	checkSideEffects(m.SideEffects, advise)
+	if m.Files != nil {
+		advise(`package.json: "files" is not read; a git package ships every file committed under its directory`)
+	}
 	parsed, err := parseOrdered(content)
 	if err != nil {
-		return nil, fmt.Errorf("package.json: %w", err)
+		return nil, nil, fmt.Errorf("package.json: %w", err)
 	}
 	exports, ok := parsed.(*object).get("exports")
 	if !ok {
 		report(`package.json: no "exports"; name the modules the package offers, such as "exports": "./src/index.ts"`)
 	} else {
-		checkExports(dir, exports, report)
+		checkExports(dir, exports, report, advise)
 	}
 
 	err = filepath.WalkDir(dir, func(name string, entry fs.DirEntry, err error) error {
@@ -70,7 +81,7 @@ func Check(dir string) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		checkModule(rel, source, func(spec string) bool {
+		checkModule(dir, rel, source, func(spec string) bool {
 			p := packageName(spec)
 			_, a := m.Dependencies[p]
 			_, b := m.PeerDependencies[p]
@@ -79,7 +90,47 @@ func Check(dir string) ([]string, error) {
 		}, report)
 		return nil
 	})
-	return problems, err
+	return problems, advice, err
+}
+
+// Committed lists the files a tag of the package in dir would ship: those
+// committed under dir, as git's index has them, but for symbolic links and
+// submodules, which Unpack leaves out.
+func Committed(ctx context.Context, dir string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "ls-files", "--stage", "-z")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return nil, fmt.Errorf("git ls-files: %s", strings.TrimSpace(string(exitErr.Stderr)))
+		}
+		return nil, fmt.Errorf("git ls-files: %w", err)
+	}
+	var files []string
+	for entry := range strings.SplitSeq(string(out), "\x00") {
+		// "<mode> <object> <stage>\t<path>"
+		meta, name, ok := strings.Cut(entry, "\t")
+		if !ok || strings.HasPrefix(meta, "120000 ") || strings.HasPrefix(meta, "160000 ") {
+			continue
+		}
+		files = append(files, name)
+	}
+	return files, nil
+}
+
+// checkSideEffects advises on "sideEffects", which udone shakes a package by:
+// without it, every module of the package is kept whole.
+func checkSideEffects(raw json.RawMessage, advise func(string, ...any)) {
+	if raw == nil {
+		advise(`package.json: no "sideEffects"; say false, or list the files that do something on import, so that apps leave out what they do not use`)
+		return
+	}
+	var flag bool
+	var files []string
+	if json.Unmarshal(raw, &flag) != nil && json.Unmarshal(raw, &files) != nil {
+		advise(`package.json: "sideEffects" is neither true, false nor a list of files, so it is not read`)
+	}
 }
 
 func isModule(name string) bool {
@@ -104,7 +155,7 @@ var anyImport = regexp.MustCompile(`(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)"([^
 
 var requireCall = regexp.MustCompile(`\brequire\s*\(|\bmodule\.exports\b|\bexports\.[A-Za-z_$]`)
 
-func checkModule(rel string, source []byte, declared func(spec string) bool, report func(string, ...any)) {
+func checkModule(dir, rel string, source []byte, declared func(spec string) bool, report func(string, ...any)) {
 	if strings.HasSuffix(rel, ".cjs") {
 		report("%s: CommonJS; a package is ES modules only", rel)
 		return
@@ -134,14 +185,40 @@ func checkModule(rel string, source []byte, declared func(spec string) bool, rep
 			report("%s: imports %s, which resolves only in an app; import it by a relative path", rel, spec)
 		case strings.HasPrefix(spec, "."):
 			joined := path.Join(path.Dir(rel), spec)
-			if joined == ".." || strings.HasPrefix(joined, "../") {
+			switch {
+			case joined == ".." || strings.HasPrefix(joined, "../"):
 				report("%s: imports %s, which escapes the package directory", rel, spec)
+			case !resolves(dir, joined):
+				report("%s: imports %s, which is not a file of the package", rel, spec)
 			}
 		case strings.HasPrefix(spec, "node:"):
 		case !declared(spec):
 			report("%s: imports %s, which package.json's dependencies and peerDependencies do not declare", rel, packageName(spec))
 		}
 	}
+}
+
+// resolves reports whether a relative import of name, slash-separated from
+// dir, finds a file once Prepare compiled the package: as written, as the
+// TypeScript a ".js" names, or without an extension as compiledSpecifier
+// tries it.
+func resolves(dir, name string) bool {
+	var tries []string
+	switch ext := path.Ext(name); ext {
+	case ".js", ".mjs":
+		base := strings.TrimSuffix(name, ext)
+		tries = []string{name, base + ".ts", base + ".tsx", base + strings.Replace(ext, "j", "t", 1)}
+	case "":
+		tries = []string{name + ".ts", name + ".tsx", name + "/index.ts", name + "/index.tsx", name + ".js", name + "/index.js"}
+	default:
+		tries = []string{name}
+	}
+	for _, t := range tries {
+		if info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(t))); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 // packageName is the package a bare specifier is of.
@@ -154,9 +231,11 @@ func packageName(spec string) string {
 }
 
 // checkExports reports targets that are not files of the package, and
-// conditions in an order that never picks some of them.
-func checkExports(dir string, exports any, report func(string, ...any)) {
-	target := func(where, t string) {
+// conditions in an order that never picks some of them. It advises on a
+// JavaScript target with no types: no "types" condition beside it and no
+// .d.ts. A TypeScript target is its own types.
+func checkExports(dir string, exports any, report, advise func(string, ...any)) {
+	target := func(where, t string, typed bool) {
 		switch {
 		case !strings.HasPrefix(t, "./"):
 			report("exports%s: %q does not start with ./", where, t)
@@ -167,23 +246,28 @@ func checkExports(dir string, exports any, report func(string, ...any)) {
 		default:
 			if info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(t))); err != nil || info.IsDir() {
 				report("exports%s: %q is not a file of the package", where, t)
+			} else if !typed && !hasTypes(dir, t) {
+				advise(`exports%s: %q has no types; add a "types" condition before it, or a .d.ts beside it`, where, t)
 			}
 		}
 	}
-	var conditions func(where string, o *object)
-	value := func(where string, v any) {
+	var conditions func(where string, o *object, typed bool)
+	value := func(where string, v any, typed bool) {
 		switch v := v.(type) {
 		case string:
-			target(where, v)
+			target(where, v, typed)
 		case *object:
-			conditions(where, v)
+			conditions(where, v, typed)
 		case json.RawMessage:
 			if strings.TrimSpace(string(v)) != "null" {
 				report("exports%s: arrays and other values are not read; give one target or conditions", where)
 			}
 		}
 	}
-	conditions = func(where string, o *object) {
+	conditions = func(where string, o *object, typed bool) {
+		if _, ok := o.values["types"]; ok {
+			typed = true
+		}
 		for i, key := range o.keys {
 			at := where + "[" + key + "]"
 			switch {
@@ -195,7 +279,7 @@ func checkExports(dir string, exports any, report func(string, ...any)) {
 			case key == "types" && i != 0:
 				report("exports%s: types is not first, so TypeScript may pick another condition", at)
 			}
-			value(at, o.values[key])
+			value(at, o.values[key], typed)
 		}
 	}
 	switch v := exports.(type) {
@@ -206,12 +290,27 @@ func checkExports(dir string, exports any, report func(string, ...any)) {
 					report("exports: %q mixes a condition with subpaths", key)
 					continue
 				}
-				value("["+key+"]", v.values[key])
+				value("["+key+"]", v.values[key], false)
 			}
 			return
 		}
-		conditions("", v)
+		conditions("", v, false)
 	default:
-		value("", v)
+		value("", v, false)
 	}
+}
+
+// hasTypes reports whether target, an export's file, is TypeScript or has a
+// declaration file beside it.
+func hasTypes(dir, target string) bool {
+	ext := path.Ext(target)
+	switch ext {
+	case ".ts", ".tsx", ".mts":
+		return true
+	case ".js", ".mjs":
+		decl := strings.TrimSuffix(target, ext) + ".d" + strings.Replace(ext, "j", "t", 1)
+		_, err := os.Stat(filepath.Join(dir, filepath.FromSlash(decl)))
+		return err == nil
+	}
+	return true // JSON and the like: TypeScript types them itself
 }
