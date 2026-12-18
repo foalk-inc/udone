@@ -19,9 +19,10 @@ var ownPaths = []string{"/src/", "/@udone/"}
 
 // route sends the requests whose path starts with prefix to origin.
 type route struct {
-	prefix string
-	origin string
-	proxy  *httputil.ReverseProxy
+	prefix   string
+	origin   string
+	keepHost bool // the backend gets the page's Host
+	proxy    *httputil.ReverseProxy
 }
 
 // proxy is package.json's udone.proxy, longest prefix first.
@@ -42,7 +43,7 @@ func newProxy(declared map[string]json.RawMessage, getenv func(string) string, l
 				return nil, fmt.Errorf("package.json: udone.proxy %q: udone dev serves %s itself; proxy paths outside %s", prefix, own, strings.Join(ownPaths, " and "))
 			}
 		}
-		origin, err := readOrigin(prefix, declared[prefix])
+		origin, keepHost, err := readOrigin(prefix, declared[prefix])
 		if err != nil {
 			return nil, err
 		}
@@ -61,63 +62,66 @@ func newProxy(declared map[string]json.RawMessage, getenv func(string) string, l
 			return nil, fmt.Errorf("package.json: udone.proxy %q: %s is not an origin, such as http://127.0.0.1:8080", prefix, what)
 		}
 		target.Path = ""
-		p = append(p, route{prefix: prefix, origin: target.String(), proxy: reverseProxy(prefix, target, log)})
+		p = append(p, route{prefix: prefix, origin: target.String(), keepHost: keepHost, proxy: reverseProxy(prefix, target, keepHost, log)})
 	}
 	slices.SortFunc(p, func(a, b route) int { return len(b.prefix) - len(a.prefix) })
 	return p, nil
 }
 
-// viteOptions are the keys of Vite's proxy options that udone takes, with what
-// it does for each; it always does what changeOrigin and ws turn on.
-var viteOptions = map[string]string{
-	"target":       "",
-	"changeOrigin": "the backend always gets its own Host",
-	"ws":           "WebSocket upgrades always pass through",
-}
+// viteOptions are the keys of Vite's proxy options that udone takes.
+var viteOptions = []string{"target", "changeOrigin", "ws"}
 
 // readOrigin reads a prefix's origin, written as a string, or as Vite writes
-// it, {"target": origin}, with changeOrigin and ws true if at all. Any other
-// key of Vite's, such as rewrite, is an error that names it.
-func readOrigin(prefix string, raw json.RawMessage) (string, error) {
-	var origin string
+// it, {"target": origin}, with ws true if at all. keepHost is true when
+// changeOrigin is false: the backend then gets the page's Host, as behind a
+// reverse proxy that keeps it. Unset, as for a string, the backend gets its
+// own. Any other key of Vite's, such as rewrite, is an error that names it.
+func readOrigin(prefix string, raw json.RawMessage) (origin string, keepHost bool, err error) {
 	if err := json.Unmarshal(raw, &origin); err == nil {
-		return origin, nil
+		return origin, false, nil
 	}
 	var options map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &options); err != nil || options == nil {
-		return "", fmt.Errorf("package.json: udone.proxy %q: %s is not an origin, such as \"http://127.0.0.1:8080\"", prefix, bytes.TrimSpace(raw))
+		return "", false, fmt.Errorf("package.json: udone.proxy %q: %s is not an origin, such as \"http://127.0.0.1:8080\"", prefix, bytes.TrimSpace(raw))
 	}
 	var unknown []string
 	for _, key := range slices.Sorted(maps.Keys(options)) {
-		if _, ok := viteOptions[key]; !ok {
+		if !slices.Contains(viteOptions, key) {
 			unknown = append(unknown, key)
 		}
 	}
 	if len(unknown) > 0 {
-		return "", fmt.Errorf("package.json: udone.proxy %q: udone takes target, changeOrigin and ws, not %s; it sends the request as it came, path and all, to target", prefix, strings.Join(unknown, ", "))
+		return "", false, fmt.Errorf("package.json: udone.proxy %q: udone takes target, changeOrigin and ws, not %s; it sends the request as it came, path and all, to target", prefix, strings.Join(unknown, ", "))
 	}
 	if err := json.Unmarshal(options["target"], &origin); err != nil || origin == "" {
-		return "", fmt.Errorf("package.json: udone.proxy %q: target is the origin, a string such as \"http://127.0.0.1:8080\"", prefix)
+		return "", false, fmt.Errorf("package.json: udone.proxy %q: target is the origin, a string such as \"http://127.0.0.1:8080\"", prefix)
 	}
-	for _, key := range []string{"changeOrigin", "ws"} {
-		value, ok := options[key]
-		if !ok {
-			continue
+	if value, ok := options["changeOrigin"]; ok {
+		var change bool
+		if json.Unmarshal(value, &change) != nil {
+			return "", false, fmt.Errorf("package.json: udone.proxy %q: changeOrigin is %s: write true, for the backend's own Host, or false, for the page's", prefix, bytes.TrimSpace(value))
 		}
+		keepHost = !change
+	}
+	if value, ok := options["ws"]; ok {
 		if on := false; json.Unmarshal(value, &on) != nil || !on {
-			return "", fmt.Errorf("package.json: udone.proxy %q: %s is %s: %s; take it out", prefix, key, bytes.TrimSpace(value), viteOptions[key])
+			return "", false, fmt.Errorf("package.json: udone.proxy %q: ws is %s: WebSocket upgrades always pass through; take it out", prefix, bytes.TrimSpace(value))
 		}
 	}
-	return origin, nil
+	return origin, keepHost, nil
 }
 
 // reverseProxy sends requests to target with their path and query, as Vite's
-// server.proxy does with changeOrigin: Host is target's, and the page's goes
-// in X-Forwarded-Host. A WebSocket upgrade passes through.
-func reverseProxy(prefix string, target *url.URL, log *slog.Logger) *httputil.ReverseProxy {
+// server.proxy does: Host is target's, as with changeOrigin, or the page's
+// when keepHost is set, and the page's goes in X-Forwarded-Host either way.
+// A WebSocket upgrade passes through.
+func reverseProxy(prefix string, target *url.URL, keepHost bool, log *slog.Logger) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
+			if keepHost {
+				r.Out.Host = r.In.Host
+			}
 			r.SetXForwarded()
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

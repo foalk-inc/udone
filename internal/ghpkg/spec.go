@@ -2,7 +2,7 @@
 // way: the author pushes a tag, and the consumer fetches the source at that
 // tag, records a hash of its files and compiles its TypeScript itself.
 //
-// It is an experiment, reached only with UDONE_EXPERIMENTAL=1.
+// It is an experiment, enabled via "packages" in udone.experiments.
 package ghpkg
 
 import (

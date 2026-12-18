@@ -548,6 +548,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
+	if r := declared.SolidBeforeTwo(); r != "" {
+		return fmt.Errorf("package.json: solid-js is %q, Solid 1: udone compiles Solid 2 only, with Solid's own 2.0 compiler, whose code needs Solid 2's runtime; move the app to solid-js 2 and @solidjs/web first (https://docs.udone.dev/from-vite)", r)
+	}
 	jsxSource := importmap.JSXImportSource(runtime) // for the types
 	var development, production compiler
 	if cfg.command != "env" && cfg.command != "check" {
