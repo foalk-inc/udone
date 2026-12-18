@@ -69,7 +69,7 @@ func memberObject(file *ast.SourceFile, pos int) *ast.Node {
 	if token == nil {
 		return nil
 	}
-	if ast.IsIdentifier(token) { // a name begun: what is it a member of?
+	if ast.IsIdentifier(token) && pos <= token.End() { // a name begun: what is it a member of?
 		if parent := token.Parent; ast.IsPropertyAccessExpression(parent) && parent.Name() == token {
 			return parent.Expression()
 		}

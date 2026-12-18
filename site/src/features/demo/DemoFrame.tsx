@@ -1,11 +1,12 @@
 import { createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import BrandIcon, { type BrandName } from "../../components/BrandIcon.tsx";
 import Tabs from "../../components/Tabs.tsx";
 import Window from "../../components/Window.tsx";
 
-const source = "https://github.com/foalk-inc/udone/tree/main/demos";
+const source = "https://github.com/udone-dev/udone/tree/main/demos";
 
-type Demo = { id: string; name: string; note: string };
+type Demo = { id: string; name: BrandName; note: string };
 
 const demos: readonly Demo[] = [
   { id: "react", name: "React", note: "React 19, run as npm publishes it" },
@@ -25,7 +26,12 @@ export default function DemoFrame(props: { children?: JSX.Element }) {
           tone="light"
           items={demos}
           current={current()}
-          name={(demo) => demo.name}
+          name={(demo) => (
+            <>
+              <BrandIcon name={demo.name} />
+              {demo.name}
+            </>
+          )}
           onSelect={setCurrent}
         />
         <p class="demo-caption">

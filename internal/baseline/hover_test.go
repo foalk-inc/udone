@@ -1,7 +1,10 @@
 package baseline_test
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/foalk-inc/udone/internal/baseline"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -135,10 +138,44 @@ Baseline 2015: widely available
 }
 
 func TestHover_CSSPropertyLink(t *testing.T) {
-	d := load(t)
+	d, err := baseline.Parse([]byte(cssData))
+	require.NoError(t, err)
 	s, ok := d.Lookup("css.properties.display")
-	if !ok {
-		t.Skip("fixture has no css.properties.display")
-	}
+	require.True(t, ok)
 	assert.Contains(t, d.Hover(s), "https://developer.mozilla.org/docs/Web/CSS/display")
+}
+
+func TestHover_HTMLLinks(t *testing.T) {
+	d, err := baseline.Parse([]byte(htmlData))
+	require.NoError(t, err)
+	tests := map[string]string{
+		"html.elements.img.loading":                 "https://developer.mozilla.org/docs/Web/HTML/Element/img",
+		"html.global_attributes.hidden.until-found": "https://developer.mozilla.org/docs/Web/HTML/Global_attributes/hidden",
+	}
+	for key, want := range tests {
+		t.Run(key, func(t *testing.T) {
+			s, ok := d.Lookup(key)
+			require.True(t, ok)
+
+			assert.Contains(t, d.Hover(s), want)
+		})
+	}
+}
+
+func TestHover_Finish(t *testing.T) {
+	tests := map[string]struct {
+		key  string
+		want bool
+	}{
+		"a finish":     {key: "css.properties.text-wrap.pretty", want: true},
+		"not a finish": {key: "css.properties.text-wrap.nowrap"},
+	}
+	d := load(t)
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := d.Hover(baseline.Status{Key: tt.key})
+
+			assert.Equal(t, tt.want, strings.Contains(got, "it counts neither toward the browsers that run the app nor against -baseline"))
+		})
+	}
 }

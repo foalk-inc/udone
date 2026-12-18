@@ -26,13 +26,13 @@ func localRepo(tb testing.TB) string {
 	tb.Helper()
 	repo := apptest.App(tb, map[string]string{
 		"app/package.json":           `{"dependencies": {"greet": "^1.0.0", "@acme/client": "file:../client"}}`,
-		"app/index.html":             `<html><!-- importmap --><script type="module" src="/src/main.tsx"></script></html>`,
+		"app/index.html":             `<html><link rel="stylesheet" href="/src/index.css"><!-- importmap --><script type="module" src="/src/main.tsx"></script></html>`,
 		"app/src/main.tsx":           `import { greeting } from "@acme/client"; console.log(greeting);`,
 		"app/src/index.css":          `@import "@acme/client/style.css";`,
 		"client/package.json":        `{"exports": {".": "./mod.ts", "./style.css": "./style.css"}}`,
-		"client/mod.ts":              `import { hello } from "greet"; import { mark } from "./mark.ts"; import "./style.css"; import card from "./card.module.css"; import logo from "./logo.svg"; export const greeting: string = hello() + mark + card.title + logo;`,
+		"client/mod.ts":              `import { hello } from "greet"; import { mark } from "./mark.ts"; export const greeting: string = hello() + mark;`,
 		"client/mark.ts":             `export const mark = "!";`,
-		"client/style.css":           `p { color: red; background: url(./logo.svg) }`,
+		"client/style.css":           `p { color: red }`,
 		"client/card.module.css":     `.title { color: blue }`,
 		"client/logo.svg":            `<svg/>`,
 		"client/node_modules/x/i.js": ``,
@@ -42,7 +42,8 @@ func localRepo(tb testing.TB) string {
 }
 
 // dev serves a local package's modules below udone's prefix, compiled and
-// rewritten as the app's are, and nothing else of it.
+// rewritten as the app's are, and the sheets an app sheet @imports by the
+// package's name; nothing else of it.
 func TestServe_LocalPackage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
@@ -68,21 +69,18 @@ func TestServe_LocalPackage(t *testing.T) {
 		wantStatus int
 		want       string
 	}{
-		"the app's import of it":        {path: "/src/main.tsx", wantStatus: http.StatusOK, want: `from "../@udone/local/@acme/client/mod.ts"`},
-		"its entry, compiled":           {path: "/@udone/local/@acme/client/mod.ts", wantStatus: http.StatusOK, want: `from "./mark.ts"`},
-		"its import of a package":       {path: "/@udone/local/@acme/client/mod.ts", wantStatus: http.StatusOK, want: `from "greet"`},
-		"its imports of its own files":  {path: "/@udone/local/@acme/client/mod.ts", wantStatus: http.StatusOK, want: `import "./style.css.js"`},
-		"its import of an asset":        {path: "/@udone/local/@acme/client/mod.ts", wantStatus: http.StatusOK, want: `new URL("./logo.svg", import.meta.url)`},
-		"its style sheet":               {path: "/@udone/local/@acme/client/style.css", wantStatus: http.StatusOK, want: `url(./logo.svg)`},
-		"what imports its style sheet":  {path: "/@udone/local/@acme/client/style.css.js", wantStatus: http.StatusOK, want: `new URL("./style.css", import.meta.url)`},
-		"its CSS module":                {path: "/@udone/local/@acme/client/card.module.css", wantStatus: http.StatusOK, want: `_title`},
-		"what imports its CSS module":   {path: "/@udone/local/@acme/client/card.module.css.js", wantStatus: http.StatusOK, want: `title: "card_`},
-		"its asset":                     {path: "/@udone/local/@acme/client/logo.svg", wantStatus: http.StatusOK, want: `<svg/>`},
-		"an app sheet that imports it":  {path: "/src/index.css", wantStatus: http.StatusOK, want: `@import "../@udone/local/@acme/client/style.css";`},
-		"its package.json":              {path: "/@udone/local/@acme/client/package.json", wantStatus: http.StatusNotFound},
-		"its node_modules":              {path: "/@udone/local/@acme/client/node_modules/x/i.js", wantStatus: http.StatusNotFound},
-		"a hidden file":                 {path: "/@udone/local/@acme/client/.secret", wantStatus: http.StatusNotFound},
-		"a package it does not declare": {path: "/@udone/local/@acme/other/mod.ts", wantStatus: http.StatusNotFound},
+		"the app's import of it":         {path: "/src/main.tsx", wantStatus: http.StatusOK, want: `from "../@udone/local/@acme/client/mod.ts"`},
+		"its entry, compiled":            {path: "/@udone/local/@acme/client/mod.ts", wantStatus: http.StatusOK, want: `from "./mark.ts"`},
+		"its import of a package":        {path: "/@udone/local/@acme/client/mod.ts", wantStatus: http.StatusOK, want: `from "greet"`},
+		"its style sheet":                {path: "/@udone/local/@acme/client/style.css", wantStatus: http.StatusOK, want: `color: red`},
+		"an app sheet that imports it":   {path: "/src/index.css", wantStatus: http.StatusOK, want: `@import "/@udone/local/@acme/client/style.css";`},
+		"a module's import of its sheet": {path: "/@udone/local/@acme/client/style.css.js", wantStatus: http.StatusNotFound, want: `@import it there by the package's name`},
+		"its CSS module":                 {path: "/@udone/local/@acme/client/card.module.css", wantStatus: http.StatusNotFound, want: "a CSS module inside a local package"},
+		"its asset":                      {path: "/@udone/local/@acme/client/logo.svg", wantStatus: http.StatusNotFound, want: "an asset inside a local package"},
+		"its package.json":               {path: "/@udone/local/@acme/client/package.json", wantStatus: http.StatusNotFound},
+		"its node_modules":               {path: "/@udone/local/@acme/client/node_modules/x/i.js", wantStatus: http.StatusNotFound},
+		"a hidden file":                  {path: "/@udone/local/@acme/client/.secret", wantStatus: http.StatusNotFound},
+		"a package it does not declare":  {path: "/@udone/local/@acme/other/mod.ts", wantStatus: http.StatusNotFound},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

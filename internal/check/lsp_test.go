@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -150,6 +151,46 @@ func TestServe(t *testing.T) {
 
 }
 
+func TestServe_Definition(t *testing.T) {
+	files := map[string]string{
+		"@jsr/qumo__moq/package.json": `{"name":"@jsr/qumo__moq","type":"module","exports":{".":{"types":"./mod.d.ts","default":"./mod.js"}}}`,
+		"@jsr/qumo__moq/mod.d.ts":     "export declare function add(a: number, b: number): number;\n",
+	}
+	maps.Copy(files, kit)
+	tree := apptest.App(t, files)
+	tests := map[string]struct {
+		pkg  string
+		want string
+	}{
+		"a package": {
+			pkg:  "kit",
+			want: uri(filepath.Join(tree, "kit", "index.d.ts")),
+		},
+		"a JSR package": {
+			pkg:  "@qumo/moq",
+			want: uri(filepath.Join(tree, "@jsr", "qumo__moq", "mod.d.ts")),
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			main := "import { add } from \"" + tt.pkg + "\";\nconst n = add(1, 2);\nconsole.log(n);\n"
+			app := apptest.App(t, map[string]string{"src/main.ts": main})
+			c := serve(t, check.Config{AppDir: app, PkgDir: tree, JSR: map[string]string{"@qumo/moq": "@jsr/qumo__moq"}})
+			file := uri(filepath.Join(app, "src", "main.ts"))
+			c.open(file, main)
+
+			id := c.request("textDocument/definition", map[string]any{
+				"textDocument": map[string]any{"uri": file},
+				"position":     map[string]any{"line": 1, "character": 11},
+			})
+			m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+
+			assert.Contains(t, string(m.Result), tt.want, "the package's file in the cache, not the app's node_modules")
+			assert.NotContains(t, string(m.Result), "node_modules")
+		})
+	}
+}
+
 // serve starts the server for c's app, as an editor does, and stops it at the
 // end of the test, as an editor does when it exits.
 func serve(t *testing.T, conf check.Config) *client {
@@ -283,4 +324,110 @@ export declare function jsxs(type: unknown, props: unknown): JSX.Element;`,
 			assert.Contains(t, baseline, "| Chrome |")
 		})
 	}
+}
+
+func TestServe_DocumentHover(t *testing.T) {
+	// The emoji, of two UTF-16 units and four bytes, comes before :has, as
+	// an editor counts the hover's position.
+	const sheet = ".a { display: grid }\n/* 😀 */ .b:has(img) { color: red }\n"
+	const page = "<!doctype html>\n<div style=\"container-type: inline-size\"></div>\n<dialog></dialog>\n"
+	app := apptest.App(t, map[string]string{"src/main.ts": "export {};\n", "src/style.css": sheet, "index.html": page})
+	c := serve(t, check.Config{AppDir: app, PkgDir: t.TempDir(), Features: features(t)})
+	sheetURI, pageURI := uri(filepath.Join(app, "src", "style.css")), uri(filepath.Join(app, "index.html"))
+	c.open(sheetURI, sheet)
+	c.open(pageURI, page)
+	hover := func(t *testing.T, file string, line, character int) string {
+		t.Helper()
+		id := c.request("textDocument/hover", map[string]any{
+			"textDocument": map[string]any{"uri": file},
+			"position":     map[string]int{"line": line, "character": character},
+		})
+		m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+		if string(m.Result) == "null" {
+			return ""
+		}
+		var h struct{ Contents struct{ Kind, Value string } }
+		require.NoError(t, json.Unmarshal(m.Result, &h), string(m.Result))
+		assert.Equal(t, "markdown", h.Contents.Kind)
+		return h.Contents.Value
+	}
+	tests := map[string]struct {
+		file            string
+		line, character int
+		want            string // the feature's name, first in the hover, or empty for none
+	}{
+		"a property":                        {file: sheetURI, line: 0, character: 7, want: "**display**"},
+		"just after a keyword of its value": {file: sheetURI, line: 0, character: 18, want: "**display: grid**"},
+		"a pseudo-class, after an emoji":    {file: sheetURI, line: 1, character: 12, want: "**:has**"},
+		"a class name, no feature":          {file: sheetURI, line: 0, character: 1},
+		"a property of a style attribute":   {file: pageURI, line: 1, character: 14, want: "**container-type**"},
+		"a keyword of a style attribute":    {file: pageURI, line: 1, character: 32, want: "**container-type: inline-size**"},
+		"an element of the page":            {file: pageURI, line: 2, character: 3, want: `**\<dialog\>**`},
+		"the page outside its features":     {file: pageURI, line: 1, character: 7},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := hover(t, tt.file, tt.line, tt.character)
+
+			if tt.want == "" {
+				assert.Empty(t, got)
+				return
+			}
+			assert.True(t, strings.HasPrefix(got, tt.want), got)
+			assert.Contains(t, got, "| Chrome |")
+		})
+	}
+	t.Run("after an edit, the edited text", func(t *testing.T) {
+		// "grid" becomes "block", which no feature of the data names.
+		c.send(map[string]any{"method": "textDocument/didChange", "params": map[string]any{
+			"textDocument": map[string]any{"uri": sheetURI, "version": 2},
+			"contentChanges": []any{map[string]any{
+				"range": map[string]any{"start": map[string]int{"line": 0, "character": 14}, "end": map[string]int{"line": 0, "character": 18}},
+				"text":  "block",
+			}},
+		}})
+
+		assert.Empty(t, hover(t, sheetURI, 0, 16))
+		assert.True(t, strings.HasPrefix(hover(t, sheetURI, 0, 7), "**display**"))
+	})
+	t.Run("no diagnostics for a style sheet", func(t *testing.T) {
+		id := c.request("textDocument/diagnostic", map[string]any{"textDocument": map[string]any{"uri": sheetURI}})
+		m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+		assert.JSONEq(t, `{"kind":"full","items":[]}`, string(m.Result))
+	})
+}
+
+func TestServe_BrowsersLens(t *testing.T) {
+	const page = "<!doctype html>\n<script type=\"module\" src=\"/src/main.ts\"></script>\n"
+	app := apptest.App(t, map[string]string{
+		"src/main.ts":   "fetch(\"/\");\n",
+		"src/style.css": ".a:has(img) {}\n",
+		"index.html":    page,
+	})
+	c := serve(t, check.Config{AppDir: app, PkgDir: t.TempDir(), Features: features(t)})
+	lens := func(t *testing.T, file string) string {
+		t.Helper()
+		id := c.request("textDocument/codeLens", map[string]any{"textDocument": map[string]any{"uri": file}})
+		m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+		return string(m.Result)
+	}
+	pageURI, sheetURI := uri(filepath.Join(app, "index.html")), uri(filepath.Join(app, "src", "style.css"))
+	c.open(pageURI, page)
+	c.open(sheetURI, ".a:has(img) {}\n")
+
+	t.Run("the page, the browsers the app needs", func(t *testing.T) {
+		var got []struct {
+			Range   struct{ Start struct{ Line, Character int } }
+			Command struct{ Title, Command string }
+		}
+		require.NoError(t, json.Unmarshal([]byte(lens(t, pageURI)), &got))
+
+		require.Len(t, got, 1)
+		assert.Equal(t, "Runs in Chrome 1; not in Chrome Android, Edge, Firefox, Safari", got[0].Command.Title)
+		assert.Empty(t, got[0].Command.Command)
+		assert.Zero(t, got[0].Range.Start.Line)
+	})
+	t.Run("a style sheet, none", func(t *testing.T) {
+		assert.JSONEq(t, `[]`, lens(t, sheetURI))
+	})
 }

@@ -1,8 +1,9 @@
 package build
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
-	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -12,21 +13,25 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/files"
 	"github.com/foalk-inc/udone/internal/importmap"
 )
 
-// hostPackages writes every package file of made, minified, below
-// @udone/npm/<hash>/ in outDir, with the same "name@version/path" layout as
-// the CDN, so that the page loads its packages from its own origin. Each
-// file is read from the unpacked tree in pkgDir and must have the hash the
-// record gives it, the hash of the file as published; the map it returns
-// holds the hashes of the files as written instead.
+// hostPackages minifies every package file of made, for hostedPackages.shake
+// to finish and hostedPackages.write to write below udone/npm/<hash>/ in
+// the output, as hostedPath lays them out, so that the page loads its
+// packages from its own origin. Each file is read from the unpacked tree in
+// pkgDir and must have the hash the record gives it, the hash of the file
+// as published; the map shake leaves holds the hashes of the files as
+// written instead.
 //
 // hash is of every file written, so the directory's URL changes whenever a
 // file does, and a host can keep them all for good, like the app's scripts.
@@ -42,44 +47,98 @@ import (
 // joinESModules, so that the page requests a file per package entry rather
 // than per package file.
 //
-// Minifying keeps what esbuild calls legal comments, such as React's
-// @license header. Files that are not JavaScript are copied as they are.
-func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map) (dir string, hosted *importmap.Map, err error) {
+// The modules of packages that declare their side effects in package.json
+// hold only what the modules that import them take, the app's scripts among
+// them: hostPackages needs nothing of the app, and reads the rest, and shake
+// reads the app's scripts and shakes them. See shaker. What each kept is
+// written as shakeReportPath, below udone. page is index.html, whose inline
+// module scripts must import none of them.
+//
+// Minifying takes out what esbuild calls legal comments, such as React's
+// @license header, which licenses gathers by package for one file of the
+// output, so that the page does not download them. Files that are not
+// JavaScript are copied as they are.
+func hostPackages(ctx context.Context, pkgDir string, m minifier, made *importmap.Map, page []byte) (*hostedPackages, error) {
 	files := slices.Sorted(maps.Keys(made.Integrity))
-	codes := make(map[string][]byte, len(files))
-	bodies := map[string][]byte{} // each CommonJS file's code, minified
-	for _, file := range files {
-		treePath, err := importmap.TreePath(file)
-		if err != nil {
-			return "", nil, fmt.Errorf("package file %s: %w", file, err)
-		}
-		source, err := os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(treePath)))
-		if err != nil {
-			return "", nil, fmt.Errorf("package file %s: %w", file, err)
-		}
-		if integrity(source) != made.Integrity[file] {
-			return "", nil, fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and build again", file, pkgDir)
-		}
-		_, commonJS := made.Requires[file]
-		if !commonJS || !isScript(file) {
-			if codes[file], err = m.minify(file, source, api.FormatESModule); err != nil {
-				return "", nil, err
-			}
-			continue
-		}
-		// Minified first on its own, where process.env.NODE_ENV is replaced:
-		// in the function commonJSModule puts it in, process is a parameter.
-		if bodies[file], err = m.minify(file, source, api.FormatCommonJS); err != nil {
-			return "", nil, err
-		}
+	effects, err := readSideEffects(pkgDir, files)
+	if err != nil {
+		return nil, err
 	}
-	hosted = withoutForwarders(made, bodies)
+	// Each file is read and minified apart, at once; the first error, in
+	// the files' order, is the one returned.
+	type minified struct {
+		code     []byte
+		legal    []string
+		commonJS bool
+		err      error
+	}
+	results := make([]minified, len(files))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i, file := range files {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			r := &results[i]
+			if r.err = ctx.Err(); r.err != nil {
+				return
+			}
+			treePath, err := importmap.TreePath(file)
+			if err != nil {
+				r.err = fmt.Errorf("package file %s: %w", file, err)
+				return
+			}
+			source, err := os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(treePath)))
+			if err != nil {
+				r.err = fmt.Errorf("package file %s: %w", file, err)
+				return
+			}
+			if importmap.Integrity(source) != made.Integrity[file] {
+				r.err = fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and build again", file, pkgDir)
+				return
+			}
+			_, commonJS := made.Requires[file]
+			if !commonJS || !isScript(file) {
+				// A file of a package that declares its side effects keeps its
+				// whitespace, and with it the comments that mark a call free of
+				// side effects, /* @__PURE__ */, which esbuild drops with the
+				// whitespace: shaking leaves out what they mark, and minifies
+				// the module fully when it writes it.
+				r.code, r.legal, r.err = m.transform(file, source, api.FormatESModule, !effects.declared(file))
+				return
+			}
+			// Minified first on its own, where process.env.NODE_ENV is
+			// replaced: in the function commonJSModule puts it in, process is
+			// a parameter.
+			r.commonJS = true
+			r.code, r.legal, r.err = m.minify(file, source, api.FormatCommonJS)
+		})
+	}
+	wg.Wait()
+	codes := make(map[string][]byte, len(files))
+	bodies := map[string][]byte{}  // each CommonJS file's code, minified
+	legal := map[string][]string{} // the legal comments of each package, by packageDir
+	for i, file := range files {
+		switch r := results[i]; {
+		case r.err != nil:
+			return nil, r.err
+		case r.commonJS:
+			bodies[file] = r.code
+		default:
+			codes[file] = r.code
+		}
+		legal[packageDir(file)] = append(legal[packageDir(file)], results[i].legal...)
+	}
+	hosted := withoutForwarders(made, bodies)
 	required := requiredFiles(hosted)
 	modules := joinedFiles(hosted)
-	for file, joined := range modules {
-		if codes[file], err = commonJSModule(m, append([]string{file}, joined...), bodies, hosted, required[file]); err != nil {
-			return "", nil, err
+	for _, file := range slices.Sorted(maps.Keys(modules)) {
+		var err error
+		var comments []string
+		if codes[file], comments, err = commonJSModule(m, append([]string{file}, modules[file]...), bodies, hosted, required[file]); err != nil {
+			return nil, err
 		}
+		legal[packageDir(file)] = append(legal[packageDir(file)], comments...)
 	}
 	// A file joined to another's module is no file of the output.
 	for _, joined := range modules {
@@ -88,10 +147,47 @@ func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map) (dir s
 			delete(hosted.Requires, f)
 		}
 	}
-	removed, err := joinESModules(codes, hosted)
-	if err != nil {
-		return "", nil, err
+	hosted.Barrels = maps.Clone(hosted.Barrels) // joinESModules writes files into wrappers
+	if err := checkInlineImports(page, hosted, effects); err != nil {
+		return nil, err
 	}
+	shake := &shaker{effects: effects}
+	removed, err := joinESModules(ctx, codes, hosted, shake)
+	if err != nil {
+		return nil, err
+	}
+	return &hostedPackages{made: hosted, codes: codes, licenses: licenses(legal), removed: removed, shaker: shake}, nil
+}
+
+// hostedPackages is what hostPackages made.
+type hostedPackages struct {
+	// dir holds the package files, relative to the output, with a trailing
+	// slash, once shaken.
+	dir string
+	// made is the record of the files as written.
+	made *importmap.Map
+	// codes are the files to write below dir, by their path there.
+	codes map[string][]byte
+
+	// licenses is what licensesFile holds, if anything.
+	licenses []byte
+
+	removed []string // the files written into others' modules
+	shaker  *shaker
+}
+
+// shake shakes the modules of h with what app, the app's scripts, takes of
+// them, and finishes the record and dir with the files as they are then.
+func (h *hostedPackages) shake(app [][]byte) error {
+	hosted, codes := h.made, h.codes
+	dropped, err := h.shaker.run(app)
+	if err != nil {
+		return err
+	}
+	removed := append(h.removed, dropped...)
+	// A wrapper may have imported a dropped module by a specifier before it
+	// was shaken.
+	maps.DeleteFunc(hosted.Imports, func(_, file string) bool { return slices.Contains(dropped, file) })
 	for _, f := range removed {
 		delete(hosted.Integrity, f)
 	}
@@ -115,14 +211,151 @@ func hostPackages(outDir, pkgDir string, m minifier, made *importmap.Map) (dir s
 		whole.Write(fmt.Appendf(nil, "%s\x00%d\x00", file, len(codes[file])))
 		whole.Write(codes[file])
 	}
-	dir = udone + "/npm/" + hex.EncodeToString(whole.Sum(nil)[:4]) + "/"
+	h.dir = udone + "/npm/" + hex.EncodeToString(whole.Sum(nil)[:4]) + "/"
 	for file, code := range codes {
 		hosted.Integrity[file] = integrity(code)
-		if err := writeFile(outDir, dir+file, string(code)); err != nil {
-			return "", nil, err
+	}
+	return hostFiles(hosted, codes)
+}
+
+// licensesFile is where the output holds the legal comments of the
+// packages, relative to it. The page does not load it: it is there to be
+// read, as a package's own LICENSE file is.
+const licensesFile = udone + "/licenses.txt"
+
+// licenses is the text of licensesFile: each package of legal, by its
+// name@version, in order, then its legal comments, each once, in the order
+// it first came. It is empty if no package has any.
+func licenses(legal map[string][]string) []byte {
+	var b strings.Builder
+	for _, pkg := range slices.Sorted(maps.Keys(legal)) {
+		seen := map[string]bool{}
+		for _, comment := range legal[pkg] {
+			if seen[comment] {
+				continue
+			}
+			if len(seen) == 0 {
+				if b.Len() > 0 {
+					b.WriteString("\n")
+				}
+				b.WriteString(pkg + ":\n")
+			}
+			seen[comment] = true
+			b.WriteString("\n" + comment + "\n")
 		}
 	}
-	return dir, hosted, nil
+	return []byte(b.String())
+}
+
+// legalComments splits what esbuild gives as a file's legal comments, each
+// followed by a newline, into the comments.
+func legalComments(text []byte) []string {
+	var comments []string
+	rest := string(text)
+	for rest != "" {
+		var end int
+		if strings.HasPrefix(rest, "/*") {
+			if end = strings.Index(rest, "*/"); end >= 0 {
+				end += len("*/")
+			}
+		} else {
+			end = strings.IndexByte(rest, '\n') // a // comment
+		}
+		if end < 0 {
+			end = len(rest)
+		}
+		comments = append(comments, rest[:end])
+		rest = strings.TrimPrefix(rest[end:], "\n")
+	}
+	return comments
+}
+
+// hostedPath is where the package file written as "name@version/path" is in
+// the output, below the packages' directory: name/version/path, with no @,
+// as radix-ui/react-dialog/1.2.3/dist/index.mjs for @radix-ui/react-dialog.
+// A host may answer a URL with @ by redirecting to its percent-encoded
+// form, as Cloudflare does, and a module that comes through a redirect can
+// load twice: React then has two copies whose hooks do not see each other
+// (#242).
+func hostedPath(file string) string {
+	at := strings.Index(file[1:], "@") + 1
+	if at == 0 {
+		return file
+	}
+	return strings.TrimPrefix(file[:at], "@") + "/" + file[at+1:]
+}
+
+// hostFiles renames each package file of made, and of codes, to its
+// hostedPath, so that what reads the record names the files as written. Two
+// files that would be written at one path are an error.
+func hostFiles(made *importmap.Map, codes map[string][]byte) error {
+	from := map[string]string{} // hosted path -> file
+	for file := range codes {
+		hosted := hostedPath(file)
+		if other, ok := from[hosted]; ok {
+			return fmt.Errorf("package files %s and %s would both be written as %s", other, file, hosted)
+		}
+		from[hosted] = file
+	}
+	renamed := make(map[string][]byte, len(codes))
+	for file, code := range codes {
+		renamed[hostedPath(file)] = code
+	}
+	clear(codes)
+	maps.Copy(codes, renamed)
+	keys := func(m map[string]string) map[string]string {
+		out := make(map[string]string, len(m))
+		for k, v := range m {
+			out[hostedPath(k)] = v
+		}
+		return out
+	}
+	values := func(m map[string]string) map[string]string {
+		out := make(map[string]string, len(m))
+		for k, v := range m {
+			out[k] = hostedPath(v)
+		}
+		return out
+	}
+	list := func(files []string) []string {
+		out := make([]string, len(files))
+		for i, f := range files {
+			out[i] = hostedPath(f)
+		}
+		return out
+	}
+	made.Imports = values(made.Imports)
+	made.Integrity = keys(made.Integrity)
+	made.Redirects = values(keys(made.Redirects))
+	requires := make(map[string]map[string]string, len(made.Requires))
+	for file, r := range made.Requires {
+		requires[hostedPath(file)] = values(r)
+	}
+	made.Requires = requires
+	exports := make(map[string][]string, len(made.Exports))
+	for file, names := range made.Exports {
+		exports[hostedPath(file)] = names
+	}
+	made.Exports = exports
+	made.Relative, made.Preload, made.Fetch = list(made.Relative), list(made.Preload), list(made.Fetch)
+	return nil
+}
+
+// write writes the package files of h into outDir, what shaking kept, and
+// licensesFile if they have legal comments.
+func (h *hostedPackages) write(outDir string) error {
+	if err := writeShakeReport(outDir, h.shaker.decided); err != nil {
+		return err
+	}
+	for file, code := range h.codes {
+		if err := writeFile(outDir, h.dir+file, string(code)); err != nil {
+			return err
+		}
+	}
+	if len(h.licenses) == 0 {
+		return nil
+	}
+	return writeFile(outDir, licensesFile, string(h.licenses))
 }
 
 // forwarder matches the minified code of a CommonJS file that only replaces
@@ -344,7 +577,7 @@ func isScript(file string) bool {
 
 // minifier minifies package files, as an ES module or as the body of a
 // CommonJS function. Both set process.env.NODE_ENV to "production", as the
-// page does.
+// page does, and take out the legal comments, which minify returns apart.
 //
 // What it minifies it keeps in dir, by a hash of esbuild's version, the
 // options and the source, which is all the result depends on, so that a
@@ -355,32 +588,54 @@ type minifier struct {
 	esbuild string // the version of esbuild, as esbuildVersion gives it
 }
 
-func (m minifier) minify(file string, source []byte, format api.Format) ([]byte, error) {
+func (m minifier) minify(file string, source []byte, format api.Format) (code []byte, legal []string, err error) {
+	return m.transform(file, source, format, true)
+}
+
+// transform minifies source, as minify does, but for its whitespace unless
+// whitespace is set.
+func (m minifier) transform(file string, source []byte, format api.Format, whitespace bool) (code []byte, legal []string, err error) {
 	if !isScript(file) {
-		return source, nil
+		return source, nil, nil
 	}
 	options := api.TransformOptions{
 		Loader: api.LoaderJS, Format: format, Sourcefile: file,
 		Charset:          api.CharsetUTF8,
-		MinifyWhitespace: true, MinifyIdentifiers: true, MinifySyntax: true,
-		LegalComments: api.LegalCommentsInline,
+		MinifyWhitespace: whitespace, MinifyIdentifiers: true, MinifySyntax: true,
+		LegalComments: api.LegalCommentsExternal,
 		Define:        map[string]string{"process.env.NODE_ENV": `"production"`},
 		LogLevel:      api.LogLevelSilent,
 	}
 	kept := m.path(options, source)
 	if kept != "" {
-		if code, err := os.ReadFile(kept); err == nil {
-			return code, nil
+		if code, legal, ok := readKept(kept); ok {
+			return code, legalComments(legal), nil
 		}
 	}
 	result := api.Transform(string(source), options)
 	if len(result.Errors) > 0 {
-		return nil, fmt.Errorf("minifying %s: %s", file, result.Errors[0].Text)
+		return nil, nil, fmt.Errorf("minifying %s: %s", file, result.Errors[0].Text)
 	}
 	if kept != "" {
-		keep(kept, result.Code)
+		keep(kept, slices.Concat(fmt.Appendf(nil, "%d\n", len(result.LegalComments)), result.LegalComments, result.Code))
 	}
-	return result.Code, nil
+	return result.Code, legalComments(result.LegalComments), nil
+}
+
+// readKept reads what minify kept at name: the length of the legal
+// comments, a newline, the comments, then the code. ok is false if there is
+// nothing to read.
+func readKept(name string) (code, legal []byte, ok bool) {
+	kept, err := os.ReadFile(name)
+	if err != nil {
+		return nil, nil, false
+	}
+	head, rest, found := bytes.Cut(kept, []byte("\n"))
+	n, err := strconv.Atoi(string(head))
+	if !found || err != nil || n < 0 || n > len(rest) {
+		return nil, nil, false
+	}
+	return rest[n:], rest[:n], true
 }
 
 // path is where m keeps what minifying source with options gives, or "" if
@@ -455,8 +710,8 @@ func keep(name string, code []byte) {
 // imports the specifier, or the ES module, anyway.
 //
 // bodies holds each file's code, minified as CommonJS, and m minifies the
-// module.
-func commonJSModule(m minifier, files []string, bodies map[string][]byte, made *importmap.Map, required bool) ([]byte, error) {
+// module, returning its legal comments apart, as minify does.
+func commonJSModule(m minifier, files []string, bodies map[string][]byte, made *importmap.Map, required bool) ([]byte, []string, error) {
 	file := files[0]
 	index := make(map[string]int, len(files))
 	for i, f := range files {
@@ -479,7 +734,7 @@ func commonJSModule(m minifier, files []string, bodies map[string][]byte, made *
 			if !ok {
 				local = fmt.Sprintf("__udone_import_%d", len(imported))
 				imported[target] = local
-				quotedURL, _ := json.Marshal(relativeURL(path.Dir(file), target))
+				quotedURL, _ := json.Marshal(relativeURL(path.Dir(hostedPath(file)), hostedPath(target)))
 				switch {
 				case commonJS:
 					fmt.Fprintf(&head, "import { r as %s } from %s;\n", local, quotedURL)
@@ -497,7 +752,7 @@ func commonJSModule(m minifier, files []string, bodies map[string][]byte, made *
 		}
 		name, err := json.Marshal(f)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		fmt.Fprintf(&b, `function __udone_require_%[1]d(specifier) {
 switch (specifier) {
@@ -516,13 +771,13 @@ return __udone_module_%[1]d.exports;
 }
 `, i, cases.String(), name)
 		body := bodies[f]
-		if strict(body) {
+		if importmap.Strict(body) {
 			fmt.Fprintf(&b, "function __udone_code_%d(module, exports, require, process) {\n%s\n}\n", i, body)
 			continue
 		}
 		quoted, err := json.Marshal(string(body))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		fmt.Fprintf(&b, `function __udone_code_%d(module, exports, require, process) {
 return new Function("module", "exports", "require", "process", %s).call(this, module, exports, require, process);
@@ -549,39 +804,11 @@ func exported(made *importmap.Map, file string) bool {
 	})
 }
 
-// strict reports whether JavaScript source starts with a "use strict"
-// directive, after any comments.
-func strict(source []byte) bool {
-	s := string(source)
-	for {
-		s = strings.TrimLeft(s, " \t\r\n")
-		switch {
-		case strings.HasPrefix(s, "//"), strings.HasPrefix(s, "#!"):
-			end := strings.IndexByte(s, '\n')
-			if end < 0 {
-				return false
-			}
-			s = s[end:]
-		case strings.HasPrefix(s, "/*"):
-			end := strings.Index(s, "*/")
-			if end < 0 {
-				return false
-			}
-			s = s[end+2:]
-		default:
-			for _, dir := range []string{`"use strict"`, `'use strict'`} {
-				if rest, ok := strings.CutPrefix(s, dir); ok {
-					return rest == "" || rest[0] == ';' || rest[0] == '\n' || rest[0] == '\r'
-				}
-			}
-			return false
-		}
-	}
-}
-
-// integrity is the Subresource Integrity hash of content, as the record
-// writes it.
+// integrity is the Subresource Integrity hash of a file build writes, which
+// index.html carries for the browser to check: a sha256 of content, shorter
+// than the record's sha384 of the file as published, which importmap.Integrity
+// gives and which build checks only against the cache.
 func integrity(content []byte) string {
-	sum := sha512.Sum384(content)
-	return "sha384-" + base64.StdEncoding.EncodeToString(sum[:])
+	sum := sha256.Sum256(content)
+	return "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
 }

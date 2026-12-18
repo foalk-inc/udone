@@ -16,7 +16,7 @@ fail() {
 # Everything runs from main, called on the last line, so a download cut short
 # runs nothing rather than half the script.
 main() {
-	repo="foalk-inc/udone"
+	repo="udone-dev/udone"
 	install_dir="${UDONE_INSTALL:-$HOME/.udone}"
 	bin_dir="$install_dir/bin"
 

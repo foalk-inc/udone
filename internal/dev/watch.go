@@ -6,12 +6,14 @@ import (
 	"log/slog"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/localpkg"
+	"github.com/foalk-inc/udone/internal/viteenv"
 	"github.com/fsnotify/fsnotify"
 )
 
@@ -20,7 +22,8 @@ const (
 	// it sees the rest of a save that the file named was looked at too early
 	// for, such as the write after a truncate.
 	settle = 5 * time.Millisecond
-	// pollFast is the interval when notifications cannot be had at all.
+	// pollFast is the interval when notifications cannot be had, or do not
+	// arrive.
 	pollFast = 100 * time.Millisecond
 	// pollSlow still scans with notifications, for file systems that accept
 	// a watch but never report (network drives, some container mounts).
@@ -28,9 +31,10 @@ const (
 )
 
 // sources follows the source files under src/ of an app, its index.html,
-// which Tailwind reads for classes too, and the source files of its local
-// packages. It keeps the modification time and size of each, and the
-// directories it has asked the system to watch.
+// which Tailwind reads for classes too, the env files dev reads for the
+// vite-env plugin, and the source files of its local packages. It keeps the
+// modification time and size of each, and the directories it has asked the
+// system to watch.
 type sources struct {
 	dir    string             // the app on disk, for the watches
 	locals []localpkg.Package // its local packages, for the watches
@@ -41,6 +45,7 @@ type sources struct {
 	notify   *fsnotify.Watcher // nil: polling only
 	watched  map[string]bool   // directories under watch, by slash name
 	failed   bool              // a directory could not be watched in the last scan
+	silent   bool              // a scan found a change no notification reported
 	warned   bool
 }
 
@@ -111,6 +116,23 @@ func (s *sources) run(ctx context.Context, changed func(name string), polling fu
 		case <-due:
 		case <-poll.C:
 			periodic = true
+			// A notification ready as the timer fires is no change it missed:
+			// select picks either at random.
+			for ready := true; ready; {
+				select {
+				case e, ok := <-events:
+					if !ok {
+						events, ready = nil, false
+						continue
+					}
+					heard = true
+					if s.event(e) {
+						s.look(e.Name, changed)
+					}
+				default:
+					ready = false
+				}
+			}
 		}
 		due = nil
 		// A scan between notifications that finds a change found one they
@@ -120,6 +142,9 @@ func (s *sources) run(ctx context.Context, changed func(name string), polling fu
 			missed = periodic && !heard
 			changed(name)
 		})
+		if missed {
+			s.silent = true // for good: they do not arrive here, as on WSL's /mnt/c
+		}
 		if missed || s.failed {
 			polling()
 		}
@@ -129,7 +154,7 @@ func (s *sources) run(ctx context.Context, changed func(name string), polling fu
 }
 
 func (s *sources) interval() time.Duration {
-	if s.notify == nil || s.failed {
+	if s.notify == nil || s.failed || s.silent {
 		return pollFast
 	}
 	return pollSlow
@@ -167,12 +192,17 @@ func (s *sources) name(file string) string {
 	return name
 }
 
-// tracked tells whether the file named name is index.html or a source under
-// src or of a local package. The app's directory is watched for index.html,
-// so it reports the other files there too, such as js.importmap.json, which
-// dev writes itself.
+// tracked tells whether the file named name is index.html, an env file or a
+// source under src or of a local package. The app's directory is watched for those beside src, so
+// it reports the other files there too, such as js.importmap.json, which dev
+// writes itself.
 func tracked(name string) bool {
-	return name == "index.html" || (strings.HasPrefix(name, "src/") || isLocal(name)) && source(name)
+	return name == "index.html" || envFile(name) || (strings.HasPrefix(name, "src/") || isLocal(name)) && source(name)
+}
+
+// envFile tells whether name is one of the env files dev reads.
+func envFile(name string) bool {
+	return slices.Contains(viteenv.Files("development"), name)
 }
 
 // source tells whether a file is one the app is built from. Editors save
@@ -219,12 +249,23 @@ func (s *sources) record(name string, info fs.FileInfo, changed func(name string
 }
 
 // scan walks src/, watches any directory not yet watched, and calls changed,
-// if not nil, for index.html and each source whose stamp differs from the last.
+// if not nil, for index.html, each env file and each source whose stamp
+// differs from the last, and for each env file and source that went.
 func (s *sources) scan(changed func(name string)) {
 	s.failed = false
 	s.watch(".")
 	if info, err := fs.Stat(s.fsys, "index.html"); err == nil && !info.IsDir() {
 		s.record("index.html", info, changed)
+	}
+	for _, name := range viteenv.Files("development") {
+		if info, err := fs.Stat(s.fsys, name); err == nil && !info.IsDir() {
+			s.record(name, info, changed)
+		} else if _, ok := s.modified[name]; ok {
+			delete(s.modified, name)
+			if changed != nil {
+				changed(name)
+			}
+		}
 	}
 	seen := map[string]bool{}
 	roots := []string{"src"}

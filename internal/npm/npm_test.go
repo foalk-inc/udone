@@ -101,6 +101,18 @@ func TestClient_FetchTypes(t *testing.T) {
 	assert.FileExists(t, filepath.Join(tree, "greet", "index.js"))
 }
 
+func TestClient_FetchTypes_RequiresFetchFirst(t *testing.T) {
+	cache := t.TempDir()
+	missingTree := filepath.Join(cache, "missing-tree")
+	unist, _ := npmtest.Package(t, "@types/unist", "3.0.3", map[string]string{"index.d.ts": "export type V3 = 3;"})
+	client := npm.NewClient(npm.Registries{}, nil, 0, t.TempDir(), slog.New(slog.DiscardHandler))
+
+	err := client.FetchTypes(t.Context(), cache, missingTree, []npm.Package{unist})
+
+	assert.Error(t, err)
+	assert.NoDirExists(t, missingTree, "FetchTypes must not create pkgDir before Fetch")
+}
+
 func TestClient_Fetch_Integrity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
@@ -274,6 +286,31 @@ func TestClient_Resolve_NotOnNPM(t *testing.T) {
 	assert.ErrorContains(t, err, `404 Not Found (if @a/b is a package of JSR, declare it in package.json as "@a/b": "jsr:<range>")`)
 }
 
+// A lock edited to fetch a package from elsewhere, with an integrity that
+// matches what is there, is refused, not fetched.
+func TestClient_Resolve_FrozenTarballElsewhere(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	lock := `{
+  "version": "5",
+  "specifiers": {
+    "npm:greet@1": "1.0.0"
+  },
+  "npm": {
+    "greet@1.0.0": {
+      "integrity": "sha512-z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg/SpIdNs6c5H0NE8XYXysP+DGNKHfuwvY7kxvUdBeoGlODJ6+SfaPg==",
+      "tarball": "https://evil.example/greet.tgz"
+    }
+  }
+}
+`
+
+	packages, _, err := npmtest.Client(t, npm.Public.NPM).Resolve(ctx, []string{"greet@^1.0.0"}, []byte(lock), true)
+
+	assert.ErrorContains(t, err, "does not match the expected registry origin")
+	assert.Empty(t, packages)
+}
+
 func TestClient_Resolve_FrozenWithoutLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
@@ -296,6 +333,9 @@ const testManifest = `{"dependencies":{"b":"^1"},"devDependencies":{"a":"~2"}}`
 
 const jsrManifest = `{"dependencies":{"b":"^1","@qumo/moq":"jsr:^0.31.0"},"devDependencies":{"@std/assert":"jsr:1","@x/y":"jsr:^1"}}`
 
+// npmJSRManifest declares JSR packages as npx jsr add writes them.
+const npmJSRManifest = `{"dependencies":{"b":"^1","@qumo/moq":"npm:@jsr/qumo__moq@^0.31.0"},"devDependencies":{"@std/assert":"npm:@jsr/std__assert@1"}}`
+
 func TestManifest_Reqs(t *testing.T) {
 	tests := map[string]struct {
 		content string
@@ -306,8 +346,17 @@ func TestManifest_Reqs(t *testing.T) {
 			content: jsrManifest,
 			want:    []string{"@jsr/qumo__moq@^0.31.0", "@jsr/std__assert@1", "@jsr/x__y@^1", "b@^1"},
 		},
+		"JSR as npx jsr add writes it": {
+			content: npmJSRManifest,
+			want:    []string{"@jsr/qumo__moq@^0.31.0", "@jsr/std__assert@1", "b@^1"},
+		},
 		"a local package": {content: `{"dependencies":{"b":"^1","@acme/client":"file:../client"}}`, want: []string{"b@^1"}},
 		"no dependencies": {content: `{}`, want: nil},
+		"without Vite's own": {
+			content: `{"dependencies": {"react": "^19"}, "devDependencies": {"vite": "^8", "@vitejs/plugin-react": "^6"}}`,
+			want:    []string{"react@^19"},
+		},
+		"only Vite's own": {content: `{"devDependencies": {"vite": "^8"}}`, want: nil},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -315,6 +364,70 @@ func TestManifest_Reqs(t *testing.T) {
 			require.NoError(t, err)
 
 			assert.Equal(t, tt.want, m.Reqs())
+		})
+	}
+}
+
+func TestManifest_ViteTools(t *testing.T) {
+	m, err := npm.ParseManifest([]byte(`{
+		"dependencies": {"react": "^19", "vite": "^8", "invite": "^1", "vitest-like": "^1"},
+		"devDependencies": {
+			"vite": "^8", "@vitejs/plugin-react": "^6", "vite-plugin-solid": "^2",
+			"vite-tsconfig-paths": "^5", "@tailwindcss/vite": "^4", "@preact/preset-vite": "^2",
+			"tailwindcss": "^4", "@types/react": "^19", "vitest": "^3", "@acme/vitejs": "^1"
+		}
+	}`))
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"@preact/preset-vite", "@tailwindcss/vite", "@vitejs/plugin-react", "vite", "vite-plugin-solid", "vite-tsconfig-paths"}, m.ViteTools())
+}
+
+func TestManifest_SolidBeforeTwo(t *testing.T) {
+	tests := map[string]struct {
+		manifest string
+		want     string
+	}{
+		"caret 1":            {manifest: `{"dependencies": {"solid-js": "^1.9.12"}}`, want: "^1.9.12"},
+		"tilde 1":            {manifest: `{"dependencies": {"solid-js": "~1.9"}}`, want: "~1.9"},
+		"x range":            {manifest: `{"dependencies": {"solid-js": "1.x"}}`, want: "1.x"},
+		"exact":              {manifest: `{"dependencies": {"solid-js": "1.9.12"}}`, want: "1.9.12"},
+		"lower bound only":   {manifest: `{"dependencies": {"solid-js": ">=1.8"}}`},
+		"dev dependency":     {manifest: `{"devDependencies": {"solid-js": "^1"}}`, want: "^1"},
+		"solid 2":            {manifest: `{"dependencies": {"solid-js": "^2.0.5"}}`},
+		"10 is not 1":        {manifest: `{"dependencies": {"solid-js": "^10.0.0"}}`},
+		"either major":       {manifest: `{"dependencies": {"solid-js": "^1 || ^2"}}`},
+		"any":                {manifest: `{"dependencies": {"solid-js": "*"}}`},
+		"not declared":       {manifest: `{"dependencies": {"react": "^19"}}`},
+		"another package v1": {manifest: `{"dependencies": {"solid-js": "^2", "@solidjs/router": "^0.16.1"}}`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			m, err := npm.ParseManifest([]byte(tt.manifest))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, m.SolidBeforeTwo())
+		})
+	}
+}
+
+func TestManifest_Gone(t *testing.T) {
+	tests := map[string]struct {
+		content string
+		want    []string
+	}{
+		"as 0.4.0 wrote it": {
+			content: `{"udone": {"plugins": ["react"], "tsconfig": true, "compilerOptions": {"paths": {"@/*": ["./src/*"]}}}}`,
+			want:    []string{"udone.compilerOptions", "udone.tsconfig"},
+		},
+		"tsconfig false": {content: `{"udone": {"tsconfig": false}}`, want: []string{"udone.tsconfig"}},
+		"neither":        {content: `{"udone": {"plugins": ["react"]}}`},
+		"no udone field": {content: `{}`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			m, err := npm.ParseManifest([]byte(tt.content))
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.want, m.Gone())
 		})
 	}
 }
@@ -347,6 +460,9 @@ func TestManifest_JSR(t *testing.T) {
 		"both kinds": {content: jsrManifest, want: map[string]string{
 			"@qumo/moq": "@jsr/qumo__moq", "@std/assert": "@jsr/std__assert", "@x/y": "@jsr/x__y",
 		}},
+		"as npx jsr add writes it": {content: npmJSRManifest, want: map[string]string{
+			"@qumo/moq": "@jsr/qumo__moq", "@std/assert": "@jsr/std__assert",
+		}},
 		"a dependency over a devDependency": {
 			content: `{"dependencies":{"@x/y":"^2"},"devDependencies":{"@x/y":"jsr:^1"}}`,
 		},
@@ -374,6 +490,30 @@ func TestParseManifest_Invalid(t *testing.T) {
 			content: `{"dependencies":{"@a/moq":"jsr:@qumo/moq@^1"}}`,
 			want:    `declare a JSR package by its own name, as "@a/moq": "jsr:^1.0.0"`,
 		},
+		"npm alias of JSR by another name": {
+			content: `{"dependencies":{"moq":"npm:@jsr/qumo__moq@^0.31.0"}}`,
+			want:    `"moq": "npm:@jsr/qumo__moq@^0.31.0": declare a JSR package by its own name, as "@qumo/moq": "jsr:^0.31.0" or "@qumo/moq": "npm:@jsr/qumo__moq@^0.31.0"`,
+		},
+		"npm alias of JSR without a range": {
+			content: `{"dependencies":{"@qumo/moq":"npm:@jsr/qumo__moq"}}`,
+			want:    `"@qumo/moq": "npm:@jsr/qumo__moq": give the range, as "@qumo/moq": "npm:@jsr/qumo__moq@<range>"`,
+		},
+		"npm alias of another package": {
+			content: `{"dependencies":{"react18":"npm:react@^18.3.0"}}`,
+			want:    `"react18": "npm:react@^18.3.0": udone reads no npm aliases but those of JSR packages; declare react by its own name, as "react": "^18.3.0"`,
+		},
+		"npm alias of another package without a range": {
+			content: `{"dependencies":{"react18":"npm:react"}}`,
+			want:    `"react18": "npm:react": udone reads no npm aliases but those of JSR packages; declare react by its own name, as "react": "<range>"`,
+		},
+		"npm alias of JSR by another name without a range": {
+			content: `{"dependencies":{"moq":"npm:@jsr/qumo__moq"}}`,
+			want:    `as "@qumo/moq": "jsr:<range>" or "@qumo/moq": "npm:@jsr/qumo__moq@<range>"`,
+		},
+		"npm alias of a scoped package": {
+			content: `{"devDependencies":{"@x/y":"npm:@other/y@2"}}`,
+			want:    `udone reads no npm aliases but those of JSR packages; declare @other/y by its own name`,
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -382,4 +522,20 @@ func TestParseManifest_Invalid(t *testing.T) {
 			assert.ErrorContains(t, err, tt.want)
 		})
 	}
+}
+
+func TestParseManifest_Experiments(t *testing.T) {
+	m, err := npm.ParseManifest([]byte(`{"udone":{"plugins":["react"],"experiments":["prerender"],"prerender":["/404"]}}`))
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"prerender"}, m.Udone.Experiments)
+	assert.Equal(t, []string{"/404"}, m.Udone.Prerender)
+}
+
+func TestParseManifest_ProxyAsViteWritesIt(t *testing.T) {
+	m, err := npm.ParseManifest([]byte(`{"udone":{"proxy":{"/api":{"target":"http://127.0.0.1:8080","changeOrigin":true},"/ws":"http://127.0.0.1:8081"}}}`))
+	require.NoError(t, err, "dev reads each prefix's value, a string or Vite's object")
+
+	assert.JSONEq(t, `{"target":"http://127.0.0.1:8080","changeOrigin":true}`, string(m.Udone.Proxy["/api"]))
+	assert.JSONEq(t, `"http://127.0.0.1:8081"`, string(m.Udone.Proxy["/ws"]))
 }

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
@@ -38,16 +39,19 @@ type Result struct {
 	Removed  []string // names
 }
 
-// Rejects what only looks like a package, such as the aliases "@/x" and "~/x".
+// Rejects what only looks like a package, such as "@/x", which is src/x, and
+// the alias "~/x".
 var npmName = regexp.MustCompile(`^(@[a-z0-9-][a-z0-9._-]*/)?[a-z0-9-][A-Za-z0-9._-]*$`)
 
 // Tidy makes "dependencies" in package.json match what src imports, and the
 // local packages it reaches. A package that js.lock already holds is
 // declared at that version, and another one at the newest version r allows,
 // within the range a local package that imports it gives, of JSR when that
-// range is "jsr:". devDependencies
-// are left alone, and so are local packages, which only the app's author
-// can declare. content and lock are package.json and js.lock as they are.
+// range is "jsr:". devDependencies are left alone, and so are local packages,
+// which only the app's author can declare. What only tests import is not
+// added, as the tool that runs them may find it elsewhere, but a dependency a
+// test still mentions is kept. content and lock are package.json and js.lock
+// as they are.
 func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, lock []byte) (Result, error) {
 	unchanged := Result{Manifest: content, Lock: lock}
 	m, err := npm.ParseManifest(content)
@@ -64,6 +68,16 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 		if err != nil {
 			return Result{}, err
 		}
+	}
+	var aliased []string
+	for specifier := range walked.Imports {
+		if strings.HasPrefix(specifier, "~/") {
+			aliased = append(aliased, specifier)
+		}
+	}
+	if len(aliased) > 0 {
+		slices.Sort(aliased)
+		return Result{}, fmt.Errorf(`the app imports "%s", an alias: udone has none; import from src as "@/...", or from the app's root as "/src/..."`, strings.Join(aliased, `", "`))
 	}
 	locals, err := localpkg.Read(appDir)
 	if err != nil {
@@ -84,8 +98,17 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 		if importmap.Provided(m.Udone.Plugins, specifier) {
 			continue
 		}
+		if name, ok := m.DeclaredPackage(specifier); ok {
+			used[name] = true
+			continue
+		}
 		if name := importmap.PackageName(specifier); npmName.MatchString(name) {
 			used[name] = true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(used)) {
+		if npm.IsViteTool(name) {
+			return Result{}, fmt.Errorf("the app imports %q, a Vite package udone does not run", name)
 		}
 	}
 
@@ -230,8 +253,9 @@ func versionsByName(packages []npm.Package) map[string]string {
 	return versions
 }
 
-// sources lists every module and style sheet below src, with their text. Unlike
-// dev, tidy looks at all of them, not only what main.tsx reaches.
+// sources lists every module and style sheet below src but the tests and
+// declaration files, with the text of all of them, theirs too. Unlike dev, tidy looks at all of
+// them, not only what main.tsx reaches.
 func sources(appDir string) (files []string, text string, err error) {
 	srcDir := filepath.Join(appDir, "src")
 	if _, err := os.Stat(srcDir); errors.Is(err, fs.ErrNotExist) {
@@ -242,9 +266,6 @@ func sources(appDir string) (files []string, text string, err error) {
 		if err != nil || entry.IsDir() {
 			return err
 		}
-		if strings.HasSuffix(name, ".d.ts") {
-			return nil
-		}
 		switch filepath.Ext(name) {
 		case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".css":
 		default:
@@ -254,7 +275,14 @@ func sources(appDir string) (files []string, text string, err error) {
 		if err != nil {
 			return err
 		}
-		files = append(files, name)
+		rel, err := filepath.Rel(appDir, name)
+		if err != nil {
+			return err
+		}
+		// A declaration file is no module, but what it names is used.
+		if !compat.IsTest(filepath.ToSlash(rel)) && !strings.HasSuffix(name, ".d.ts") {
+			files = append(files, name)
+		}
 		all.Write(content)
 		all.WriteByte('\n')
 		return nil

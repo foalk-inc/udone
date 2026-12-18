@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
 import Window from "../../components/Window.tsx";
 import { bench, type Row } from "./bench.data.ts";
-import { disk } from "./Benchmarks.tsx";
+import { disk, page } from "./Benchmarks.tsx";
 
 // What a new worktree holds, measured by bench/worktree: the app's own files
 // for udone, and the app with its node_modules for Vite with npm.
@@ -13,7 +13,6 @@ function row(tool: string): Row {
 const udone = row("udone");
 const npm = row("Vite, npm");
 const others = bench.rows.filter((r) => r !== udone && r !== npm);
-const times = Math.round(npm.bytes / udone.bytes / 100) * 100;
 const othersDisk = [...new Set(others.map((r) => disk(r.bytes)))].join(" to ");
 
 // One line of a directory listing. Nearly all of the npm worktree is
@@ -71,18 +70,13 @@ export default function Footprint() {
         <Tree title="Vite with npm" entries={viteTree} />
         <Tree title="udone" entries={udoneTree} />
       </div>
-      <div class="footprint-copy">
-        <h3>Disk per worktree</h3>
-        <p class="footprint-times">
-          {times.toLocaleString("en")}× less on disk
-        </p>
-        <p>
-          An app is its own files: a new React app is {disk(udone.bytes)}. Every clone and every git
-          worktree runs as it is, so agents working side by side never wait.
-        </p>
+      <div>
+        <h3 class="footprint-times">Only your own files on disk</h3>
         <p class="footprint-note">
-          What one new worktree of the same React app holds, besides the package manager's shared cache, measured on {bench.date}. With pnpm, Bun or Deno,
-          Vite's takes {othersDisk}.
+          A new worktree holds your app and nothing else: no node_modules. Sizes vary with the
+          app; for the same React app, {disk(udone.bytes)} with udone, {disk(npm.bytes)} with Vite
+          and npm, {othersDisk} with pnpm, Bun or Deno (shared caches not counted). Measured on a
+          GitHub Actions runner, {bench.date}: <a href={page}>how</a>.
         </p>
       </div>
     </div>

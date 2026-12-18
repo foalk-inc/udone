@@ -34,11 +34,14 @@ func DefaultPath() string {
 
 // Sample is one load.
 type Sample struct {
-	Ready    float64 `json:"ready"` // ms from navigation until the load event has ended and #root has content
-	LCP      float64 `json:"lcp"`   // ms to the largest contentful paint
-	Requests int     `json:"requests"`
-	Bytes    float64 `json:"bytes"` // transferred
-	Waves    int     `json:"waves"` // round trips in a row, by when requests start
+	Ready float64 `json:"ready"` // ms from navigation until the load event has ended and #root has content
+	LCP   float64 `json:"lcp"`   // ms to the largest contentful paint
+	// Interactive is ms until a click on the first button in #root changed
+	// its text, with Network.Click; 0 without.
+	Interactive float64 `json:"interactive,omitempty"`
+	Requests    int     `json:"requests"`
+	Bytes       float64 `json:"bytes"` // transferred
+	Waves       int     `json:"waves"` // round trips in a row, by when requests start
 }
 
 // Browser is a headless Chrome, driven over the DevTools protocol.
@@ -51,8 +54,18 @@ type Browser struct {
 
 	next    atomic.Int64
 	mu      sync.Mutex
-	waiting map[int64]chan json.RawMessage
+	waiting map[int64]chan reply
+	done    chan struct{} // closed when the connection is
 }
+
+// reply is the browser's answer to a call: its result, or its error.
+type reply struct {
+	result json.RawMessage
+	err    string
+}
+
+// closeTimeout bounds closing a page, which a stuck browser may never answer.
+const closeTimeout = 10 * time.Second
 
 // Launch starts the browser at the path chrome, with flags added to its own.
 func Launch(ctx context.Context, chrome string, flags ...string) (*Browser, error) {
@@ -66,13 +79,14 @@ func Launch(ctx context.Context, chrome string, flags ...string) (*Browser, erro
 	cmd := exec.Command(chrome, append(args, "about:blank")...)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 	endpoint := make(chan string, 1)
 	go func() {
+		defer close(endpoint) // with no endpoint when the browser exits first
 		buf := make([]byte, 0, 4096)
 		chunk := make([]byte, 1024)
 		for {
@@ -90,10 +104,18 @@ func Launch(ctx context.Context, chrome string, flags ...string) (*Browser, erro
 		}
 		go func() { _, _ = io.Copy(io.Discard, stderr) }() // not actionable: keeps Chrome from blocking on a full pipe
 	}()
-	b := &Browser{cmd: cmd, dir: dir, waiting: map[int64]chan json.RawMessage{}}
+	b := &Browser{cmd: cmd, dir: dir, waiting: map[int64]chan reply{}, done: make(chan struct{})}
 	var url string
 	select {
-	case url = <-endpoint:
+	case u, ok := <-endpoint:
+		if !ok {
+			b.Close()
+			return nil, errors.New("the browser exited before it started")
+		}
+		url = u
+	case <-ctx.Done():
+		b.Close()
+		return nil, ctx.Err()
 	case <-time.After(30 * time.Second):
 		b.Close()
 		return nil, errors.New("the browser did not start")
@@ -129,7 +151,9 @@ func (b *Browser) Close() {
 }
 
 // read hands each answer to the call that waits for it; events are ignored.
+// When the connection ends, it closes done for the calls still waiting.
 func (b *Browser) read() {
+	defer close(b.done)
 	for {
 		var m struct {
 			ID     int64           `json:"id"`
@@ -152,19 +176,24 @@ func (b *Browser) read() {
 			continue
 		}
 		if m.Error != nil {
-			ch <- json.RawMessage(`{"error":` + fmt.Sprintf("%q", m.Error.Message) + `}`)
+			ch <- reply{err: m.Error.Message}
 			continue
 		}
-		ch <- m.Result
+		ch <- reply{result: m.Result}
 	}
 }
 
 func (b *Browser) call(ctx context.Context, session, method string, params, result any) error {
 	id := b.next.Add(1)
-	ch := make(chan json.RawMessage, 1)
+	ch := make(chan reply, 1)
 	b.mu.Lock()
 	b.waiting[id] = ch
 	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		delete(b.waiting, id)
+		b.mu.Unlock()
+	}()
 	msg := map[string]any{"id": id, "method": method}
 	if params != nil {
 		msg["params"] = params
@@ -175,27 +204,34 @@ func (b *Browser) call(ctx context.Context, session, method string, params, resu
 	if err := wsjson.Write(ctx, b.conn, msg); err != nil {
 		return err
 	}
+	var r reply
 	select {
-	case raw := <-ch:
-		var e struct {
-			Error string `json:"error"`
+	case r = <-ch:
+	case <-b.done:
+		select {
+		case r = <-ch: // answered just before the connection ended
+		default:
+			return fmt.Errorf("%s: the browser closed the connection", method)
 		}
-		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
-			return fmt.Errorf("%s: %s", method, e.Error)
-		}
-		if result != nil {
-			return json.Unmarshal(raw, result)
-		}
-		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	if r.err != "" {
+		return fmt.Errorf("%s: %s", method, r.err)
+	}
+	if result != nil {
+		return json.Unmarshal(r.result, result)
+	}
+	return nil
 }
 
 // Network is the connection to emulate.
 type Network struct {
 	Latency        int     // round trip time, ms
 	BytesPerSecond float64 // -1 for no limit
+	// Click times when the page answers a click (see clickScript): a load
+	// then also waits for that.
+	Click bool
 }
 
 // Records, from the start of the page, when #root first has content. A page
@@ -213,6 +249,25 @@ new PerformanceObserver(l => { for (const e of l.getEntries()) window.__lcp = e.
   .observe({type: 'largest-contentful-paint', buffered: true});
 `
 
+// Clicks the first button in #root every 4 ms or so, from when there is one,
+// until its text changes, and records when it has: the page has answered.
+// What a page shows before its scripts run, as prerendered HTML, does not
+// answer; the button its scripts draw in its place does. The text is read
+// again at the next round, after React's microtask has drawn the change.
+const clickScript = `
+window.__interactive = 0;
+(() => {
+  let before = null;
+  const poll = () => {
+    const b = document.querySelector('#root button');
+    if (b && before !== null && b.textContent !== before) { window.__interactive = performance.now(); return; }
+    if (b) { before = b.textContent; b.click(); }
+    setTimeout(poll, 0);
+  };
+  poll();
+})();
+`
+
 const collectScript = `(() => {
   const res = performance.getEntriesByType('resource');
   const starts = res.map(e => e.startTime).sort((a, b) => a - b);
@@ -220,7 +275,7 @@ const collectScript = `(() => {
   for (const s of starts) { if (s - last > 0.6 * ` + "%d" + `) waves++; last = s; }
   const nav = performance.getEntriesByType('navigation')[0];
   return JSON.stringify({
-    ready: Math.max(window.__ready, nav.loadEventEnd), lcp: window.__lcp, waves,
+    ready: Math.max(window.__ready, nav.loadEventEnd), lcp: window.__lcp, interactive: window.__interactive || 0, waves,
     requests: res.length + 1,
     bytes: res.reduce((n, e) => n + e.transferSize, nav.transferSize),
   });
@@ -288,8 +343,10 @@ func (b *Browser) Open(ctx context.Context, url string) (*Page, error) {
 
 // Close closes the page and its context.
 func (p *Page) Close() {
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
 	// not actionable: the context only holds this page, and the browser ends with the run
-	_ = p.b.call(context.Background(), "", "Target.disposeBrowserContext", map[string]any{"browserContextId": p.context}, nil)
+	_ = p.b.call(ctx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": p.context}, nil)
 }
 
 // Eval evaluates the JavaScript expr in the page and returns its value as a
@@ -330,17 +387,26 @@ func (p *Page) Wait(ctx context.Context, cond string) error {
 
 // Load loads url in a new context with an empty cache, and waits for content in #root.
 func (b *Browser) Load(ctx context.Context, url string, n Network) (Sample, error) {
-	return b.load(ctx, url, n, false)
+	return b.load(ctx, url, n, false, nil)
 }
 
 // Revisit loads url in a new context once, leaves it, and loads it again,
 // as a returning visitor would: the second load, which it measures, has the
 // cache the first one filled, kept as the server's headers allow.
 func (b *Browser) Revisit(ctx context.Context, url string, n Network) (Sample, error) {
-	return b.load(ctx, url, n, true)
+	return b.load(ctx, url, n, true, nil)
 }
 
-func (b *Browser) load(ctx context.Context, url string, n Network, revisit bool) (Sample, error) {
+// RevisitAfter is Revisit with change run while the page is left, such as a
+// deploy of a new build at url: the second load finds the first one's cache
+// and the server's new files.
+func (b *Browser) RevisitAfter(ctx context.Context, url string, n Network, change func()) (Sample, error) {
+	return b.load(ctx, url, n, true, change)
+}
+
+// load loads url, and with revisit loads it again after leaving it, calling
+// between, if not nil, in between.
+func (b *Browser) load(ctx context.Context, url string, n Network, revisit bool, between func()) (Sample, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	p, err := b.newPage(ctx)
@@ -348,6 +414,10 @@ func (b *Browser) load(ctx context.Context, url string, n Network, revisit bool)
 		return Sample{}, err
 	}
 	defer p.Close()
+	script := readyScript
+	if n.Click {
+		script += clickScript
+	}
 	for _, step := range []struct {
 		method string
 		params any
@@ -358,28 +428,37 @@ func (b *Browser) load(ctx context.Context, url string, n Network, revisit bool)
 		{"Network.emulateNetworkConditions", map[string]any{
 			"offline": false, "latency": n.Latency, "downloadThroughput": n.BytesPerSecond, "uploadThroughput": n.BytesPerSecond,
 		}},
-		{"Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": readyScript}},
+		{"Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": script}},
 		{"Page.navigate", map[string]any{"url": url}},
 	} {
 		if err := b.call(ctx, p.session, step.method, step.params, nil); err != nil {
 			return Sample{}, err
 		}
 	}
-	const loaded = `document.readyState === 'complete' && window.__ready !== null && performance.getEntriesByType('navigation')[0].loadEventEnd > 0`
+	loaded := `document.readyState === 'complete' && window.__ready !== null && performance.getEntriesByType('navigation')[0].loadEventEnd > 0`
+	if n.Click {
+		loaded += ` && window.__interactive > 0`
+	}
 	if err := p.Wait(ctx, loaded); err != nil {
 		return Sample{}, fmt.Errorf("%s never showed content: %w", url, err)
 	}
 	if revisit {
 		// Away and back: a new document, so the timings are the second load's.
-		for _, step := range []struct{ url, cond string }{
-			{"about:blank", `location.href === 'about:blank'`},
-			{url, loaded},
+		for _, step := range []struct {
+			url, cond string
+			then      func()
+		}{
+			{"about:blank", `location.href === 'about:blank'`, between},
+			{url, loaded, nil},
 		} {
 			if err := b.call(ctx, p.session, "Page.navigate", map[string]any{"url": step.url}, nil); err != nil {
 				return Sample{}, err
 			}
 			if err := p.Wait(ctx, step.cond); err != nil {
 				return Sample{}, fmt.Errorf("%s never showed content again: %w", url, err)
+			}
+			if step.then != nil {
+				step.then()
 			}
 		}
 	}

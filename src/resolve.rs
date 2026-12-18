@@ -22,8 +22,8 @@ use deno_npm::resolution::{
     SnapshotFromLockfileParams, snapshot_from_lockfile,
 };
 use deno_npm::{NpmPackageId, NpmResolutionPackage};
-use deno_semver::jsr::JsrDepPackageReq;
 use deno_semver::VersionReq;
+use deno_semver::jsr::JsrDepPackageReq;
 use deno_semver::package::{PackageNv, PackageReq};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -150,7 +150,11 @@ fn load_lock(
     for package in &snapshot.as_serialized().packages {
         let nv = &package.id.nv;
         if let Some(registry) = registries.of(&nv.name) {
-            let tarball = package.dist.as_ref().map(|d| d.tarball.as_str()).unwrap_or("");
+            let tarball = package
+                .dist
+                .as_ref()
+                .map(|d| d.tarball.as_str())
+                .unwrap_or("");
             if !tarball.starts_with(registry) {
                 return Err(format!(
                     "js.lock: {nv} is a package of {registry}, but its tarball is {tarball:?}; run udone tidy -u"
@@ -178,7 +182,10 @@ fn reachable<'a>(
         let package = snapshot
             .package_from_id(&id)
             .ok_or_else(|| format!("{} is not in the graph", id.as_serialized()))?;
-        if found.insert(id.as_serialized().to_string(), package).is_none() {
+        if found
+            .insert(id.as_serialized().to_string(), package)
+            .is_none()
+        {
             queue.extend(package.dependencies.values().cloned());
         }
     }
@@ -267,8 +274,7 @@ fn parse_req(text: &str) -> Result<PackageReq, String> {
         name: name.into(),
         version_req: VersionReq::parse_from_npm(range).map_err(|e| format!("{text}: {e}"))?,
     };
-    PackageReq::from_str_normalized(&req.to_string_normalized())
-        .map_err(|e| format!("{text}: {e}"))
+    PackageReq::from_str_normalized(&req.to_string_normalized()).map_err(|e| format!("{text}: {e}"))
 }
 
 pub fn resolve(input: &str) -> Result<String, String> {
@@ -434,7 +440,10 @@ mod tests {
         }))
         .unwrap_err();
 
-        assert!(err.contains("b@") && err.contains("run udone tidy"), "{err}");
+        assert!(
+            err.contains("b@") && err.contains("run udone tidy"),
+            "{err}"
+        );
     }
 
     // tidy relies on this to declare a package without moving its version.
@@ -477,8 +486,20 @@ mod tests {
     fn dev_accepts_its_own_lock_for_every_way_of_writing_a_requirement() {
         let registry = json!({ "a": packument("a", &[("4.0.0", OLD), ("4.2.1", OLD)]) });
         for range in [
-            "^4", "~4.2", "4", "4.x", "^4.0.0", "4.2.1", "=4.2.1", "*", "", ">=4 <5",
-            ">= 4.0.0 < 5.0.0", "^3 || ^4", "4.0.0 - 4.2.1", "latest",
+            "^4",
+            "~4.2",
+            "4",
+            "4.x",
+            "^4.0.0",
+            "4.2.1",
+            "=4.2.1",
+            "*",
+            "",
+            ">=4 <5",
+            ">= 4.0.0 < 5.0.0",
+            "^3 || ^4",
+            "4.0.0 - 4.2.1",
+            "latest",
         ] {
             let req = format!("a@{range}");
             let req = req.as_str();
@@ -513,8 +534,15 @@ mod tests {
         .unwrap();
         let lock = first["lock"].as_str().unwrap();
         let entries: Value = serde_json::from_str(lock).unwrap();
-        assert_eq!(entries["npm"]["@jsr/a__b@1.0.0"]["tarball"], json!(format!("{JSR}~/11/@jsr/a__b/1.0.0.tgz")));
-        assert_eq!(entries["npm"]["c@1.0.0"]["tarball"], Value::Null, "the npm registry's follows from the name");
+        assert_eq!(
+            entries["npm"]["@jsr/a__b@1.0.0"]["tarball"],
+            json!(format!("{JSR}~/11/@jsr/a__b/1.0.0.tgz"))
+        );
+        assert_eq!(
+            entries["npm"]["c@1.0.0"]["tarball"],
+            Value::Null,
+            "the npm registry's follows from the name"
+        );
 
         let result = run(json!({
             "reqs": ["@jsr/a__b@^1.0.0", "c@^1.0.0"], "packuments": {}, "lock": lock,
@@ -528,10 +556,13 @@ mod tests {
             .iter()
             .map(|p| p["dist"]["tarball"].as_str().unwrap())
             .collect();
-        assert_eq!(tarballs, [
-            format!("{JSR}~/11/@jsr/a__b/1.0.0.tgz"),
-            "https://registry.npmjs.org/c/-/c-1.0.0.tgz".to_string(),
-        ]);
+        assert_eq!(
+            tarballs,
+            [
+                format!("{JSR}~/11/@jsr/a__b/1.0.0.tgz"),
+                "https://registry.npmjs.org/c/-/c-1.0.0.tgz".to_string(),
+            ]
+        );
     }
 
     #[test]
@@ -544,7 +575,10 @@ mod tests {
         .unwrap();
         let lock = first["lock"].as_str().unwrap();
         for (tarball, want) in [
-            (Value::String("https://evil.test/a__b.tgz".into()), "tarball"),
+            (
+                Value::String("https://evil.test/a__b.tgz".into()),
+                "tarball",
+            ),
             (Value::Null, "run udone tidy -u"),
             (
                 Value::String("https://registry.npmjs.org/@jsr/a__b/-/a__b-1.0.0.tgz".into()),
@@ -554,7 +588,10 @@ mod tests {
             let mut edited: Value = serde_json::from_str(lock).unwrap();
             edited["npm"]["@jsr/a__b@1.0.0"]["tarball"] = tarball;
             if edited["npm"]["@jsr/a__b@1.0.0"]["tarball"].is_null() {
-                edited["npm"]["@jsr/a__b@1.0.0"].as_object_mut().unwrap().remove("tarball");
+                edited["npm"]["@jsr/a__b@1.0.0"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("tarball");
             }
 
             let err = run(json!({

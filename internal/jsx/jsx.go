@@ -46,8 +46,9 @@ func (c Compiler) Compile(ctx context.Context, name string, source []byte) (stri
 // options are the esbuild options that Compile compiles name with.
 func (c Compiler) options(name string) api.TransformOptions {
 	options := api.TransformOptions{
-		Loader: loader(name), Format: api.FormatDefault, Sourcefile: name,
+		Loader: Loader(name), Format: api.FormatDefault, Sourcefile: name,
 		MinifyWhitespace: c.Production, MinifyIdentifiers: c.Production, MinifySyntax: c.Production,
+		Supported: lowered(),
 	}
 	if c.ImportSource != "" {
 		options.JSX = api.JSXAutomatic
@@ -55,6 +56,20 @@ func (c Compiler) options(name string) api.TransformOptions {
 		options.JSXDev = !c.Production
 	}
 	return options
+}
+
+// Walk sets in o what makes esbuild's bundler read a file as c compiles it,
+// so that a walk of the app's imports need not compile each file and then
+// parse the result. It returns, by specifier, the names that c's output may
+// import beyond what the bundler's does: with Refresh, react-refresh's
+// runtime, which c imports in a module with components.
+func (c Compiler) Walk(o *api.BuildOptions) map[string][]string {
+	options := c.options("x.tsx")
+	o.JSX, o.JSXImportSource, o.JSXDev = options.JSX, options.JSXImportSource, options.JSXDev
+	if c.Refresh && !c.Production {
+		return map[string][]string{refreshRuntime: {"default"}}
+	}
+	return nil
 }
 
 // CacheKey is all that Compile's output depends on besides the file's name
@@ -68,7 +83,34 @@ func (c Compiler) CacheKey() string {
 	return fmt.Sprintf("jsx %#v", c.options("x.tsx"))
 }
 
-func loader(name string) api.Loader {
+// Bundle sets the options of an esbuild bundle so that the bundle compiles a
+// file, loaded as it is by Loader, as Compile does, and reports whether it
+// can: not with Refresh, which is udone's own. That spares the bundle a
+// second parse, of Compile's output. The bundle may minify where Compile
+// does not.
+func (c Compiler) Bundle(options *api.BuildOptions) bool {
+	if c.Refresh && !c.Production {
+		return false
+	}
+	options.Supported = lowered()
+	if c.ImportSource != "" {
+		options.JSX = api.JSXAutomatic
+		options.JSXImportSource = c.ImportSource
+		options.JSXDev = !c.Production
+	}
+	return true
+}
+
+// lowered are the features that Compile compiles away. esbuild's default
+// target, esnext, keeps decorators as written, as Lit's @customElement, and no
+// browser runs them yet.
+func lowered() map[string]bool {
+	return map[string]bool{"decorators": false}
+}
+
+// Loader is the esbuild loader of the file named name: .ts has no JSX and
+// .jsx no types.
+func Loader(name string) api.Loader {
 	switch path.Ext(name) {
 	case ".ts":
 		return api.LoaderTS

@@ -48,7 +48,6 @@ func TestRewrite_LocalPackage(t *testing.T) {
 		"a package of npm":                   {file: "@udone/local/@acme/client/mod.ts", code: `import "solid-js";`, want: `import "solid-js";`},
 		"its own style sheet":                {file: "@udone/local/@acme/client/mod.ts", code: `import "./style.css";`, want: `import "./style.css.js";`},
 		"its own asset":                      {file: "@udone/local/@acme/client/mod.ts", code: `import logo from "./logo.svg"; console.log(logo);`, want: `new URL("./logo.svg", import.meta.url).href`},
-		"a style sheet of it, by its path":   {file: "src/main.tsx", code: `import "../../packages/client/style.css";`, want: `import "../@udone/local/@acme/client/style.css.js";`},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

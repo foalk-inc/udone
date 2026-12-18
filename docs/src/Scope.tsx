@@ -1,134 +1,95 @@
 import { For, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
 
-const repo = "https://github.com/foalk-inc/udone";
+const repo = "https://github.com/udone-dev/udone";
 
 const rules = [
-  "Package code does what it was published to do. udone may change where an import points, or add a small module of its own beside the files. dev serves them as published; from 0.4.0 build writes them minified, and CommonJS files as ES modules.",
-  "No fixes for one particular library. What udone handles follows from a web or npm convention that any package can use.",
-  "A different way of running packages is a plugin, which you turn on by name.",
-  "What udone decides about your packages is written in js.importmap.json, where you can read it.",
+  "Package code does what it was published to do. udone may change where an import points, add a small module of its own, or, in a build, minify, join and shake package files.",
+  "No fixes for one particular library: what udone handles follows a web or npm convention any package can use.",
+  "A different way of running packages is a plugin you turn on by name.",
+  "What udone decides about your packages is written where you can read it: js.importmap.json, and, for build, shaken.json in the output.",
+  "Package code never runs with your machine's rights, only in a browser.",
   "What does not fit these rules is an error that says why, not a workaround.",
 ] as const;
 
 interface Handled {
   readonly name: string;
-  readonly body: string;
+  readonly body: JSX.Element;
   readonly since?: string;
 }
 
 const handled: readonly Handled[] = [
   {
-    name: "TypeScript and JSX in your app",
-    body: "Compiled for Solid, React or Preact: on request in dev, ahead of time by build.",
+    name: "TypeScript and JSX",
+    body: "Compiled for the runtime plugin the app turns on: on request in dev, ahead of time by build.",
   },
   {
-    name: "Hono's JSX (hono plugin)",
-    body: "Compiled for hono/jsx/dom, like React's and Preact's. The framework is the runtime plugin the app turns on: react, preact, solid or hono.",
+    name: "Imports as TypeScript resolves them",
+    body: "Without extensions, @/ for src, or from the app root. Only your app's imports are rewritten.",
     since: "0.5.0",
   },
-  { name: "CSS under src", body: "Minified by build." },
   {
-    name: "Imports of packages",
-    body:
-      "An import map in index.html points each name at a file of the locked version, with its hash. build also preloads those files.",
+    name: "Style sheets, CSS modules, images",
+    body: 'import "./index.css", import styles from "./card.module.css", and import logo from "./logo.svg" work with no plugin.',
+    since: "0.5.0",
   },
   {
-    name: "Imports inside a package that leave out the extension",
+    name: "Imports of packages",
+    body: "An import map points each name at a file of the locked version, with its hash.",
+  },
+  {
+    name: "Imports inside a package without the extension",
     body: "The import map redirects ./util to ./util.js, or a folder to its index.js.",
   },
   {
-    name: 'Entries that only re-export, in packages marked "sideEffects": false',
-    body: "The package's name points at a small module that re-exports just what your app imports.",
+    name: 'Barrel entries, in packages marked "sideEffects": false',
+    body: "The name points at a small module that re-exports just what your app imports.",
   },
   {
     name: "Packages that read process.env",
     body: "The page defines process.env.NODE_ENV, and nothing else of Node.",
   },
-  { name: "@types packages", body: "Never loaded by the page: a browser has no use for types." },
   {
-    name: 'JSR packages, declared as "@scope/name": "jsr:^1.0.0"',
-    body:
-      "Resolved and fetched from JSR's npm registry, npm.jsr.io, where @scope/name is @jsr/scope__name, as JavaScript with its types. Your app imports it by its own name, which js.importmap.json keeps; dev serves its files from the cache, since CDNs do not have them.",
+    name: "JSR packages",
+    body: (
+      <>
+        Declared as "@scope/name": "jsr:^1.0.0" and fetched from JSR's npm registry. See{" "}
+        <a href="/packages">Package management</a>.
+      </>
+    ),
     since: "0.6.0",
   },
   {
-    name: "CommonJS packages (commonjs plugin)",
-    body: "A loader in the page runs them as published.",
-  },
-  {
-    name: "An ES module of a package that imports a CommonJS file by a relative path (commonjs plugin)",
-    body: "As eventemitter3, and so recharts, does: the import map sends the file to a wrapper, as for a CommonJS package.",
-    since: "0.5.0",
+    name: "Local packages",
+    body: (
+      <>
+        A package of your repository, declared as "@acme/client": "file:../packages/client" and imported
+        by its name only: its modules are bundled with your app's, and an app sheet's @import of its style
+        sheet by name is joined in. Nothing of it is written to the output of its own. See{" "}
+        <a href="/packages">Package management</a>.
+      </>
+    ),
+    since: "0.6.0",
   },
   {
     name: "Packages in a build",
     body:
-      "Written into the output, minified with their license comments kept, so the page loads them from its own host, still apart from the app's code. Each CommonJS file becomes an ES module that runs its code when it is first required, so the page needs no loader, and a file that only passes on another file's exports is left out.",
+      "Written into the output, minified, apart from the app's code, so the page loads them from its own host. CommonJS files become ES modules, and files only one entry reaches are joined into it.",
   },
   {
-    name: "CommonJS entries in a build",
+    name: "Tree shaking in a build",
     body:
-      "The import points straight at the file's module, which runs its code when the page imports it and exports what the wrapper would, so the page makes one request less for each. When another file requires it too, as react-dom requires react, its code runs when the first module that imports it runs, a moment before that require.",
-    since: "0.5.0",
-  },
-  {
-    name: "CommonJS files in a build that one entry alone reaches",
-    body:
-      "Written into that entry's module rather than as files of their own, so react-dom/client is one request, not four. A file that several entries reach, or a file of another package, keeps its own, and each file's code still runs when it is first required.",
-    since: "0.5.0",
-  },
-  {
-    name: "ES module files in a build that one entry alone reaches",
-    body:
-      "Written into that entry's module, as a bundler would, so @solidjs/signals is one request, not 44. A file that several entries of the package import keeps its own, so it still runs once and they share its state; so does a file an import() loads, one that reads import.meta, and the files of an entry in a cycle of imports with another. Another package is still imported through the import map. A module now runs the files it imports from outside it before its own.",
-    since: "0.5.0",
-  },
-  {
-    name: "React code on Preact (preact-compat plugin)",
-    body: "react and react-dom resolve to preact/compat.",
-  },
-  {
-    name: "React Fast Refresh (react-refresh plugin)",
-    body: "Components keep their state across edits in dev; react-refresh's runtime loads in the page like any package.",
-  },
-  {
-    name: "Tailwind CSS (tailwind plugin)",
-    body: "Tailwind's own executable compiles your style sheets, checked against a recorded hash.",
-  },
-  {
-    name: "Imports as TypeScript resolves them",
-    body: "Without extensions, and through aliases declared in package.json, with no plugin. Only your app's imports are rewritten.",
-    since: "0.5.0",
-  },
-  {
-    name: "Imports of style sheets",
-    body: 'import "./index.css", or a package\'s import "react-day-picker/style.css", adds the sheet to the page, once however many modules import it. No plugin needed.',
-    since: "0.5.0",
-  },
-  {
-    name: "CSS modules",
-    body: 'import styles from "./card.module.css" gives the class names, each made the file\'s own; the sheet is added to the page as any other. No plugin needed.',
-    since: "0.5.0",
-  },
-  {
-    name: "Imports of images and other files",
-    body: 'import logo from "./logo.svg" gives the file\'s URL, written as new URL("./logo.svg", import.meta.url).href. No plugin needed.',
-  },
-  {
-    name: "Local packages, beside the app",
-    body:
-      'A package of your repository that is not on npm, declared as "file:../packages/client": its modules are compiled, served and bundled as your app\'s own, and the packages they import resolve with the app\'s. No plugin needed.',
+      'For packages that declare "sideEffects", each module keeps only the code the imported names need: an app that only calls z.string() loads 22 kB of zod, not 92. shaken.json in the output says what each module kept and why.',
     since: "0.6.0",
   },
   {
-    name: "Style sheets and assets of local packages",
-    body:
-      '@import "@acme/design/web.css" in an app sheet, through the package\'s exports, or by a path into its directory; import "./card.css", a CSS module or an image in its modules. dev serves them below /@udone/local/, and build writes those the page refers to, the sheets named by their content. No plugin needed.',
-    since: "0.6.0",
-  },
-  {
-    name: "import.meta.env (vite-env plugin)",
-    body: "The VITE_ variables of .env files and the environment are written into your modules, as Vite does.",
+    name: "Plugins",
+    body: (
+      <>
+        CommonJS, React code on Preact, React Fast Refresh, Tailwind CSS and import.meta.env. See{" "}
+        <a href="/plugins">Plugins</a>.
+      </>
+    ),
   },
 ];
 
@@ -156,8 +117,9 @@ const notHandled: readonly NotHandled[] = [
   },
   {
     name: "Server-side rendering",
-    body: "Not yet.",
-    link: { href: `${repo}/discussions/35`, label: "Plan" },
+    body:
+      "udone has no JavaScript runtime on the server. Your server, in any language, serves the built files and its API, and fills in a page's first HTML from its own templates.",
+    link: { href: `${repo}/discussions/248`, label: "ADR 0014" },
   },
   {
     name: "Two versions of one package",
@@ -170,8 +132,8 @@ export default function Scope() {
   return (
     <>
       <p>
-        udone serves packages without bundling them. This page lists what it changes on the way to the
-        browser, and what it leaves alone on purpose.
+        udone serves packages without bundling them. This page lists what it changes on the way to
+        the browser, and what it leaves alone on purpose.
       </p>
 
       <h2>Rules</h2>

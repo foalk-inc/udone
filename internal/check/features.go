@@ -34,13 +34,22 @@ func features(ctx context.Context, program *compiler.Program, app string, d *bas
 		text := []byte(file.Text())
 		var visit ast.Visitor
 		visit = func(n *ast.Node) bool {
+			if ast.IsJsxOpeningLikeElement(n) {
+				uses = append(uses, jsxElementUses(d, name, file, text, n)...)
+			}
 			if ast.IsJsxAttribute(n) {
 				uses = append(uses, jsxStyleUses(d, name, file, text, n)...)
+			}
+			if ast.IsImportAttribute(n) {
+				if s, ok := d.Lookup(importAttributeKey(n)); ok {
+					line, character := scanner.GetECMALineAndUTF16CharacterOfPosition(file, scanner.GetTokenPosOfNode(n.AsImportAttribute().Value, file, false))
+					uses = append(uses, baseline.Use{File: name, Line: line + 1, Col: int(character) + 1, Status: s})
+				}
 			}
 			if ast.IsIdentifier(n) {
 				if s, ok := f.status(n); ok {
 					line, character := scanner.GetECMALineAndUTF16CharacterOfPosition(file, scanner.GetTokenPosOfNode(n, file, false))
-					uses = append(uses, baseline.Use{File: name, Line: line + 1, Col: int(character) + 1, Status: s})
+					uses = append(uses, baseline.Use{File: name, Line: line + 1, Col: int(character) + 1, Guarded: f.guarded(n, s.Key), Status: s})
 				}
 			}
 			n.ForEachChild(visit)
@@ -53,13 +62,18 @@ func features(ctx context.Context, program *compiler.Program, app string, d *bas
 }
 
 // FeatureAt returns the status of the feature of the web platform that the
-// identifier at pos in file uses, or the CSS of a JSX style attribute at pos
-// names, if any, for an editor to show on hover.
+// identifier at pos in file uses, or that the JSX at pos names, such as the
+// element <dialog> or the CSS of a style attribute, or an import's
+// attribute at pos, such as with { type: "json" }, if any, for an editor to
+// show on hover.
 // program is the app's, as Check or a language server builds it; pos is a
 // byte offset into file's text.
 func FeatureAt(ctx context.Context, program *compiler.Program, file *ast.SourceFile, pos int, d *baseline.Data) (baseline.Status, bool) {
-	if s, ok := styleAt(file, pos, d); ok {
+	if s, ok := jsxAt(file, pos, d); ok {
 		return s, true
+	}
+	if token := astnav.GetTokenAtPosition(file, pos); token != nil && token.Parent != nil && ast.IsImportAttribute(token.Parent) {
+		return d.Lookup(importAttributeKey(token.Parent))
 	}
 	id := astnav.GetTouchingPropertyName(file, pos)
 	if id == nil || !ast.IsIdentifier(id) {
@@ -70,23 +84,30 @@ func FeatureAt(ctx context.Context, program *compiler.Program, file *ast.SourceF
 	return finder{program: program, checker: c, data: d}.status(id)
 }
 
-// styleAt returns the status of the feature of CSS at pos in a JSX style
-// attribute of file, such as containerType or "inline-size" in
-// style={{containerType: "inline-size"}}: the use of jsxStyleUses whose
-// name pos touches, its start or just after its end, as for an identifier.
-func styleAt(file *ast.SourceFile, pos int, d *baseline.Data) (baseline.Status, bool) {
-	attr := astnav.GetTokenAtPosition(file, pos)
-	for attr != nil && !ast.IsJsxAttribute(attr) {
-		if ast.IsJsxOpeningLikeElement(attr) || ast.IsSourceFile(attr) {
+// jsxAt returns the status of the feature at pos in the opening tag of a JSX
+// element of file: the use of jsxElementUses or of jsxStyleUses whose name
+// pos touches, its start or just after its end, as for an identifier, such
+// as dialog in <dialog>, or containerType or "inline-size" in
+// style={{containerType: "inline-size"}}.
+func jsxAt(file *ast.SourceFile, pos int, d *baseline.Data) (baseline.Status, bool) {
+	tag := astnav.GetTokenAtPosition(file, pos)
+	for tag != nil && !ast.IsJsxOpeningLikeElement(tag) {
+		if ast.IsSourceFile(tag) {
 			return baseline.Status{}, false
 		}
-		attr = attr.Parent
+		tag = tag.Parent
 	}
-	if attr == nil {
+	if tag == nil {
 		return baseline.Status{}, false
 	}
 	text := file.Text()
-	for _, u := range jsxStyleUses(d, "", file, []byte(text), attr) {
+	uses := jsxElementUses(d, "", file, []byte(text), tag)
+	for _, attr := range tag.Attributes().AsJsxAttributes().Properties.Nodes {
+		if ast.IsJsxAttribute(attr) {
+			uses = append(uses, jsxStyleUses(d, "", file, []byte(text), attr)...)
+		}
+	}
+	for _, u := range uses {
 		start := scanner.GetECMAPositionOfLineAndUTF16Character(file, u.Line-1, core.UTF16Offset(u.Col-1))
 		if start < len(text) && (text[start] == '"' || text[start] == '\'' || text[start] == '`') {
 			start++ // a property named by a string: "container-type"
@@ -100,6 +121,17 @@ func styleAt(file *ast.SourceFile, pos int, d *baseline.Data) (baseline.Status, 
 		}
 	}
 	return baseline.Status{}, false
+}
+
+// importAttributeKey is the key in web-features of what attr, an attribute
+// of a static import or export, asks of the browser, such as JSON modules
+// for with { type: "json" }, or "" for any other attribute.
+func importAttributeKey(attr *ast.Node) string {
+	value := attr.AsImportAttribute().Value
+	if attr.Name() == nil || attr.Name().Text() != "type" || value == nil || !ast.IsStringLiteral(value) {
+		return ""
+	}
+	return "javascript.statements.import.import_attributes.type_" + value.Text()
 }
 
 // isNameByte reports whether c may be part of a name of CSS, such as
@@ -138,7 +170,7 @@ func (f finder) status(id *ast.Node) (baseline.Status, bool) {
 	}
 	if binding {
 		for _, owner := range f.typeNames(f.checker.GetTypeAtLocation(parent.Parent)) {
-			owner = strings.TrimSuffix(owner, "Constructor")
+			owner = ownerName(owner)
 			for _, k := range []string{"api." + owner + "." + id.Text(), "javascript.builtins." + owner + "." + id.Text()} {
 				if s, ok := f.data.Lookup(k); ok {
 					return s, true
@@ -157,6 +189,109 @@ func (f finder) status(id *ast.Node) (baseline.Status, bool) {
 		}
 	}
 	return baseline.Status{}, false
+}
+
+// guarded reports whether id, which uses the feature key, is behind a test
+// that the browser has it: in the test itself, or in what runs only when
+// the test passes, as in if (document.startViewTransition) { … },
+// typeof ResizeObserver !== "undefined" && new ResizeObserver(…) or
+// cond ? use : fallback; or called through ?., as
+// document.startViewTransition?.(). A test of an interface, such as
+// window.ResizeObserver, covers its constructor and members.
+func (f finder) guarded(id *ast.Node, key string) bool {
+	callee := id
+	if ast.IsPropertyAccessExpression(id.Parent) && id.Parent.Name() == id {
+		callee = id.Parent
+	}
+	if ast.IsCallExpression(callee.Parent) && callee.Parent.Expression() == callee && callee.Parent.AsCallExpression().QuestionDotToken != nil {
+		return true
+	}
+	for child, n := id, id.Parent; n != nil; child, n = n, n.Parent {
+		var test *ast.Node
+		switch {
+		case ast.IsIfStatement(n):
+			if s := n.AsIfStatement(); child == s.Expression || child == s.ThenStatement {
+				test = s.Expression
+			}
+		case ast.IsConditionalExpression(n):
+			if c := n.AsConditionalExpression(); child == c.Condition || child == c.WhenTrue {
+				test = c.Condition
+			}
+		case ast.IsBinaryExpression(n) && n.AsBinaryExpression().OperatorToken.Kind == ast.KindAmpersandAmpersandToken:
+			test = n.AsBinaryExpression().Left
+		}
+		for _, tested := range f.tested(test) {
+			if key == tested || strings.HasPrefix(key, tested+".") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// tested are the keys of the features that test, an expression, checks the
+// browser has: document.startViewTransition, typeof ResizeObserver !==
+// "undefined", "startViewTransition" in document, or each of a chain of &&.
+func (f finder) tested(test *ast.Node) []string {
+	if test == nil {
+		return nil
+	}
+	test = ast.SkipParentheses(test)
+	var id *ast.Node
+	switch {
+	case ast.IsIdentifier(test):
+		id = test
+	case ast.IsPropertyAccessExpression(test):
+		id = test.Name()
+	case ast.IsBinaryExpression(test):
+		b := test.AsBinaryExpression()
+		switch b.OperatorToken.Kind {
+		case ast.KindAmpersandAmpersandToken:
+			return append(f.tested(b.Left), f.tested(b.Right)...)
+		case ast.KindInKeyword:
+			if ast.IsStringLiteral(b.Left) {
+				return f.memberKey(b.Right, b.Left.Text())
+			}
+		case ast.KindExclamationEqualsEqualsToken, ast.KindExclamationEqualsToken:
+			if operand := typeofUndefined(b); operand != nil {
+				return f.tested(operand)
+			}
+		}
+	}
+	if id == nil {
+		return nil
+	}
+	if s, ok := f.status(id); ok {
+		return []string{s.Key}
+	}
+	return nil
+}
+
+// memberKey is the key of name, a member of object, as "name" in object
+// tests it, if one of TypeScript's own declarations declares it.
+func (f finder) memberKey(object *ast.Node, name string) []string {
+	symbol := f.checker.GetPropertyOfType(f.checker.GetTypeAtLocation(object), name)
+	if symbol == nil || !f.inLib(symbol) {
+		return nil
+	}
+	for _, key := range f.memberKeys(object, name, symbol) {
+		if s, ok := f.data.Lookup(key); ok {
+			return []string{s.Key}
+		}
+	}
+	return nil
+}
+
+// typeofUndefined is the operand of typeof in b, a comparison such as
+// typeof X !== "undefined", or nil when b is not one.
+func typeofUndefined(b *ast.BinaryExpression) *ast.Node {
+	for _, pair := range [][2]*ast.Node{{b.Left, b.Right}, {b.Right, b.Left}} {
+		typeOf, literal := ast.SkipParentheses(pair[0]), pair[1]
+		if ast.IsTypeOfExpression(typeOf) && ast.IsStringLiteral(literal) && literal.Text() == "undefined" {
+			return typeOf.AsTypeOfExpression().Expression
+		}
+	}
+	return nil
 }
 
 // keys are those that may name what id refers to, most specific first.
@@ -183,7 +318,7 @@ func (f finder) keys(id *ast.Node, symbol *ast.Symbol) []string {
 func (f finder) memberKeys(object *ast.Node, name string, symbol *ast.Symbol) []string {
 	var keys []string
 	add := func(owner string) {
-		owner = strings.TrimSuffix(owner, "Constructor") // ArrayConstructor holds Array's statics
+		owner = ownerName(owner)
 		keys = append(keys, "api."+owner+"."+name, "javascript.builtins."+owner+"."+name)
 		if typedArrays[owner] {
 			keys = append(keys, "javascript.builtins.TypedArray."+name)
@@ -213,6 +348,19 @@ func (f finder) memberKeys(object *ast.Node, name string, symbol *ast.Symbol) []
 		keys = append(keys, "api."+name, "javascript.builtins."+name)
 	}
 	return keys
+}
+
+// ownerName is the interface that browser-compat-data puts the members of
+// name, an interface of TypeScript's declarations, on: ArrayConstructor holds
+// Array's statics, and ReadonlyArray, ReadonlySet and ReadonlyMap the methods
+// of Array, Set and Map, as on a readonly string[] or an array "as const".
+func ownerName(name string) string {
+	name = strings.TrimSuffix(name, "Constructor")
+	switch name {
+	case "ReadonlyArray", "ReadonlySet", "ReadonlyMap":
+		return strings.TrimPrefix(name, "Readonly")
+	}
+	return name
 }
 
 // globalKeys are those that may name the global name, its constructor first

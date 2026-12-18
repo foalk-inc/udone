@@ -2,8 +2,8 @@
 // not take:
 //
 //   - as TypeScript resolves them with moduleResolution "bundler", without
-//     the extension, naming a folder for its index file, or through the
-//     aliases declared in package.json. udone compiles TypeScript, and
+//     the extension, naming a folder for its index file, from src through
+//     @/, or from the app's root (/src/...). udone compiles TypeScript, and
 //     resolves its imports as TypeScript does, with no plugin.
 //   - of a style sheet, as bundlers allow, which adds it to the page. It is
 //     rewritten to a module beside the sheet that adds it once, however many
@@ -44,12 +44,12 @@ func Probing(args api.OnResolveArgs) bool {
 	return ok
 }
 
-// Resolver returns a function that resolves an import as a bundler would,
-// the aliases of Aliases included, and returns the file of the app, or of
-// one of its local packages, it means. It reports false for a package of
-// npm and for what resolves to nothing. A local package reaches only its own
-// files, and other local packages by their names: any other file it imports
-// resolves to nothing.
+// Resolver returns a function that resolves an import as a bundler would, one
+// from the app's root (/src/...) included, and returns the file of the app,
+// or of one of its local packages, it means. It reports false for a package
+// of npm and for what resolves to nothing. A local package reaches only its
+// own files, and other local packages by their names: any other file it
+// imports resolves to nothing.
 //
 // It resolves each specifier once per directory and kind of import. Each
 // resolution esbuild does for a plugin starts with nothing cached, and so
@@ -168,13 +168,14 @@ func appFile(b api.PluginBuild, own func(api.OnResolveArgs, string) (string, boo
 }
 
 // reachable reports whether the import of args may load file: an import
-// of the app may load any file of the app or of its local packages, but one
-// of a local package only its own files, and another local package's by
-// that package's name.
+// of the app may load any file of the app, and a local package's by that
+// package's name; one of a local package only its own files, and another
+// local package's by that package's name.
 func reachable(packages []localpkg.Package, args api.OnResolveArgs, file string) bool {
 	from, _, ok := localpkg.Holding(packages, args.ResolveDir)
 	if !ok {
-		return true
+		_, _, toLocal := localpkg.Holding(packages, file)
+		return !toLocal || bare(args.Path)
 	}
 	to, _, ok := localpkg.Holding(packages, file)
 	return ok && (to.Name == from.Name || bare(args.Path))
@@ -197,15 +198,25 @@ func within(root, realRoot string, realPath func(string) (string, error), file s
 	if err != nil || !filepath.IsLocal(realRel) || slices.Contains(strings.Split(filepath.ToSlash(realRel), "/"), "node_modules") {
 		return "", false
 	}
-	return file, true
+	return filepath.Join(root, realRel), true
 }
 
 // HiddenAppPath reports whether a slash-separated path relative to the app
-// directory stays out of built output and the dev server's static files.
+// directory stays out of built output and the dev server's static files: what
+// udone and the tools before it, such as Vite and the package managers, read
+// to build the app.
 func HiddenAppPath(slashRel string) bool {
-	switch slashRel {
-	case "package.json", "js.lock", "js.importmap.json", "tsconfig.json", "dist", "node_modules":
+	lower := strings.ToLower(slashRel)
+	switch lower {
+	case "package.json", "js.lock", "js.importmap.json", "tsconfig.json", "dist", "node_modules",
+		"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "deno.lock":
 		return true
+	}
+	if strings.HasPrefix(lower, "dist/") || strings.HasPrefix(lower, "node_modules/") {
+		return true
+	}
+	if strings.HasPrefix(lower, "vite.config.") && !strings.Contains(lower, "/") {
+		return true // vite.config.ts and the like
 	}
 	for _, part := range strings.Split(slashRel, "/") {
 		if strings.HasPrefix(part, ".") && part != "." {
@@ -222,6 +233,25 @@ var compiledExts = []string{".tsx", ".ts", ".jsx"}
 // not.
 var moduleExts = append([]string{".js", ".mjs"}, compiledExts...)
 
+// testSuffixes end the name of a test module before its extension: a_test.ts
+// as Deno names tests, a.test.tsx and a.spec.ts as Vitest and Jest do.
+var testSuffixes = []string{"_test", ".test", ".spec"}
+
+// IsTest reports whether a slash-separated path relative to the app directory
+// is a test module below src. Another tool runs it; it is not the app, so it
+// is neither built nor served, and the app may not import it.
+func IsTest(slashRel string) bool {
+	if !strings.HasPrefix(slashRel, "src/") {
+		return false
+	}
+	ext := path.Ext(slashRel)
+	if !slices.Contains(moduleExts, ext) {
+		return false
+	}
+	stem := strings.TrimSuffix(path.Base(slashRel), ext)
+	return slices.ContainsFunc(testSuffixes, func(suffix string) bool { return strings.HasSuffix(stem, suffix) })
+}
+
 // Rewrite points the imports in code, the compiled module of the app file
 // named file, at the files they mean, a style sheet's at the module
 // StyleModule writes beside it; minify says to print the result minified. An
@@ -229,19 +259,22 @@ var moduleExts = append([]string{".js", ".mjs"}, compiledExts...)
 // blank with nothing said. A module whose imports all name their files is
 // returned as it is.
 func Rewrite(appDir, file, code string, minify bool) (string, error) {
+	appDir = Real(appDir)
 	locals, err := localpkg.Read(appDir)
 	if err != nil {
 		return "", err
 	}
 	dir := filepath.Dir(File(appDir, locals, file))
 	_, local := localpkg.File(locals, file) // file is a local package's
-	tsconfig, aliases := tsconfigRaw(appDir)
-	// Without aliases and a package.json that names itself, a bare specifier
-	// such as "react" means a package, so esbuild need not look. To find that
-	// nothing of the app is there, it lists every directory from the module's
-	// up, and the dev server asks once for each module the page loads.
-	packages := !aliases && !selfReferencing(appDir, dir)
-	var changed atomic.Bool // whether an import is rewritten
+	tsconfig := Tsconfig(appDir)
+	// Without local packages and a package.json that names itself, a bare
+	// specifier such as "react" means a package, so esbuild need not look. To
+	// find that nothing of the app is there, it lists every directory from the
+	// module's up, and the dev server asks once for each module the page
+	// loads.
+	packages := len(locals) == 0 && !selfReferencing(appDir, dir)
+	var changed atomic.Bool    // whether an import is rewritten
+	var cssModules atomic.Bool // whether a CSS module is imported
 	result := api.Build(api.BuildOptions{
 		Stdin:         &api.StdinOptions{Contents: code, ResolveDir: dir, Sourcefile: path.Base(file), Loader: api.LoaderJS},
 		AbsWorkingDir: appDir,
@@ -261,13 +294,17 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 				if packages && bare(args.Path) {
 					return asWritten, nil
 				}
+				if local && FromRoot(args.Path) {
+					return asWritten, RootOfApp(args.Path)
+				}
 				target, ok := resolve(args)
 				if !ok {
 					if args.Namespace == "file" && (args.Path == "." || args.Path == ".." || strings.HasPrefix(args.Path, "./") || strings.HasPrefix(args.Path, "../")) {
-						if _, err := os.Stat(filepath.Join(args.ResolveDir, filepath.FromSlash(args.Path))); err == nil {
-							if local {
-								return asWritten, OutsidePackage(args.Path)
-							}
+						joined := filepath.Join(args.ResolveDir, filepath.FromSlash(args.Path))
+						if local && moduleExists(joined) {
+							return asWritten, OutsidePackage(args.Path)
+						}
+						if outsideSrcFallback(appDir, joined) {
 							return asWritten, fmt.Errorf("imports %q, which is outside src: only what is under src is served", args.Path)
 						}
 					}
@@ -280,12 +317,18 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 				if !toLocal && !strings.HasPrefix(name, "src/") {
 					return asWritten, fmt.Errorf("imports %q, which is outside src: only what is under src is served", args.Path)
 				}
+				if IsTest(name) && !IsTest(file) { // a test may import a helper named as one
+					return asWritten, fmt.Errorf("imports %q, which is a test: tests are not part of the app", args.Path)
+				}
 				specifier := relativeURL(path.Dir(file), name)
 				switch ext := path.Ext(specifier); {
 				case IsAsset(specifier) && len(args.With) == 0:
 					changed.Store(true)
 					return api.OnResolveResult{Path: specifier, Namespace: assetNamespace}, nil
 				case ext == ".css" && len(args.With) == 0:
+					if IsCSSModule(specifier) {
+						cssModules.Store(true)
+					}
 					specifier += ".js"
 				case !slices.Contains(moduleExts, ext) && len(args.With) == 0:
 					return asWritten, fmt.Errorf("imports %q, which is not a module a browser can run", args.Path)
@@ -312,7 +355,54 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 	if len(result.Errors) > 0 {
 		return "", errors.New(result.Errors[0].Text)
 	}
+	if cssModules.Load() {
+		if err := checkCSSModuleImports(appDir, dir, path.Base(file), code, tsconfig); err != nil {
+			return "", err
+		}
+	}
 	return string(result.OutputFiles[0].Contents), nil
+}
+
+func outsideSrcFallback(appDir, joined string) bool {
+	realApp, err := filepath.EvalSymlinks(appDir)
+	if err != nil {
+		realApp = appDir
+	}
+	realInSrc := func(p string) bool {
+		realP, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			return false
+		}
+		rel, err := filepath.Rel(realApp, realP)
+		if err != nil || !filepath.IsLocal(rel) {
+			return false
+		}
+		slash := filepath.ToSlash(rel)
+		if slices.Contains(strings.Split(slash, "/"), "node_modules") {
+			return false
+		}
+		return slash == "src" || strings.HasPrefix(slash, "src/")
+	}
+	if info, err := os.Stat(joined); err == nil {
+		return !info.IsDir() || !realInSrc(joined)
+	}
+	for _, ext := range moduleExts {
+		if info, err := os.Stat(joined + ext); err == nil && !info.IsDir() && !realInSrc(joined+ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// moduleExists reports whether joined, or joined with one of moduleExts, is
+// a file.
+func moduleExists(joined string) bool {
+	for _, ext := range append([]string{""}, moduleExts...) {
+		if info, err := os.Stat(joined + ext); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 // relativeURL is the URL of the file named target relative to the
@@ -328,22 +418,37 @@ func relativeURL(dir, target string) string {
 	return rel
 }
 
+// FromRoot reports whether specifier starts at the app's root, as /src/x.ts
+// and @/x do.
+func FromRoot(specifier string) bool {
+	return strings.HasPrefix(specifier, "@/") || strings.HasPrefix(specifier, "/") && !strings.HasPrefix(specifier, "//")
+}
+
+// RootOfApp is the error of a local package's module that imports
+// specifier, which starts at the app's root: the package does not know the
+// app that imports it.
+func RootOfApp(specifier string) error {
+	return fmt.Errorf("imports %q, which starts at the app's root: a local package does not know the app that imports it, so it imports its own files relatively", specifier)
+}
+
 // OutsidePackage is the error of a local package's module that imports
 // specifier, a file outside the package.
 func OutsidePackage(specifier string) error {
 	return fmt.Errorf("imports %q, which is outside its package: a local package imports its own files, and other packages by their names", specifier)
 }
 
-// bare reports whether specifier names a package, as it does unless an alias
-// or a package's own name maps it: not a path, a URL, or one of the "imports"
-// of package.json (#name).
+// bare reports whether specifier names a package, as it does unless a
+// package's own name maps it: not a path, an import from src (@/), a URL, or
+// one of the "imports" of package.json (#name).
 func bare(specifier string) bool {
-	return specifier != "" && !strings.ContainsAny(specifier[:1], "./#") && !strings.Contains(specifier, ":")
+	return specifier != "" && !strings.HasPrefix(specifier, "@/") && !strings.ContainsAny(specifier[:1], "./#") && !strings.Contains(specifier, ":")
 }
 
 // selfReferencing reports whether the package.json nearest dir, up to the app
 // at appDir, has "exports", through which its own name maps to its files.
 func selfReferencing(appDir, dir string) bool {
+	appDir = filepath.Clean(appDir)
+	dir = filepath.Clean(dir)
 	for {
 		content, err := os.ReadFile(filepath.Join(dir, "package.json"))
 		if err == nil {

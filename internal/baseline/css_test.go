@@ -56,7 +56,11 @@ const cssData = `{
     "css.at-rules.media.width": {"kind": "feature", "name": "css.at-rules.media.width", "status": {"by_compat_key": {"css.at-rules.media.width": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "css.at-rules.media.range_syntax": {"kind": "feature", "name": "css.at-rules.media.range_syntax", "status": {"by_compat_key": {"css.at-rules.media.range_syntax": {"baseline": "high", "support": {"chrome": "1"}}}}},
     "css.properties.height": {"kind": "feature", "name": "css.properties.height", "status": {"by_compat_key": {"css.properties.height": {"baseline": "high", "support": {"chrome": "1"}}}}},
-    "css.properties.rotate": {"kind": "feature", "name": "css.properties.rotate", "status": {"by_compat_key": {"css.properties.rotate": {"baseline": "high", "support": {"chrome": "1"}}}}}
+    "css.properties.rotate": {"kind": "feature", "name": "css.properties.rotate", "status": {"by_compat_key": {"css.properties.rotate": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "css.at-rules.media.color-gamut": {"kind": "feature", "name": "css.at-rules.media.color-gamut", "status": {"by_compat_key": {"css.at-rules.media.color-gamut": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "css.at-rules.media.color-gamut.p3": {"kind": "feature", "name": "css.at-rules.media.color-gamut.p3", "status": {"by_compat_key": {"css.at-rules.media.color-gamut.p3": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "css.at-rules.media.display-mode": {"kind": "feature", "name": "css.at-rules.media.display-mode", "status": {"by_compat_key": {"css.at-rules.media.display-mode": {"baseline": "high", "support": {"chrome": "1"}}}}},
+    "css.at-rules.media.display-mode.picture-in-picture": {"kind": "feature", "name": "css.at-rules.media.display-mode.picture-in-picture", "status": {"by_compat_key": {"css.at-rules.media.display-mode.picture-in-picture": {"baseline": "high", "support": {"chrome": "1"}}}}}
   }
 }`
 
@@ -102,6 +106,10 @@ func TestCSSUses(t *testing.T) {
 			css:  "@media (400px <= width <= 50rem) and (2dppx <= resolution) { .a { color: red } }",
 			want: []string{"1:1 css.at-rules.media", "1:15 css.at-rules.media.range_syntax", "1:18 css.at-rules.media.width", "1:27 css.types.length.rem", "1:39 css.types.resolution.dppx", "1:67 css.properties.color"},
 		},
+		"a value of a media feature, by the feature's key": {
+			css:  "@media (color-gamut: p3) and (display-mode: picture-in-picture), (prefers-color-scheme: dark) { .a { color: red } }",
+			want: []string{"1:1 css.at-rules.media", "1:9 css.at-rules.media.color-gamut", "1:22 css.at-rules.media.color-gamut.p3", "1:31 css.at-rules.media.display-mode", "1:45 css.at-rules.media.display-mode.picture-in-picture", "1:67 css.at-rules.media.prefers-color-scheme", "1:102 css.properties.color"},
+		},
 		"a media feature with a colon is no range": {
 			css:  "@media (min-width: 40rem) { .a { color: red } }",
 			want: []string{"1:1 css.at-rules.media", "1:20 css.types.length.rem", "1:34 css.properties.color"},
@@ -132,7 +140,11 @@ func TestCSSUses(t *testing.T) {
 		},
 		"a conditional rule nested in a rule": {
 			css:  ".a { @media (prefers-color-scheme: dark) { color: red } }",
-			want: []string{"1:6 css.at-rules.media", "1:14 css.at-rules.media.prefers-color-scheme", "1:44 css.properties.color"},
+			want: []string{"1:6 css.at-rules.media", "1:6 css.selectors.nesting", "1:14 css.at-rules.media.prefers-color-scheme", "1:44 css.properties.color"},
+		},
+		"a conditional rule at the top is not nested": {
+			css:  "@media (prefers-color-scheme: dark) { .a { color: red } }",
+			want: []string{"1:1 css.at-rules.media", "1:9 css.at-rules.media.prefers-color-scheme", "1:44 css.properties.color"},
 		},
 		"keyframes are not nested rules": {
 			css:  "@keyframes fade { from { opacity: 0 } }",
@@ -174,6 +186,55 @@ func TestCSSUses(t *testing.T) {
 			for _, u := range got {
 				assert.Equal(t, "src/app.css", u.File)
 				uses = append(uses, fmt.Sprintf("%d:%d %s", u.Line, u.Col, u.Key))
+			}
+			assert.Equal(t, tt.want, uses)
+		})
+	}
+}
+
+func TestCSSUses_Guarded(t *testing.T) {
+	tests := map[string]struct {
+		css  string
+		want []string // "key", with " guarded" when the use is
+	}{
+		"what @supports tests, inside it": {
+			css:  "@supports (display: grid) { .a { display: grid } }",
+			want: []string{"css.properties.display guarded", "css.properties.display.grid guarded"},
+		},
+		"what it does not test, inside it": {
+			css:  "@supports (display: grid) { .a { container-type: inline-size } }",
+			want: []string{"css.properties.container-type", "css.properties.container-type.inline-size"},
+		},
+		"a selector it tests": {
+			css:  "@supports selector(:has(a)) { .a:has(b) { color: red } }",
+			want: []string{"css.selectors.has guarded", "css.properties.color"},
+		},
+		"each of several it tests": {
+			css:  "@supports (display: grid) and (container-type: inline-size) { .a { display: grid; container-type: inline-size } }",
+			want: []string{"css.properties.display guarded", "css.properties.display.grid guarded", "css.properties.container-type guarded", "css.properties.container-type.inline-size guarded"},
+		},
+		"what it tests under not": {
+			css:  "@supports not (display: grid) { .a { display: grid } }",
+			want: []string{"css.properties.display", "css.properties.display.grid"},
+		},
+		"after its block": {
+			css:  "@supports (display: grid) { } .a { display: grid }",
+			want: []string{"css.properties.display", "css.properties.display.grid"},
+		},
+	}
+	d, err := baseline.Parse([]byte(cssData))
+	require.NoError(t, err)
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := d.CSSUses("src/app.css", []byte(tt.css), false)
+
+			var uses []string
+			for _, u := range got {
+				use := u.Key
+				if u.Guarded {
+					use += " guarded"
+				}
+				uses = append(uses, use)
 			}
 			assert.Equal(t, tt.want, uses)
 		})

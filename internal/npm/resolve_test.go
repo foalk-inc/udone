@@ -2,20 +2,27 @@ package npm
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// fakeResolver answers every request with answer.
-type fakeResolver struct{ answer string }
+// fakeResolver answers every request with answer, or fails with err.
+type fakeResolver struct {
+	answer string
+	err    error
+}
 
 var _ resolver = (*fakeResolver)(nil)
 
 func (f *fakeResolver) Resolve(context.Context, []byte, bool) ([]byte, error) {
-	return []byte(f.answer), nil
+	return []byte(f.answer), f.err
 }
 
 // fakeNamedResolver is a fakeResolver with an ID.
@@ -65,4 +72,24 @@ func TestClient_Resolve_Kept(t *testing.T) {
 			assert.Equal(t, "second", string(got))
 		})
 	}
+}
+
+func TestClient_Resolve_FromLock(t *testing.T) {
+	lock, err := os.ReadFile(filepath.Join("..", "..", "examples", "react", "js.lock"))
+	require.NoError(t, err)
+	manifest, err := os.ReadFile(filepath.Join("..", "..", "examples", "react", "package.json"))
+	require.NoError(t, err)
+	declared, err := ParseManifest(manifest)
+	require.NoError(t, err)
+	client := NewClient(Public, &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
+
+	packages, written, err := client.Resolve(t.Context(), declared.Reqs(), lock, true)
+
+	require.NoError(t, err, "a frozen resolve of a lock udone wrote needs no resolver")
+	assert.Len(t, packages, 7)
+	assert.Equal(t, strings.ReplaceAll(string(lock), "\r\n", "\n"), string(written))
+
+	_, _, err = client.Resolve(t.Context(), declared.Reqs(), lock, false)
+
+	assert.ErrorContains(t, err, "asked the resolver", "tidy still asks")
 }

@@ -15,11 +15,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/foalk-inc/udone/internal/files"
+	"github.com/foalk-inc/udone/internal/ghpkg"
 	"github.com/foalk-inc/udone/internal/offline"
 )
 
@@ -27,19 +29,19 @@ import (
 // ending in "/".
 type Registries struct {
 	NPM string // every package but JSR's
-	// JSR is JSR's npm-compatible registry, of the packages named JSRScope.
+	// JSR is JSR's npm-compatible registry, of the packages named jsrScope.
 	JSR string
 }
 
 // Public are the public registries.
 var Public = Registries{NPM: "https://registry.npmjs.org/", JSR: "https://npm.jsr.io/"}
 
-// JSRScope is the scope JSR's registry publishes its packages under.
-const JSRScope = "@jsr/"
+// jsrScope is the scope JSR's registry publishes its packages under.
+const jsrScope = "@jsr/"
 
 // of is the registry of the package name.
 func (r Registries) of(name string) string {
-	if strings.HasPrefix(name, JSRScope) {
+	if strings.HasPrefix(name, jsrScope) {
 		return r.JSR
 	}
 	return r.NPM
@@ -48,7 +50,15 @@ func (r Registries) of(name string) string {
 // OfJSR reports whether p is a package of JSR's registry, which CDNs such as
 // jsDelivr do not serve.
 func OfJSR(p Package) bool {
-	return strings.HasPrefix(p.Name, JSRScope)
+	return strings.HasPrefix(p.Name, jsrScope)
+}
+
+// GitDist locates a package fetched from a git repository.
+type GitDist struct {
+	Repo   string `json:"repo"`
+	Subdir string `json:"subdir,omitempty"`
+	Commit string `json:"commit"`
+	Ref    string `json:"ref,omitempty"`
 }
 
 // Package is one resolved package version.
@@ -60,6 +70,7 @@ type Package struct {
 		Tarball   string `json:"tarball"`
 		Integrity string `json:"integrity"`
 	} `json:"dist"`
+	Git *GitDist `json:"git,omitempty"`
 }
 
 // resolver answers one JSON request; quick says that it holds no
@@ -85,6 +96,14 @@ type Client struct {
 	// unpacking is held by Fetch and FetchTypes: dev may call them from two
 	// goroutines at once, which would unpack into one directory.
 	unpacking sync.Mutex
+	// solid compiles the TSX of Solid packages from git; nil until
+	// UseSolidCompiler.
+	solid ghpkg.Compiler
+	// git resolves dependencies on git hosts; nil until EnableGit.
+	git *ghpkg.Source
+	// archives are those of git hosts fetched by Resolve, by hash, for Fetch.
+	archives   map[string][]byte
+	archivesMu sync.Mutex
 }
 
 // NewClient returns a client for registries that resolves with r and ignores
@@ -100,15 +119,50 @@ func NewClient(registries Registries, r resolver, minAge time.Duration, kept str
 
 // Resolve returns the packages that satisfy reqs ("name@range") and the
 // js.lock content for them. The registry is only contacted when lock does not
-// already satisfy reqs; frozen forbids that.
+// already satisfy reqs; frozen forbids that. A requirement on a git host,
+// "github.com/owner/repo@git:v1.2.0", is resolved from that host's tags.
 func (c *Client) Resolve(ctx context.Context, reqs []string, lock []byte, frozen bool) ([]Package, []byte, error) {
+	gitReqs, npmReqs := splitGitReqs(reqs)
+	npmLock, locked, err := splitLock(lock)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(gitReqs) == 0 && locked == nil {
+		return c.resolveNPM(ctx, reqs, lock, frozen)
+	}
+	gitPackages, section, own, err := c.resolveGit(ctx, gitReqs, locked, frozen)
+	if err != nil {
+		return nil, nil, err
+	}
+	npmReqs = slices.Compact(slices.Sorted(slices.Values(append(npmReqs, own...))))
+	var packages []Package
+	written := []byte(emptyLock)
+	if len(npmReqs) > 0 || (frozen && npmLock != nil) {
+		if packages, written, err = c.resolveNPM(ctx, npmReqs, npmLock, frozen); err != nil {
+			return nil, nil, err
+		}
+	}
+	joined, err := joinLock(written, section)
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(packages, gitPackages...), joined, nil
+}
+
+func (c *Client) resolveNPM(ctx context.Context, reqs []string, lock []byte, frozen bool) ([]Package, []byte, error) {
+	if frozen && lock != nil {
+		if packages, written, ok := lockAnswer(reqs, lock, c.registries.JSR); ok {
+			c.log.Info("resolved", "packages", len(packages), "rounds", 0, "documents", 0)
+			return packages, written, nil
+		}
+	}
 	if reqs == nil {
 		reqs = []string{} // no dependencies: the resolver expects a list, not null
 	}
 	input := map[string]any{
 		"reqs": reqs, "frozen": frozen,
 		// js.lock records the tarball of each package of JSR's registry.
-		"registries": map[string]string{strings.TrimSuffix(JSRScope, "/"): c.registries.JSR},
+		"registries": map[string]string{strings.TrimSuffix(jsrScope, "/"): c.registries.JSR},
 	}
 	if lock != nil {
 		input["lock"] = string(lock)
@@ -167,7 +221,7 @@ func (c *Client) Resolve(ctx context.Context, reqs []string, lock []byte, frozen
 // to declare it if it is a package of JSR.
 func notOnNPM(name string, err error) error {
 	var status statusError
-	if !errors.As(err, &status) || status != http.StatusNotFound || !strings.HasPrefix(name, "@") || strings.HasPrefix(name, JSRScope) {
+	if !errors.As(err, &status) || status != http.StatusNotFound || !strings.HasPrefix(name, "@") || strings.HasPrefix(name, jsrScope) {
 		return err
 	}
 	return fmt.Errorf(`%w (if %s is a package of JSR, declare it in package.json as "%s": "jsr:<range>")`, err, name, name)
