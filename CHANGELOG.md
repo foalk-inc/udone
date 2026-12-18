@@ -27,8 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `udonels doc` documents a JSR package by the name the app imports it by, such as `@qumo/moq`, and sees the app's packages as `udone check` does, with its git packages and the `preact-compat` plugin's aliases. It said a JSR package was not in the app's packages.
-- In the editor, going to the definition of a name a JSR package exports opens the package's file in udone's cache. It pointed at a path that does not exist, under the name the app imports the package by.
 - `udone check -browsers` counts JSON modules, which a browser needs from Chrome 123, Firefox 138 and Safari 17.2: when the `commonjs` plugin loads a package's `require` of a `.json` file as one, and in your source, as `import data from "./data.json" with { type: "json" }`, which `-baseline` reports too. It said Firefox 128 for an app whose build Firefox before 138 cannot load. Hovering over `type: "json"` shows its Baseline.
 - `udone new` prints the next commands, `cd my-app` and `udone dev`, one a line. It printed them as `cd my-app && udone dev`, which Windows PowerShell 5.1, the one Windows ships, cannot run.
 - `udone upgrade` on Windows no longer fails when an earlier upgrade's binary still runs, such as `udonels.exe` under an editor that was not restarted: each upgrade moves the running binary aside to a name of its own, and deletes the ones it can. Before, it stopped at deleting `udonels.exe.old`, and `udone check` kept the cached udonels instead of a new one.
