@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/tdewolff/parse/v2"
 	"github.com/tdewolff/parse/v2/html"
@@ -39,7 +40,7 @@ var loadingRels = []string{
 // a URL with a scheme or a host, which is another site's or the host's.
 func loads(page []byte) (found []Link) {
 	add := func(u string) {
-		if file, ok := Resolve("index.html", u); ok {
+		if file, ok := compat.ResolveURL("index.html", u); ok {
 			found = append(found, Link{URL: strings.TrimSpace(u), File: file})
 		}
 	}
@@ -56,11 +57,11 @@ func loads(page []byte) (found []Link) {
 		case html.AttributeToken:
 			switch strings.ToLower(string(l.AttrKey())) {
 			case "src":
-				src = unquoteAttr(l.AttrVal())
+				src = compat.AttrValue(l.AttrVal())
 			case "href":
-				href = unquoteAttr(l.AttrVal())
+				href = compat.AttrValue(l.AttrVal())
 			case "rel":
-				rel = strings.ToLower(unquoteAttr(l.AttrVal()))
+				rel = strings.ToLower(compat.AttrValue(l.AttrVal()))
 			}
 		case html.StartTagCloseToken, html.StartTagVoidToken:
 			switch {

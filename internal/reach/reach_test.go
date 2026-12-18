@@ -33,35 +33,6 @@ func TestWellKnown(t *testing.T) {
 	}
 }
 
-func TestResolve(t *testing.T) {
-	tests := map[string]struct {
-		rel, url string
-		want     string
-		wantOK   bool
-	}{
-		"from the root":          {rel: "index.html", url: "/favicon.svg", want: "favicon.svg", wantOK: true},
-		"relative":               {rel: "src/style.css", url: "./font.woff2", want: "src/font.woff2", wantOK: true},
-		"without ./":             {rel: "src/style.css", url: "font.woff2", want: "src/font.woff2", wantOK: true},
-		"up":                     {rel: "src/a/style.css", url: "../img/x.png", want: "src/img/x.png", wantOK: true},
-		"a query and a fragment": {rel: "index.html", url: "/icons.svg?v=2#home", want: "icons.svg", wantOK: true},
-		"escaped":                {rel: "index.html", url: "/my%20logo.svg", want: "my logo.svg", wantOK: true},
-		"outside the app":        {rel: "src/style.css", url: "../../x.png", wantOK: false},
-		"a fragment of the page": {rel: "index.html", url: "#top", wantOK: false},
-		"data:":                  {rel: "src/style.css", url: "data:image/png;base64,AA==", wantOK: false},
-		"another host":           {rel: "index.html", url: "//cdn.example/x.js", wantOK: false},
-		"with a scheme":          {rel: "index.html", url: "https://example.test/x.js", wantOK: false},
-		"the root":               {rel: "index.html", url: "/", wantOK: false},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			got, ok := Resolve(tt.rel, tt.url)
-
-			assert.Equal(t, tt.wantOK, ok)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
 func TestHTML(t *testing.T) {
 	tests := map[string]struct {
 		page string
@@ -380,9 +351,8 @@ func TestMissingLinks(t *testing.T) {
 				`<link rel="modulepreload" href="/src/lazy.tsx"><link rel="modulepreload" href="/src/plain.js">`,
 			want: []string{`M index.html links /src/lazy.tsx, which build bundles into the page's module scripts and does not write as a file of its own: import it from a module, or load it with <script type="module" src="/src/lazy.tsx">`},
 		},
-		"a module script by a URL build does not bundle": {
-			page: `<script type="module" src="/src/main.tsx"></script><script type="module" src="./src/lazy.tsx"></script><script type=module src="/src/plain.js"></script>`,
-			want: []string{`M index.html links ./src/lazy.tsx, which build bundles into the page's module scripts and does not write as a file of its own: import it from a module, or load it with <script type="module" src="/src/lazy.tsx">`},
+		"module scripts, however written": {
+			page: `<script type="module" src="/src/main.tsx"></script><script type="module" src="./src/lazy.tsx"></script><script type=module src=src/lazy.tsx></script>`,
 		},
 		"a module loaded as a classic script": {
 			page: `<script src="/src/main.tsx"></script>`,

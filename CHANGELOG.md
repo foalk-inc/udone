@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `udone check -browsers` counts JSON modules, which a browser needs from Chrome 123, Firefox 138 and Safari 17.2: when the `commonjs` plugin loads a package's `require` of a `.json` file as one, and in your source, as `import data from "./data.json" with { type: "json" }`, which `-baseline` reports too. It said Firefox 128 for an app whose build Firefox before 138 cannot load. Hovering over `type: "json"` shows its Baseline.
 - `udone new` prints the next commands, `cd my-app` and `udone dev`, one a line. It printed them as `cd my-app && udone dev`, which Windows PowerShell 5.1, the one Windows ships, cannot run.
+- `udone upgrade` on Windows no longer fails when an earlier upgrade's binary still runs, such as `udonels.exe` under an editor that was not restarted: each upgrade moves the running binary aside to a name of its own, and deletes the ones it can. Before, it stopped at deleting `udonels.exe.old`, and `udone check` kept the cached udonels instead of a new one.
+- `dev` scans the sources every 100 ms, not every second, once a scan finds a change no file notification reported, as for an app on `/mnt/c` in WSL or on a network drive. An edit there reached the page up to a second late. Tailwind's sheets already switched.
+- With the `vite-env` plugin, `dev` reloads the page when `.env`, `.env.local`, `.env.development` or `.env.development.local` is added, edited or removed, as Vite does. The page kept the old values until reloaded by hand.
+- `build` bundles a module script of `index.html` however a browser reads it: by a relative URL, as `<script type="module" src="./src/main.tsx">`, with its attributes unquoted, as `<script type=module src=/src/main.tsx>`, or with a query. `dev` served those, but `build` stopped, saying it would not write the module. `dev` now also follows the imports of such a script for the import map.
+- A release is published only once its binaries have made, built and checked an app of each kind on Linux, macOS and Windows. Before, it was published first, so a broken binary would have been the latest release, handed out by the installers and `udone upgrade`, until deleted.
 
 ## [v0.5.0] - 2026-12-18
 

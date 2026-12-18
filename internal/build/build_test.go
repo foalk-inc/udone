@@ -1553,6 +1553,7 @@ func TestBuild_PageLinks(t *testing.T) {
 		files        map[string]string // besides js.lock, package.json and src/main.tsx
 		wantWarnings []string
 		wantErr      string
+		wantBuilt    string // a module of the app the built page loads as its .js
 	}{
 		"all there": {
 			files: map[string]string{"index.html": `<link rel="icon" href="/favicon.svg">` + script, "favicon.svg": `<svg/>`},
@@ -1573,9 +1574,9 @@ func TestBuild_PageLinks(t *testing.T) {
 			files:   map[string]string{"index.html": `<link rel="modulepreload" href="/src/lazy.tsx">` + script, "src/lazy.tsx": `console.log(2);`},
 			wantErr: "index.html links /src/lazy.tsx, which build bundles into the page's module scripts and does not write as a file of its own",
 		},
-		"a module script by a URL the bundle does not take as an entry": {
-			files:   map[string]string{"index.html": script + `<script type="module" src="./src/lazy.tsx"></script>`, "src/lazy.tsx": `console.log(2);`},
-			wantErr: "index.html links ./src/lazy.tsx, which build bundles into the page's module scripts and does not write as a file of its own",
+		"a module script by a relative URL, unquoted": {
+			files:     map[string]string{"index.html": script + `<script type=module src=./src/lazy.tsx></script>`, "src/lazy.tsx": `console.log(2);`},
+			wantBuilt: "src/lazy.tsx",
 		},
 	}
 	for name, tt := range tests {
@@ -1594,6 +1595,13 @@ func TestBuild_PageLinks(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantWarnings, warnings)
+			if tt.wantBuilt != "" {
+				page, err := os.ReadFile(filepath.Join(out, "index.html"))
+				require.NoError(t, err)
+				src := regexp.MustCompile(`src="\./(` + regexp.QuoteMeta(strings.TrimSuffix(tt.wantBuilt, ".tsx")) + `[^"]*\.js)"`).FindSubmatch(page)
+				require.NotNil(t, src, "%s", page)
+				assert.FileExists(t, filepath.Join(out, filepath.FromSlash(string(src[1]))))
+			}
 		})
 	}
 }
@@ -1616,6 +1624,22 @@ func TestBuiltPage_RootURLs(t *testing.T) {
 		"a URL of another origin stays": {
 			page: `<!-- importmap --><a href="//example.test/">x</a>`,
 			want: `HEAD<a href="//example.test/">x</a>`,
+		},
+		"relative, as a browser reads it": {
+			page: `<!-- importmap --><script type="module" src="./src/main.tsx"></script><script type="module" src="src/main.tsx"></script>`,
+			want: `HEAD<script type="module" src="./src/main.1a2b3c4d.js"></script><script type="module" src="./src/main.1a2b3c4d.js"></script>`,
+		},
+		"unquoted": {
+			page: `<!-- importmap --><script type=module src=/src/main.tsx></script><img src=/logo.svg>`,
+			want: `HEAD<script type=module src="./src/main.1a2b3c4d.js"></script><img src="./logo.svg">`,
+		},
+		"a query": {
+			page: `<!-- importmap --><script type="module" src="/src/main.tsx?v=2"></script>`,
+			want: `HEAD<script type="module" src="./src/main.1a2b3c4d.js"></script>`,
+		},
+		"a relative URL of no built file stays": {
+			page: `<!-- importmap --><img src="logo.svg"><a href="about/">x</a>`,
+			want: `HEAD<img src="logo.svg"><a href="about/">x</a>`,
 		},
 	}
 	for name, tt := range tests {
