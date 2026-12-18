@@ -56,6 +56,7 @@ func OfJSR(p Package) bool {
 // GitDist locates a package fetched from a git repository.
 type GitDist struct {
 	Repo   string `json:"repo"`
+	Subdir string `json:"subdir,omitempty"`
 	Commit string `json:"commit"`
 	Ref    string `json:"ref,omitempty"`
 }

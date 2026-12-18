@@ -85,7 +85,68 @@ func (s *Source) FetchPack(ctx context.Context, gitURL, wantSHA string) ([]byte,
 	return demuxSideband(raw)
 }
 
-const maxRedirects = 10
+const (
+	maxRedirects  = 10
+	maxRepoProbes = 8
+)
+
+var errNotGitAdvertisement = errors.New("not a git advertisement")
+
+type httpStatusError struct {
+	method     string
+	url        string
+	statusCode int
+	status     string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("%s %s: %s", e.method, e.url, e.status)
+}
+
+func isProbeMiss(err error) bool {
+	if errors.Is(err, errNotGitAdvertisement) {
+		return true
+	}
+	var statusErr *httpStatusError
+	// A 4xx (not found, or a private repo the host hides) means this path is
+	// not a repository to probe further; a timeout or rate limit is not.
+	return errors.As(err, &statusErr) && statusErr.statusCode >= 400 && statusErr.statusCode < 500 &&
+		statusErr.statusCode != http.StatusRequestTimeout && statusErr.statusCode != http.StatusTooManyRequests
+}
+
+// Discover finds the git repository root for spec (probing from longest path
+// down to <host>/<first-segment> when a package lives in a monorepo
+// subdirectory), returning its repository URL, relative subdirectory ("" for
+// a root package), and tag map. cache, when non-nil, is updated with each tag
+// map found, keyed by repository URL.
+func (s *Source) Discover(ctx context.Context, spec Spec, cache map[string]map[string]TagRef) (repoURL, subdir string, tags map[string]TagRef, err error) {
+	parts := strings.Split(spec.Path, "/")
+	var firstErr error
+	probes := 0
+	for i := len(parts); i >= 1 && probes < maxRepoProbes; i-- {
+		probes++
+		repoPath := strings.Join(parts[:i], "/")
+		sub := strings.Join(parts[i:], "/")
+		url := s.RepoURL(Spec{Host: spec.Host, Path: repoPath})
+		if cache != nil && cache[url] != nil {
+			return url, sub, cache[url], nil
+		}
+		got, err := s.Tags(ctx, url)
+		if err == nil {
+			if cache != nil {
+				cache[url] = got
+			}
+			return url, sub, got, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+		if ctx.Err() != nil || !isProbeMiss(err) {
+			return "", "", nil, err
+		}
+	}
+	return "", "", nil, firstErr
+}
 
 func (s *Source) do(req *http.Request) ([]byte, error) {
 	client := *s.http
@@ -137,7 +198,12 @@ func (s *Source) do(req *http.Request) ([]byte, error) {
 		}
 		if res.StatusCode != http.StatusOK {
 			closeErr := res.Body.Close()
-			return nil, errors.Join(fmt.Errorf("%s %s: %s", cur.Method, cur.URL, res.Status), closeErr)
+			return nil, errors.Join(&httpStatusError{
+				method:     cur.Method,
+				url:        cur.URL.String(),
+				statusCode: res.StatusCode,
+				status:     res.Status,
+			}, closeErr)
 		}
 		body, err := io.ReadAll(io.LimitReader(res.Body, maxPack+1))
 		closeErr := res.Body.Close()
@@ -168,9 +234,13 @@ func isRedirectStatus(code int) bool {
 func parseRefs(body []byte) (map[string]TagRef, error) {
 	tags := map[string]TagRef{}
 	r := bufio.NewReader(bytes.NewReader(body))
+	sawPkt := false
 	for {
 		line, flush, err := readPktLine(r)
 		if errors.Is(err, io.EOF) {
+			if !sawPkt {
+				return nil, fmt.Errorf("info/refs: %w", errNotGitAdvertisement)
+			}
 			return tags, nil
 		}
 		if err != nil {
@@ -179,6 +249,7 @@ func parseRefs(body []byte) (map[string]TagRef, error) {
 		if flush {
 			continue
 		}
+		sawPkt = true
 		text := strings.TrimSuffix(string(line), "\n")
 		if strings.HasPrefix(text, "#") {
 			continue // "# service=git-upload-pack"
@@ -266,7 +337,7 @@ func readPktLine(r io.Reader) (payload []byte, flush bool, err error) {
 	}
 	n, err := strconv.ParseUint(string(head[:]), 16, 16)
 	if err != nil {
-		return nil, false, fmt.Errorf("not a git advertisement")
+		return nil, false, errNotGitAdvertisement
 	}
 	if n == 0 || n == 1 || n == 2 {
 		return nil, true, nil

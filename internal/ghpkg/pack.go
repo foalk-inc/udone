@@ -34,10 +34,10 @@ type packLimits struct {
 var defaultLimits = packLimits{file: 128 << 20, unpacked: 512 << 20, files: 50_000}
 
 // Unpack reads pack, a git packfile v2, verifies wantSHA and expectedCommitSHA,
-// writes the regular files of the commit's tree into dir, and returns their
-// dirhash h1 sum.
-func Unpack(pack []byte, wantSHA, expectedCommitSHA, dir string) (string, error) {
-	files, sum, err := readPackFiles(pack, wantSHA, expectedCommitSHA, defaultLimits)
+// writes the regular files of the commit's tree (or subdir when non-empty) into
+// dir, and returns their dirhash h1 sum.
+func Unpack(pack []byte, wantSHA, expectedCommitSHA, subdir, dir string) (string, error) {
+	files, sum, err := readPackFiles(pack, wantSHA, expectedCommitSHA, subdir, defaultLimits)
 	if err != nil {
 		return "", err
 	}
@@ -54,14 +54,17 @@ func Unpack(pack []byte, wantSHA, expectedCommitSHA, dir string) (string, error)
 }
 
 // Hash verifies pack at wantSHA / expectedCommitSHA and returns the dirhash h1
-// sum of its files and its top-level package.json.
-func Hash(pack []byte, wantSHA, expectedCommitSHA string) (sum string, manifest []byte, err error) {
-	files, sum, err := readPackFiles(pack, wantSHA, expectedCommitSHA, defaultLimits)
+// sum of its files (within subdir when non-empty) and its package.json.
+func Hash(pack []byte, wantSHA, expectedCommitSHA, subdir string) (sum string, manifest []byte, err error) {
+	files, sum, err := readPackFiles(pack, wantSHA, expectedCommitSHA, subdir, defaultLimits)
 	if err != nil {
 		return "", nil, err
 	}
 	manifest, ok := files["package.json"]
 	if !ok {
+		if subdir != "" {
+			return "", nil, fmt.Errorf("packfile: no package.json in %s", subdir)
+		}
 		return "", nil, errors.New("packfile: no package.json at the top of the repository")
 	}
 	return sum, manifest, nil
@@ -106,12 +109,12 @@ type rawPackEntry struct {
 	baseSHA string
 }
 
-func readPackFiles(pack []byte, wantSHA, expectedCommitSHA string, lim packLimits) (map[string][]byte, string, error) {
+func readPackFiles(pack []byte, wantSHA, expectedCommitSHA, subdir string, lim packLimits) (map[string][]byte, string, error) {
 	objs, err := parsePack(pack, lim)
 	if err != nil {
 		return nil, "", err
 	}
-	return extractCommitFiles(objs, wantSHA, expectedCommitSHA, lim)
+	return extractCommitFiles(objs, wantSHA, expectedCommitSHA, subdir, lim)
 }
 
 func parsePack(pack []byte, lim packLimits) (map[string]gitObject, error) {
@@ -431,7 +434,7 @@ func applyDelta(base, delta []byte, maxBytes int64) ([]byte, error) {
 	return out, nil
 }
 
-func extractCommitFiles(objs map[string]gitObject, wantSHA, expectedCommitSHA string, lim packLimits) (map[string][]byte, string, error) {
+func extractCommitFiles(objs map[string]gitObject, wantSHA, expectedCommitSHA, subdir string, lim packLimits) (map[string][]byte, string, error) {
 	obj, ok := objs[wantSHA]
 	if !ok {
 		return nil, "", fmt.Errorf("packfile: wanted object %s missing", wantSHA)
@@ -470,6 +473,16 @@ func extractCommitFiles(objs map[string]gitObject, wantSHA, expectedCommitSHA st
 	if treeSHA == "" {
 		return nil, "", errors.New("packfile: commit has no tree")
 	}
+	if subdir != "" {
+		if !safeName(subdir) {
+			return nil, "", fmt.Errorf("packfile: unsafe subdir %q", subdir)
+		}
+		var err error
+		treeSHA, err = findSubtree(objs, treeSHA, subdir)
+		if err != nil {
+			return nil, "", err
+		}
+	}
 
 	files := map[string][]byte{}
 	var names []string
@@ -490,19 +503,11 @@ func extractCommitFiles(objs map[string]gitObject, wantSHA, expectedCommitSHA st
 		}
 		data := tObj.data
 		for len(data) > 0 {
-			sp := bytes.IndexByte(data, ' ')
-			if sp < 0 {
-				return errors.New("packfile: malformed tree entry mode")
+			mode, name, entrySHA, rest, err := nextTreeEntry(data)
+			if err != nil {
+				return err
 			}
-			mode := string(data[:sp])
-			data = data[sp+1:]
-			nul := bytes.IndexByte(data, 0)
-			if nul < 0 || len(data) < nul+1+20 {
-				return errors.New("packfile: malformed tree entry name")
-			}
-			name := string(data[:nul])
-			entrySHA := hex.EncodeToString(data[nul+1 : nul+21])
-			data = data[nul+21:]
+			data = rest
 
 			full := name
 			if prefix != "" {
@@ -555,6 +560,54 @@ func extractCommitFiles(objs map[string]gitObject, wantSHA, expectedCommitSHA st
 		return io.NopCloser(bytes.NewReader(files[name])), nil
 	})
 	return files, sum, err
+}
+
+// findSubtree walks each segment of subdir inside treeSHA and returns the
+// target tree's SHA.
+func findSubtree(objs map[string]gitObject, treeSHA, subdir string) (string, error) {
+	cur := treeSHA
+	for seg := range strings.SplitSeq(subdir, "/") {
+		tObj, ok := objs[cur]
+		if !ok || tObj.typ != objTree {
+			return "", fmt.Errorf("packfile: missing tree %s", cur)
+		}
+		data := tObj.data
+		next := ""
+		for len(data) > 0 {
+			mode, name, entrySHA, rest, err := nextTreeEntry(data)
+			if err != nil {
+				return "", err
+			}
+			data = rest
+			if (mode == "40000" || mode == "040000") && name == seg {
+				next = entrySHA
+				break
+			}
+		}
+		if next == "" {
+			return "", fmt.Errorf("packfile: subdirectory %q not found", subdir)
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+// nextTreeEntry parses the first entry of a git tree object and returns its
+// mode, name, object SHA and the rest of the tree.
+func nextTreeEntry(data []byte) (mode, name, sha string, rest []byte, err error) {
+	sp := bytes.IndexByte(data, ' ')
+	if sp < 0 {
+		return "", "", "", nil, errors.New("packfile: malformed tree entry mode")
+	}
+	mode = string(data[:sp])
+	data = data[sp+1:]
+	nul := bytes.IndexByte(data, 0)
+	if nul < 0 || len(data) < nul+1+20 {
+		return "", "", "", nil, errors.New("packfile: malformed tree entry name")
+	}
+	name = string(data[:nul])
+	sha = hex.EncodeToString(data[nul+1 : nul+21])
+	return mode, name, sha, data[nul+21:], nil
 }
 
 // safeName reports whether name, a path inside a repository tree, stays inside

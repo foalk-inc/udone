@@ -169,39 +169,52 @@ func (s Spec) String() string {
 }
 
 // Pick chooses the tag s asks for among tags (name to TagRef): the tag of
-// that name, or the newest release version in the range. It returns the
-// tag, its TagRef and the version, without a "v".
-func (s Spec) Pick(tags map[string]TagRef) (tag string, ref TagRef, version string, err error) {
+// that name, or the newest release version in the range. For a monorepo
+// subdirectory (subdir != ""), it requires Go's "<subdir>/<tag>" convention.
+// It returns the tag, its TagRef and the version, without a "v".
+func (s Spec) Pick(tags map[string]TagRef, subdir string) (tag string, ref TagRef, version string, err error) {
+	prefix := ""
+	if subdir != "" {
+		prefix = subdir + "/"
+	}
 	if s.Tag != "" {
-		ref, ok := tags[s.Tag]
+		wantTag := prefix + s.Tag
+		ref, ok := tags[wantTag]
 		if !ok {
-			return "", TagRef{}, "", fmt.Errorf("%s: no tag %s", s.CanonicalName(), s.Tag)
+			return "", TagRef{}, "", fmt.Errorf("%s: no tag %s", s.CanonicalName(), wantTag)
 		}
 		v := canonical(s.Tag)
 		if v == "" {
 			return "", TagRef{}, "", fmt.Errorf("%s: tag %s is not a semver version", s.CanonicalName(), s.Tag)
 		}
-		return s.Tag, ref, v[1:], nil
+		return wantTag, ref, v[1:], nil
 	}
 	r, err := parseRange(s.Range)
 	if err != nil {
 		return "", TagRef{}, "", err
 	}
-	best := ""
+	best, bestVersion := "", ""
 	for name := range tags {
-		v := canonical(name)
+		rest, ok := strings.CutPrefix(name, prefix)
+		if !ok {
+			continue
+		}
+		v := canonical(rest)
 		if v == "" || semver.Prerelease(v) != "" || !r.allows(v) {
 			continue
 		}
-		if best == "" || semver.Compare(v, canonical(best)) > 0 ||
-			semver.Compare(v, canonical(best)) == 0 && name < best { // v1.2.0 and 1.2.0: one, the same each time
-			best = name
+		if best == "" || semver.Compare(v, bestVersion) > 0 ||
+			semver.Compare(v, bestVersion) == 0 && name < best { // v1.2.0 and 1.2.0: one, the same each time
+			best, bestVersion = name, v
 		}
 	}
 	if best == "" {
+		if prefix != "" {
+			return "", TagRef{}, "", fmt.Errorf("%s: no tag %s<version> in the range", s.CanonicalName(), prefix)
+		}
 		return "", TagRef{}, "", fmt.Errorf("%s: no tag in the range", s.CanonicalName())
 	}
-	return best, tags[best], canonical(best)[1:], nil
+	return best, tags[best], bestVersion[1:], nil
 }
 
 // canonical is a tag as a semver version "vX.Y.Z[-pre]", or "" if it is not

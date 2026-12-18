@@ -285,7 +285,7 @@ func TestGitDependency(t *testing.T) {
 
 	require.Equal(t, 0, cli([]string{"tidy", "-cache", cache, app}), "tidy")
 
-	wantHash, _, err := ghpkg.Hash(p110.pack, p110.refSHA, p110.commitSHA)
+	wantHash, _, err := ghpkg.Hash(p110.pack, p110.refSHA, p110.commitSHA, "")
 	require.NoError(t, err)
 	lock, err := os.ReadFile(filepath.Join(app, "js.lock"))
 	require.NoError(t, err)

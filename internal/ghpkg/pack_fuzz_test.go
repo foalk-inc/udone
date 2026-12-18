@@ -51,7 +51,7 @@ func FuzzParsePack(f *testing.F) {
 		}
 		for sha, obj := range objs {
 			if obj.typ == objCommit {
-				_, _, _ = extractCommitFiles(objs, sha, sha, lim)
+				_, _, _ = extractCommitFiles(objs, sha, sha, "", lim)
 				break
 			}
 		}
