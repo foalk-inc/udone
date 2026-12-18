@@ -77,11 +77,25 @@ func FuzzLockAnswer_AsResolver(f *testing.F) {
 		require.NoError(f, err)
 		lock, err := os.ReadFile(filepath.Join("..", "..", dir, "js.lock"))
 		require.NoError(f, err)
-		f.Add(strings.Join(declared.Reqs(), "\n"), strings.ReplaceAll(string(lock), "\r\n", "\n"))
+		text := strings.ReplaceAll(string(lock), "\r\n", "\n")
+		f.Add(strings.Join(declared.Reqs(), "\n"), text)
+		// A tarball, where the resolver prints one: the registry's, and
+		// another origin's.
+		for _, url := range []string{Public.NPM + "x/-/x-1.0.0.tgz", "https://evil.example/x.tgz"} {
+			f.Add(strings.Join(declared.Reqs(), "\n"), withTarball(text, url))
+		}
 	}
+	// An optional peer: among the dependencies, as the resolver writes one,
+	// not locked, and locked but not a dependency.
+	both := "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"dependencies\": [\n        \"b\"\n      ],\n      \"optionalPeers\": [\n        \"b\"\n      ]\n    },\n    \"b@1.0.0\": {}\n  }\n}\n"
+	unlocked := "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"optionalPeers\": [\n        \"b\"\n      ]\n    }\n  }\n}\n"
+	notDependency := "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\",\n    \"npm:b@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"optionalPeers\": [\n        \"b\"\n      ]\n    },\n    \"b@1.0.0\": {}\n  }\n}\n"
+	f.Add("a@^1.0.0", both)
+	f.Add("a@^1.0.0", unlocked)
+	f.Add("a@^1.0.0\nb@^1.0.0", notDependency)
 	f.Fuzz(func(t *testing.T, reqs, lock string) {
 		list := strings.Split(reqs, "\n")
-		packages, written, ok := lockAnswer(list, []byte(lock))
+		packages, written, ok := lockAnswer(list, []byte(lock), Public.JSR)
 		if !ok {
 			return // the resolver answers
 		}
@@ -93,4 +107,19 @@ func FuzzLockAnswer_AsResolver(f *testing.F) {
 		assert.Equal(t, want.Packages, packages)
 		assert.Equal(t, want.Lock, string(written))
 	})
+}
+
+// withTarball is lock with url as the tarball of its first package with
+// fields, written last, as the resolver writes one.
+func withTarball(lock, url string) string {
+	start := strings.Index(lock, `"npm": {`)
+	if start < 0 {
+		return lock
+	}
+	end := strings.Index(lock[start:], "\n    }")
+	if end < 0 {
+		return lock
+	}
+	at := start + end
+	return lock[:at] + ",\n      \"tarball\": \"" + url + "\"" + lock[at:]
 }

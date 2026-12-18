@@ -1,0 +1,217 @@
+package prerender
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const testOrigin = "http://127.0.0.1:5000"
+
+func TestPageLink(t *testing.T) {
+	tests := map[string]struct {
+		href string
+		want string
+		ok   bool
+	}{
+		"the root":             {href: testOrigin + "/", want: "/", ok: true},
+		"a page":               {href: testOrigin + "/about", want: "/about", ok: true},
+		"a trailing slash":     {href: testOrigin + "/about/", want: "/about", ok: true},
+		"a fragment":           {href: testOrigin + "/about#team", want: "/about", ok: true},
+		"a query":              {href: testOrigin + "/search?q=a", want: "/search", ok: true},
+		"index.html":           {href: testOrigin + "/docs/index.html", want: "/docs", ok: true},
+		"an .html page":        {href: testOrigin + "/legal.html", want: "/legal.html", ok: true},
+		"escaped":              {href: testOrigin + "/caf%C3%A9", want: "/caf%C3%A9", ok: true},
+		"dots":                 {href: testOrigin + "/a/../b", want: "/b", ok: true},
+		"a file":               {href: testOrigin + "/logo.svg"},
+		"a script":             {href: testOrigin + "/src/main.1a2b3c4d.js"},
+		"another origin":       {href: "https://example.com/about"},
+		"another port":         {href: "http://127.0.0.1:5001/about"},
+		"another scheme":       {href: "mailto:a@example.com"},
+		"javascript":           {href: "javascript:void(0)"},
+		"not a URL":            {href: "http://[::1"},
+		"https at the same IP": {href: "https://127.0.0.1:5000/about"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, ok := pageLink(tt.href, testOrigin)
+
+			assert.Equal(t, tt.ok, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestPagePath(t *testing.T) {
+	tests := map[string]struct {
+		path string
+		want string
+		ok   bool
+	}{
+		"the root":    {path: "/", want: "/", ok: true},
+		"a page":      {path: "/404", want: "/404", ok: true},
+		"nested":      {path: "/a/b/", want: "/a/b", ok: true},
+		"relative":    {path: "about"},
+		"empty":       {path: ""},
+		"a file":      {path: "/robots.txt"},
+		"a full URL":  {path: "https://example.com/"},
+		"root index":  {path: "/index.html", want: "/", ok: true},
+		"an .html":    {path: "/a.html", want: "/a.html", ok: true},
+		"out and in":  {path: "/../a", want: "/a", ok: true},
+		"dot in path": {path: "/v1.2/notes", want: "/v1.2/notes", ok: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, ok := pagePath(tt.path)
+
+			assert.Equal(t, tt.ok, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestOutputFile(t *testing.T) {
+	tests := map[string]struct {
+		path    string
+		file    string
+		depth   int
+		wantErr bool
+	}{
+		"the root":      {path: "/", file: "index.html"},
+		"a page":        {path: "/about", file: "about/index.html", depth: 1},
+		"nested":        {path: "/docs/start", file: "docs/start/index.html", depth: 2},
+		"an .html page": {path: "/legal.html", file: "legal.html"},
+		"nested .html":  {path: "/a/b.html", file: "a/b.html", depth: 1},
+		"escaped":       {path: "/caf%C3%A9", file: "café/index.html", depth: 1},
+		"a space":       {path: "/a%20b", file: "a b/index.html", depth: 1},
+		"a colon":       {path: "/a:b", wantErr: true},
+		"a backslash":   {path: "/a%5Cb", wantErr: true},
+		"an escaped ..": {path: "/%2E%2E/x", wantErr: true},
+		"a control":     {path: "/a%0Ab", wantErr: true},
+		"bad escape":    {path: "/a%zz", wantErr: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			file, depth, err := outputFile(tt.path)
+
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.file, file)
+			assert.Equal(t, tt.depth, depth)
+		})
+	}
+}
+
+// testPage is index.html as build writes it.
+const testPage = `<!doctype html>
+<html>
+  <head>
+    <title>Shop</title>
+    <link rel="icon" href="favicon.svg" />
+    <link rel="stylesheet" href="./src/style.1a2b3c4d.css" />
+    <script type="importmap">{"imports":{"react":"./udone/npm/1a2b3c4d/react.js"},"integrity":{"./udone/npm/1a2b3c4d/react.js":"sha384-x"}}</script><link rel="modulepreload" href="./udone/npm/1a2b3c4d/react.js" integrity="sha384-x">
+  </head>
+  <body>
+    <a href="https://example.com/">elsewhere</a>
+    <a href="#top">top</a>
+    <a href="/about">about</a>
+    <div id="root"></div>
+    <script type="module" src="./src/main.1a2b3c4d.js"></script>
+  </body>
+</html>`
+
+func TestNewShell(t *testing.T) {
+	tests := map[string]struct {
+		page    string
+		mounts  []string
+		wantErr bool
+	}{
+		"one":              {page: testPage, mounts: []string{"root"}},
+		"two":              {page: `<body><header id="nav"></header><main id='app'>` + "\n" + `</main></body>`, mounts: []string{"nav", "app"}},
+		"in the head":      {page: `<head><div id="root"></div></head><body></body>`, wantErr: true},
+		"no body":          {page: `<div id="root"></div>`, wantErr: true},
+		"not empty":        {page: `<body><div id="root">Loading…</div></body>`, wantErr: true},
+		"a script":         {page: `<body><script id="data"></script></body>`, wantErr: true},
+		"a template":       {page: `<body><template id="row"></template><div id="root"></div></body>`, mounts: []string{"root"}},
+		"no id":            {page: `<body><div class="root"></div></body>`, wantErr: true},
+		"an id like class": {page: `<body><div data-id="x"></div></body>`, wantErr: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s, err := newShell(tt.page)
+
+			if tt.wantErr {
+				assert.ErrorIs(t, err, errNoMount)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.mounts, s.mounts)
+		})
+	}
+}
+
+func TestShell_Write(t *testing.T) {
+	s, err := newShell(testPage)
+	require.NoError(t, err)
+	r := rendered{Mounts: map[string]string{"root": `<main><h1>Shop &amp; more</h1></main>`}, Title: "Shop & more"}
+
+	got := s.write(0, r, "")
+
+	want := `<!doctype html>
+<html>
+  <head>
+    <title>Shop &amp; more</title>
+    <link rel="icon" href="favicon.svg" />
+    <link rel="stylesheet" href="./src/style.1a2b3c4d.css" />
+    <script type="importmap">{"imports":{"react":"./udone/npm/1a2b3c4d/react.js"},"integrity":{"./udone/npm/1a2b3c4d/react.js":"sha384-x"}}</script><link rel="modulepreload" href="./udone/npm/1a2b3c4d/react.js" integrity="sha384-x">
+  </head>
+  <body>
+    <a href="https://example.com/">elsewhere</a>
+    <a href="#top">top</a>
+    <a href="/about">about</a>
+    <div id="root"><main><h1>Shop &amp; more</h1></main></div>
+    <script type="module" src="./src/main.1a2b3c4d.js"></script>
+  </body>
+</html>`
+	assert.Equal(t, want, got, "the page is the build's but for the content and the title")
+}
+
+func TestShell_Write_Nested(t *testing.T) {
+	s, err := newShell(testPage)
+	require.NoError(t, err)
+	r := rendered{Mounts: map[string]string{"root": `<a href="team">team</a>`}}
+
+	got := s.write(2, r, "udone/prerender.1a2b3c4d.js")
+
+	assert.Contains(t, got, `<title>Shop</title>`, "no title: the shell's")
+	assert.Contains(t, got, `href="../../favicon.svg"`)
+	assert.Contains(t, got, `href="../../src/style.1a2b3c4d.css"`)
+	assert.Contains(t, got, `{"imports":{"react":"../../udone/npm/1a2b3c4d/react.js"},"integrity":{"../../udone/npm/1a2b3c4d/react.js":"sha384-x"}}`)
+	assert.Contains(t, got, `<link rel="modulepreload" href="../../udone/npm/1a2b3c4d/react.js" integrity="sha384-x">`)
+	assert.Contains(t, got, `<a href="https://example.com/">elsewhere</a>`)
+	assert.Contains(t, got, `<a href="#top">top</a>`)
+	assert.Contains(t, got, `<a href="/about">about</a>`)
+	assert.Contains(t, got, `<div id="root" data-udone-prerendered><a href="team">team</a></div>`, "what the app rendered is as it was")
+	assert.Contains(t, got, `<script type="module" src="../../udone/prerender.1a2b3c4d.js"></script><script type="module" src="../../src/main.1a2b3c4d.js"></script>`, "the script that takes over runs before the app's")
+}
+
+func TestShell_Write_NotRendered(t *testing.T) {
+	s, err := newShell(testPage)
+	require.NoError(t, err)
+
+	got := s.write(1, rendered{}, "udone/prerender.1a2b3c4d.js")
+
+	assert.Contains(t, got, `<div id="root"></div>`)
+	assert.NotContains(t, got, "prerender.1a2b3c4d.js", "nothing to take over")
+	assert.Contains(t, got, `src="../src/main.1a2b3c4d.js"`)
+}
+
+func TestRelocate_Base(t *testing.T) {
+	page := `<head><base href="/app/"><link rel="stylesheet" href="./a.css"></head>`
+
+	assert.Equal(t, page, relocate(page, 2), "the URLs resolve against <base>")
+}

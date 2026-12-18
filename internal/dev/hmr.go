@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,15 +16,18 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/foalk-inc/udone/internal/compat"
+	"github.com/foalk-inc/udone/internal/hot"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/tailwind"
+	"github.com/foalk-inc/udone/internal/viteenv"
 )
 
 //go:embed client.js
-var clientJS []byte
+var devClient string
 
-//go:embed refresh.js
-var refreshJS string
+// clientJS is the page's HMR client: hot.js, then what is the dev server's
+// own, which reaches the server by a WebSocket.
+var clientJS = []byte(hot.Module + "\n" + devClient)
 
 type message struct {
 	Type    string `json:"type"` // update, css, reload, error
@@ -77,25 +81,17 @@ func (h *hub) send(ctx context.Context, m message) {
 	}
 }
 
-// withHotContext gives a module the import.meta.hot that its code expects.
-func withHotContext(id, code string) string {
-	if !strings.Contains(code, "import.meta.hot") {
-		return code
-	}
-	return `import { createHotContext as __udoneHot } from "/@udone/client";` +
-		`import.meta.hot = __udoneHot(` + quote(id) + `);` + code
-}
-
 // quote renders s as a JavaScript string literal.
 func quote(s string) string {
 	b, _ := json.Marshal(s) // not actionable: a string always marshals
 	return string(b)
 }
 
-// watch reports what changes under src/, and index.html, to the pages until
-// ctx is done.
+// watch reports what changes under src/, in the local packages, index.html
+// and the env files to the pages until ctx is done.
 func (s *server) watch(ctx context.Context) {
-	src := newSources(s.dir, s.app, s.log)
+	src := newSources(s.dir, s.locals, s.app, s.log)
+	src.globs = s.globPatterns
 	defer func() {
 		if err := src.Close(); err != nil {
 			s.log.Debug("watch", "err", err) // not actionable: the server is stopping
@@ -108,6 +104,21 @@ func (s *server) watch(ctx context.Context) {
 		}
 	}
 	src.run(ctx, func(name string) {
+		if envFile(name) {
+			// Every module may read import.meta.env, as served before.
+			if slices.Contains(s.plugins, viteenv.Plugin) {
+				s.log.Info("hmr: reload", "id", "/"+name)
+				s.clients.send(ctx, message{Type: "reload"})
+			}
+			return
+		}
+		if src.globbed(name) {
+			// What a glob gives, a module, text or URL, and which files it lists,
+			// is written into the modules that call it, which only a reload reruns.
+			s.log.Info("hmr: reload", "id", "/"+name)
+			s.clients.send(ctx, message{Type: "reload"})
+			return
+		}
 		m, code, read := s.change(ctx, name)
 		if path.Ext(name) == ".css" && s.sheets != nil {
 			s.sheets.keep(func(name string) bool {
@@ -115,8 +126,9 @@ func (s *server) watch(ctx context.Context) {
 				return err == nil && uses
 			})
 			// Tailwind sees the change too, and the page is told when its CSS
-			// is ready; told now, the page would load the CSS before it.
-			if tracked, err := tailwind.TrackedSheets(s.app); err == nil && tracked[name] {
+			// is ready; told now, the page would load the CSS before it. An
+			// error, as of a CSS module, Tailwind does not build.
+			if tracked, err := tailwind.TrackedSheets(s.app); err == nil && tracked[name] && m.Type != "error" {
 				return
 			}
 		}
@@ -178,7 +190,7 @@ func (s *server) change(ctx context.Context, name string) (m message, code strin
 	case ext == ".css":
 		s.log.Info("hmr: css", "id", id)
 		return message{Type: "css", ID: id}, "", false
-	case (ext == ".js" || ext == ".mjs") && strings.HasPrefix(name, "src/"):
+	case (ext == ".js" || ext == ".mjs") && (strings.HasPrefix(name, "src/") || isLocal(name)):
 		if source, err := fs.ReadFile(s.app, name); err == nil {
 			code, read = string(source), true
 			if _, err := s.module(name, code); err != nil {

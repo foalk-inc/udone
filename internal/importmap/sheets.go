@@ -7,20 +7,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/compat"
+	"github.com/foalk-inc/udone/internal/localpkg"
+	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/tailwind"
 )
-
-// importRule finds the URL of each @import in a style sheet, in one of the
-// groups: url("a"), url('a'), url(a), "a" or 'a'.
-var importRule = regexp.MustCompile(`@import\s*(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^"'\s)]+))\s*\)|"([^"]*)"|'([^']*)')`)
-
-// cssComment is a comment in a style sheet.
-var cssComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
 
 // PlainSheet reports whether name, slash-separated from the app's root, is a
 // style sheet of the app that the browser loads as it is written: neither a
@@ -45,12 +39,14 @@ func PointedSheet(app fs.FS, name string) bool {
 	return err == nil && !uses
 }
 
-// packageImport reports whether url, which the style sheet name of app
+// PackageImport reports whether url, which the style sheet name of app
 // @imports, names a style sheet of a package, as bundlers read it: a bare
 // specifier, such as "@fontsource/inter/700.css", that names no file beside
-// the sheet, where the browser would look for it.
-func packageImport(app fs.FS, name, url string) bool {
-	if url == "" || strings.HasPrefix(url, ".") || strings.HasPrefix(url, "/") || strings.ContainsAny(url, ":?#") {
+// the sheet, where the browser would look for it. A sheet of a local
+// package, which the app's package.json declares with "file:", is not: see
+// LocalImport.
+func PackageImport(app fs.FS, name, url string) bool {
+	if url == "" || strings.HasPrefix(url, ".") || strings.HasPrefix(url, "/") || strings.ContainsAny(url, ":?#") || LocalImport(app, url) {
 		return false
 	}
 	local := path.Join(path.Dir(name), url)
@@ -58,6 +54,23 @@ func packageImport(app fs.FS, name, url string) bool {
 		return false
 	}
 	return true
+}
+
+// LocalImport reports whether url, which a style sheet of app @imports,
+// names a file of a local package that the app's package.json declares with
+// "file:": the sheet is the app's own, as its modules are, and not one of
+// js.importmap.json.
+func LocalImport(app fs.FS, url string) bool {
+	content, err := fs.ReadFile(app, "package.json")
+	if err != nil {
+		return false
+	}
+	m, err := npm.ParseManifest(content)
+	if err != nil {
+		return false
+	}
+	name := PackageName(url)
+	return localpkg.Local(m.Dependencies[name]) || localpkg.Local(m.DevDependencies[name])
 }
 
 // sheetEntries are the style sheets under src that PointedSheet takes, as
@@ -87,7 +100,7 @@ func sheetEntries(appDir string) ([]api.EntryPoint, error) {
 // it imports, and all a sheet Tailwind compiles imports, is left to the
 // browser or Tailwind. ok is false for an importer outside appDir. With pkgDir, the
 // package tree, a package that is not in it is an error.
-func sheetImport(appDir, pkgDir string, args api.OnResolveArgs) (result api.OnResolveResult, ok bool, err error) {
+func sheetImport(appDir, pkgDir string, packages []npm.Package, args api.OnResolveArgs) (result api.OnResolveResult, ok bool, err error) {
 	rel, err := filepath.Rel(appDir, args.Importer)
 	if err != nil || !filepath.IsLocal(rel) {
 		return api.OnResolveResult{}, false, nil
@@ -97,10 +110,10 @@ func sheetImport(appDir, pkgDir string, args api.OnResolveArgs) (result api.OnRe
 	if !PointedSheet(app, name) {
 		return external, true, nil
 	}
-	if packageImport(app, name, args.Path) {
+	if PackageImport(app, name, args.Path) {
 		if pkgDir != "" {
-			if info, err := os.Stat(filepath.Join(pkgDir, filepath.FromSlash(PackageName(args.Path)))); err != nil || !info.IsDir() {
-				return external, true, fmt.Errorf("%s imports %q, which no locked package provides", name, args.Path)
+			if info, err := os.Stat(filepath.Join(pkgDir, filepath.FromSlash(packageOf(args.Path, packages)))); err != nil || !info.IsDir() {
+				return external, true, fmt.Errorf("%s imports %q, which is neither a file beside it nor a sheet of a locked package", name, args.Path)
 			}
 		}
 		return api.OnResolveResult{}, true, nil // resolved as a package
@@ -120,29 +133,18 @@ func sheetImport(appDir, pkgDir string, args api.OnResolveArgs) (result api.OnRe
 // sheet is otherwise as written. The error names an @import of a package's
 // sheet that r does not have, which css keeps as it is.
 func (r *Map) Sheet(app fs.FS, name string, css []byte, url func(file string) string) ([]byte, error) {
-	// Comments blanked out, so that a commented @import is left alone and the
-	// offsets stay those of css.
-	blank := cssComment.ReplaceAllFunc(css, func(c []byte) []byte {
-		return []byte(strings.Repeat(" ", len(c)))
-	})
 	var out []byte
 	var errs []error
 	last := 0
-	for _, m := range importRule.FindAllSubmatchIndex(blank, -1) {
-		start, end := -1, -1
-		for g := 2; g < len(m); g += 2 {
-			if m[g] >= 0 {
-				start, end = m[g], m[g+1]
-				break
-			}
-		}
+	for _, at := range tailwind.ImportURLs(css) {
+		start, end := at[0], at[1]
 		specifier := string(css[start:end])
-		if !packageImport(app, name, specifier) {
+		if !PackageImport(app, name, specifier) {
 			continue
 		}
 		file, _, ok := r.Style(specifier)
 		if !ok {
-			errs = append(errs, fmt.Errorf("%s imports %q, which js.importmap.json does not list as a style sheet; run udone tidy", name, specifier))
+			errs = append(errs, fmt.Errorf("%s imports %q, which is neither a file beside it nor a style sheet in js.importmap.json; if it is a package's, run udone tidy", name, specifier))
 			continue
 		}
 		out = append(append(out, css[last:start]...), url(file)...)

@@ -3,6 +3,7 @@ package importmap
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/foalk-inc/udone/internal/jsx"
@@ -15,13 +16,13 @@ import (
 
 // bundlerApp is written as for a bundler, and imports no package but the one
 // in pkgDir, imported from the root.
-func bundlerApp(t *testing.T) (app, pkgDir string) {
-	t.Helper()
-	app, pkgDir = t.TempDir(), t.TempDir()
+func bundlerApp(tb testing.TB) (app, pkgDir string) {
+	tb.Helper()
+	app, pkgDir = tb.TempDir(), tb.TempDir()
 	write := func(dir, name, content string) {
 		file := filepath.Join(dir, filepath.FromSlash(name))
-		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
-		require.NoError(t, os.WriteFile(file, []byte(content), 0o644))
+		require.NoError(tb, os.MkdirAll(filepath.Dir(file), 0o755))
+		require.NoError(tb, os.WriteFile(file, []byte(content), 0o644))
 	}
 	write(app, "index.html", `<script type="module" src="/src/main.ts"></script>`)
 	write(app, "src/main.ts", `import { a } from "/src/lib/a"; import "./style.css"; console.log(a);`)
@@ -36,7 +37,7 @@ func TestMake_Compat(t *testing.T) {
 	app, pkgDir := bundlerApp(t)
 	c := jsx.Compiler{ImportSource: "react"}
 
-	made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
+	made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, nil, []string{tailwind.Plugin})
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Imports, "an import from the root is not a package, and what a style sheet imports is not either")
@@ -48,7 +49,7 @@ func TestMake_NeedPlugins(t *testing.T) {
 	app, pkgDir := bundlerApp(t)
 	c := jsx.Compiler{ImportSource: "react"}
 
-	_, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{CommonJSPlugin})
+	_, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, nil, []string{CommonJSPlugin})
 
 	require.Error(t, err)
 	assert.Equal(t, `the app needs plugins it does not have on:
@@ -62,7 +63,7 @@ func TestMake_UnknownPlugin(t *testing.T) {
 	app, pkgDir := bundlerApp(t)
 	c := jsx.Compiler{ImportSource: "react"}
 
-	_, err := Make(t.Context(), c, c, app, pkgDir, nil, []string{"tailwindcss"})
+	_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil, []string{"tailwindcss"})
 
 	assert.ErrorContains(t, err, `unknown plugin "tailwindcss" in udone.plugins; the plugins are:`)
 	assert.ErrorContains(t, err, "\n  tailwind       compile Tailwind CSS 4")
@@ -85,7 +86,7 @@ func TestMake_PackageStyleSheet(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "main.ts"), []byte(`import "greet/style.css";`), 0o644))
 	c := jsx.Compiler{ImportSource: "react"}
 
-	made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
+	made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, nil, []string{tailwind.Plugin})
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"greet/style.css"}, made.Styles)
@@ -134,7 +135,7 @@ func TestMake_PackageStyleSheet_Unsupported(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(app, "src", "main.ts"), []byte(tt.main), 0o644))
 			c := jsx.Compiler{ImportSource: "react"}
 
-			_, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
+			_, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, nil, []string{tailwind.Plugin})
 
 			assert.ErrorContains(t, err, tt.want)
 		})
@@ -177,7 +178,7 @@ func TestMake_SheetImportsPackageSheet(t *testing.T) {
 			app, pkgDir := sheetApp(t, tt.files)
 			c := jsx.Compiler{ImportSource: "react"}
 
-			made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
+			made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, nil, []string{tailwind.Plugin})
 
 			require.NoError(t, err)
 			for _, m := range []Map{made.Map, made.Production} {
@@ -215,7 +216,7 @@ func TestMake_SheetImportsPackageSheet_LeftAlone(t *testing.T) {
 			app, pkgDir := sheetApp(t, tt.files)
 			c := jsx.Compiler{ImportSource: "react"}
 
-			made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
+			made, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, nil, []string{tailwind.Plugin})
 
 			require.NoError(t, err)
 			assert.Empty(t, made.Styles)
@@ -233,9 +234,9 @@ func TestMake_SheetImportsPackageSheet_Unlocked(t *testing.T) {
 	})
 	c := jsx.Compiler{ImportSource: "react"}
 
-	_, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
+	_, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, nil, []string{tailwind.Plugin})
 
-	assert.EqualError(t, err, `src/style.css imports "other/style.css", which no locked package provides`)
+	assert.EqualError(t, err, `src/style.css imports "other/style.css", which is neither a file beside it nor a sheet of a locked package`)
 }
 
 // sheetApp is an app of files, besides index.html, and a package, greet,
@@ -268,7 +269,7 @@ func TestMake_NeedPlugins_LinkedSheet(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "style.css"), []byte(`@import "tailwindcss";`), 0o644))
 	c := jsx.Compiler{ImportSource: "react"}
 
-	_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil)
+	_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil, nil)
 
 	assert.ErrorContains(t, err, "tailwind       src/style.css uses Tailwind")
 }
@@ -280,10 +281,10 @@ func TestMake_NeedPlugins_ViteEnv(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "main.tsx"), []byte(`const api: string = import.meta.env.VITE_API; console.log(api);`), 0o644))
 	c := jsx.Compiler{ImportSource: "react"}
 
-	_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil)
+	_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil, nil)
 	assert.ErrorContains(t, err, "vite-env       src/main.tsx reads import.meta.env, to read import.meta.env as Vite defines it")
 
-	_, err = Make(t.Context(), c, c, app, pkgDir, nil, []string{viteenv.Plugin})
+	_, err = Make(t.Context(), c, c, app, pkgDir, nil, nil, []string{viteenv.Plugin})
 	assert.NoError(t, err)
 }
 
@@ -296,7 +297,57 @@ func TestMake_Asset(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "logo.svg"), []byte(`<svg/>`), 0o644))
 	c := jsx.Compiler{ImportSource: "react"}
 
-	_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil)
+	_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil, nil)
 
 	assert.NoError(t, err)
+}
+
+func TestExportNames_Comments(t *testing.T) {
+	pkgDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(pkgDir, "pkg"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(pkgDir, "pkg", "index.js"), []byte(`
+module.exports = {
+  // Don't break on apostrophes or { braces }
+  first: 1,
+  /* { nested, "quotes" */
+  second: 2,
+};
+`), 0o644))
+
+	names, err := exportNames(pkgDir, map[string]map[string]string{"pkg@1.0.0/index.js": {}}, "pkg@1.0.0/index.js", map[string]bool{})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"first", "second"}, names)
+}
+
+func TestMake_RelativeDirImportError(t *testing.T) {
+	tests := map[string]struct {
+		entry string
+		spec  string
+	}{
+		"dot":       {entry: "pkg/sub.js", spec: "."},
+		"dotdot":    {entry: "pkg/a/b/c/sub.js", spec: "../.."},
+		"slash dot": {entry: "pkg/sub.js", spec: "./sub/."},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app, pkgDir := t.TempDir(), t.TempDir()
+			write := func(dir, fileName, content string) {
+				file := filepath.Join(dir, filepath.FromSlash(fileName))
+				require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+				require.NoError(t, os.WriteFile(file, []byte(content), 0o644))
+			}
+			write(app, "index.html", `<script type="module" src="/src/main.ts"></script>`)
+			write(app, "src/main.ts", `import "pkg/sub";`)
+			write(pkgDir, "pkg/package.json", `{"name":"pkg","version":"1.0.0","type":"module","exports":{"./sub":"./`+strings.TrimPrefix(tt.entry, "pkg/")+`"}}`)
+			write(pkgDir, "pkg/index.js", `export const root = 1;`)
+			write(pkgDir, "pkg/a/index.js", `export const a = 1;`)
+			write(pkgDir, "pkg/sub/index.js", `export const sub = 1;`)
+			write(pkgDir, tt.entry, `export * from "`+tt.spec+`";`)
+			c := jsx.Compiler{ImportSource: "react"}
+
+			_, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "pkg", Version: "1.0.0"}}, nil, nil)
+
+			assert.ErrorContains(t, err, `directory URL ending in "/"`)
+		})
+	}
 }

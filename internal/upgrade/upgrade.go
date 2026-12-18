@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,7 +22,7 @@ import (
 )
 
 // Repo is where udone's releases are.
-const Repo = "foalk-inc/udone"
+const Repo = "udone-dev/udone"
 
 // Release is where the files of version, such as 0.2.0, are downloaded from.
 // An empty version is the latest release.
@@ -63,10 +62,7 @@ func Run(ctx context.Context, o Options) (replaced bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	old := o.Executable + ".old"
-	if err := os.Remove(old); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return false, err
-	}
+	removeOld(o.Executable)
 	current, err := os.ReadFile(o.Executable)
 	if err != nil {
 		return false, err
@@ -115,10 +111,6 @@ func Install(file string, binary []byte) (err error) {
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return err
 	}
-	old := file + ".old"
-	if err := os.Remove(old); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
 	next, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".*.new")
 	if err != nil {
 		return err
@@ -137,24 +129,44 @@ func Install(file string, binary []byte) (err error) {
 	if err := os.Chmod(next.Name(), 0o755); err != nil {
 		return err
 	}
-	// A running program cannot be written over on Windows, but it can be renamed.
-	hadOld := false
-	if _, statErr := os.Stat(file); statErr == nil {
-		if err := os.Rename(file, old); err != nil {
-			return err
-		}
-		hadOld = true
+	renameErr := os.Rename(next.Name(), file)
+	if renameErr == nil || runtime.GOOS != "windows" {
+		return renameErr
 	}
-	if err := os.Rename(next.Name(), file); err != nil {
-		if hadOld {
-			return errors.Join(err, os.Rename(old, file))
-		}
+	// A running program cannot be written over on Windows, but it can be
+	// renamed: aside, to a name of its own, as the one an earlier upgrade
+	// moved aside may still run.
+	aside, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".*.old")
+	if err != nil {
 		return err
 	}
-	if hadOld {
-		_ = os.Remove(old)
+	if err := aside.Close(); err != nil {
+		return errors.Join(err, os.Remove(aside.Name()))
 	}
+	if err := os.Rename(file, aside.Name()); err != nil {
+		return errors.Join(renameErr, err, os.Remove(aside.Name()))
+	}
+	if err := os.Rename(next.Name(), file); err != nil {
+		return errors.Join(err, os.Rename(aside.Name(), file))
+	}
+	removeOld(file)
 	return nil
+}
+
+// removeOld deletes what upgrades moved file aside to, file.old and
+// file.*.old, as far as it can: one whose program still runs cannot be
+// deleted on Windows, and goes at a later upgrade.
+func removeOld(file string) {
+	dir, base := filepath.Dir(file), filepath.Base(file)+"."
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return // not actionable: nothing in dir can be deleted then either
+	}
+	for _, e := range entries {
+		if name := e.Name(); strings.HasPrefix(name, base) && strings.HasSuffix(name, ".old") {
+			_ = os.Remove(filepath.Join(dir, name)) // not actionable: still running, it goes next time
+		}
+	}
 }
 
 // limit is more than any release file is.

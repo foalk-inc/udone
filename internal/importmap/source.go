@@ -1,16 +1,19 @@
 package importmap
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/foalk-inc/udone/internal/compat"
+	"github.com/tdewolff/parse/v2"
+	"github.com/tdewolff/parse/v2/html"
 )
 
 // compiledExts are the extensions of app files that are compiled. A plain .js
@@ -25,37 +28,101 @@ var compiledFilter = `\.(` + strings.ReplaceAll(strings.Join(compiledExts, "|"),
 // built as a .js file.
 func Compiled(ext string) bool { return slices.Contains(compiledExts, ext) }
 
-var (
-	htmlComment = regexp.MustCompile(`(?s)<!--.*?-->`)
-	scriptTag   = regexp.MustCompile(`(?i)<script\b[^>]*>`)
-	moduleTag   = regexp.MustCompile(`(?i)\btype\s*=\s*["']module["']`)
-	srcAttr     = regexp.MustCompile(`(?i)\bsrc\s*=\s*["']/([^"'/][^"']*)["']`)
-)
+// InlineModules are the code of the module scripts page, the app's
+// index.html, holds itself, with no src, read as PageEntries reads the page.
+func InlineModules(page []byte) []string {
+	var modules []string
+	// A copy: the lexer writes into what it reads.
+	l := html.NewLexer(parse.NewInputBytes(bytes.Clone(page)))
+	var tag, kind string
+	var src, inline bool
+	for {
+		tt, data := l.Next()
+		switch tt {
+		case html.ErrorToken:
+			return modules
+		case html.StartTagToken:
+			tag, kind, src = strings.ToLower(string(l.Text())), "", false
+		case html.AttributeToken:
+			switch strings.ToLower(string(l.AttrKey())) {
+			case "src":
+				src = true
+			case "type":
+				kind = strings.ToLower(strings.TrimSpace(compat.AttrValue(l.AttrVal())))
+			}
+		case html.StartTagCloseToken:
+			inline = tag == "script" && kind == "module" && !src
+			continue
+		case html.TextToken:
+			if inline {
+				modules = append(modules, string(data))
+			}
+		}
+		inline = false
+	}
+}
 
-// Entries lists the modules index.html loads itself: the root-relative src of
-// its module scripts. The app's imports are followed from them.
+// Entries lists the modules index.html loads itself: the src of its module
+// scripts (PageEntries), on disk. The app's imports are followed
+// from them.
 func Entries(appDir string) ([]string, error) {
 	page, err := os.ReadFile(filepath.Join(appDir, "index.html"))
 	if err != nil {
 		return nil, err
 	}
-	stripped := htmlComment.ReplaceAllString(string(page), "")
-	var entries []string
-	for _, tag := range scriptTag.FindAllString(stripped, -1) {
-		src := srcAttr.FindStringSubmatch(tag)
-		if src == nil || !moduleTag.MatchString(tag) {
-			continue
-		}
-		if !filepath.IsLocal(src[1]) || path.Ext(src[1]) == "" {
-			return nil, fmt.Errorf("index.html loads %q, which is not a file of the app", "/"+src[1])
-		}
-		if compat.IsTest(src[1]) {
-			return nil, fmt.Errorf("index.html loads %q, which is a test: tests are not part of the app", "/"+src[1])
-		}
-		entries = append(entries, filepath.Join(appDir, filepath.FromSlash(src[1])))
+	entries, err := PageEntries(page)
+	if err != nil {
+		return nil, err
 	}
-	if len(entries) == 0 {
-		return nil, errors.New(`index.html has no <script type="module" src="/...">`)
+	for i, entry := range entries {
+		entries[i] = filepath.Join(appDir, filepath.FromSlash(entry))
 	}
 	return entries, nil
+}
+
+// PageEntries lists the modules page, the app's index.html, loads itself:
+// the src of its module scripts, relative to the app, read as a browser reads
+// them: root-relative or relative to the page, the attributes quoted or not.
+// A script of another site is not the app's.
+func PageEntries(page []byte) ([]string, error) {
+	var entries []string
+	// A copy: the lexer writes into what it reads.
+	l := html.NewLexer(parse.NewInputBytes(bytes.Clone(page)))
+	var tag, src, kind string
+	for {
+		tt, _ := l.Next()
+		switch tt {
+		case html.ErrorToken:
+			if len(entries) == 0 {
+				return nil, errors.New(`index.html has no <script type="module" src="/...">`)
+			}
+			return entries, nil
+		case html.StartTagToken:
+			tag, src, kind = strings.ToLower(string(l.Text())), "", ""
+		case html.AttributeToken:
+			switch strings.ToLower(string(l.AttrKey())) {
+			case "src":
+				src = compat.AttrValue(l.AttrVal())
+			case "type":
+				kind = strings.ToLower(strings.TrimSpace(compat.AttrValue(l.AttrVal())))
+			}
+		case html.StartTagCloseToken, html.StartTagVoidToken:
+			if tag != "script" || kind != "module" || strings.TrimSpace(src) == "" {
+				continue
+			}
+			file, ok := compat.ResolveURL("index.html", src)
+			if !ok {
+				if u, err := url.Parse(strings.TrimSpace(src)); err == nil && (u.Scheme != "" || u.Host != "") {
+					continue
+				}
+			}
+			if !ok || path.Ext(file) == "" {
+				return nil, fmt.Errorf("index.html loads %q, which is not a file of the app", src)
+			}
+			if compat.IsTest(file) {
+				return nil, fmt.Errorf("index.html loads %q, which is a test: tests are not part of the app", src)
+			}
+			entries = append(entries, file)
+		}
+	}
 }

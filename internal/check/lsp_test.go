@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -148,6 +149,46 @@ func TestServe(t *testing.T) {
 		})
 	}
 
+}
+
+func TestServe_Definition(t *testing.T) {
+	files := map[string]string{
+		"@jsr/qumo__moq/package.json": `{"name":"@jsr/qumo__moq","type":"module","exports":{".":{"types":"./mod.d.ts","default":"./mod.js"}}}`,
+		"@jsr/qumo__moq/mod.d.ts":     "export declare function add(a: number, b: number): number;\n",
+	}
+	maps.Copy(files, kit)
+	tree := apptest.App(t, files)
+	tests := map[string]struct {
+		pkg  string
+		want string
+	}{
+		"a package": {
+			pkg:  "kit",
+			want: uri(filepath.Join(tree, "kit", "index.d.ts")),
+		},
+		"a JSR package": {
+			pkg:  "@qumo/moq",
+			want: uri(filepath.Join(tree, "@jsr", "qumo__moq", "mod.d.ts")),
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			main := "import { add } from \"" + tt.pkg + "\";\nconst n = add(1, 2);\nconsole.log(n);\n"
+			app := apptest.App(t, map[string]string{"src/main.ts": main})
+			c := serve(t, check.Config{AppDir: app, PkgDir: tree, JSR: map[string]string{"@qumo/moq": "@jsr/qumo__moq"}})
+			file := uri(filepath.Join(app, "src", "main.ts"))
+			c.open(file, main)
+
+			id := c.request("textDocument/definition", map[string]any{
+				"textDocument": map[string]any{"uri": file},
+				"position":     map[string]any{"line": 1, "character": 11},
+			})
+			m := c.until(func(m message) bool { return string(m.ID) == strconv.Itoa(id) })
+
+			assert.Contains(t, string(m.Result), tt.want, "the package's file in the cache, not the app's node_modules")
+			assert.NotContains(t, string(m.Result), "node_modules")
+		})
+	}
 }
 
 // serve starts the server for c's app, as an editor does, and stops it at the

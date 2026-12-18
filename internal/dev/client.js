@@ -1,28 +1,5 @@
-// HMR client: the subset of `import.meta.hot` that solid-js/refresh uses.
-const modules = new Map(); // id -> { data, callbacks, accepted }
-
-export function createHotContext(id) {
-  let mod = modules.get(id);
-  if (!mod) modules.set(id, (mod = { data: {} }));
-  // Each evaluation registers its own callbacks.
-  mod.callbacks = [];
-  mod.disposers = [];
-  mod.accepted = false;
-  return {
-    data: mod.data,
-    // Runs before the next version is evaluated.
-    dispose(callback) {
-      mod.disposers.push(callback);
-    },
-    accept(callback) {
-      mod.accepted = true;
-      if (callback) mod.callbacks.push(callback);
-    },
-    invalidate() {
-      location.reload();
-    },
-  };
-}
+// HMR client of the dev server. It follows internal/hot's hot.js, in the
+// same module, whose createHotContext and update it uses.
 
 function showError(message) {
   let box = document.getElementById("udone-error");
@@ -43,9 +20,11 @@ async function apply({ type, id, message }) {
   if (type === "error") return showError(message);
   showError();
   if (type === "css") {
+    let linked = false;
     for (const link of document.querySelectorAll('link[rel="stylesheet"]:not([data-udone-old])')) {
       if (!link.getAttribute("href")) continue;
       if (new URL(link.href).pathname !== id) continue;
+      linked = true;
       // The old sheet stays until the new one has loaded, so that the page
       // does not flash unstyled while it is compiled.
       const next = link.cloneNode();
@@ -65,16 +44,28 @@ async function apply({ type, id, message }) {
       link.dataset.udoneOld = "";
       link.after(next);
     }
+    // A sheet that another sheet @imports has no link of its own to swap.
+    if (!linked && [...document.styleSheets].some((sheet) => imports(sheet, id))) location.reload();
     return;
   }
-  const mod = modules.get(id);
-  if (type !== "update" || !mod?.accepted) return location.reload();
-  // The callbacks of the running version receive the new module.
-  const callbacks = mod.callbacks;
-  for (const dispose of mod.disposers) dispose(mod.data);
-  const next = await import(`${id}?t=${Date.now()}-${++seq}`);
-  for (const callback of callbacks) callback(next);
+  if (type !== "update" || !(await update(id, `${id}?t=${Date.now()}-${++seq}`))) return location.reload();
   console.log(`[udone] updated ${id}`);
+}
+
+// imports tells whether sheet @imports, at any depth, the sheet at path.
+function imports(sheet, path) {
+  let rules;
+  try {
+    rules = sheet.cssRules;
+  } catch {
+    return false; // another origin's
+  }
+  for (const rule of rules) {
+    if (!(rule instanceof CSSImportRule) || !rule.styleSheet) continue;
+    if (rule.styleSheet.href && new URL(rule.styleSheet.href).pathname === path) return true;
+    if (imports(rule.styleSheet, path)) return true;
+  }
+  return false;
 }
 
 let queue = Promise.resolve();
@@ -82,4 +73,18 @@ const proto = location.protocol === "https:" ? "wss:" : "ws:";
 const socket = new WebSocket(`${proto}//${location.host}/@udone/ws`);
 socket.onmessage = (event) => {
   queue = queue.then(() => apply(JSON.parse(event.data))).catch((e) => showError(String(e)));
+};
+// A server that stops and comes back has not seen the modules this page
+// runs, so the page reloads once it is back.
+socket.onclose = async () => {
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      await fetch("/@udone/client", { cache: "no-store" });
+      break;
+    } catch {
+      // not back yet
+    }
+  }
+  location.reload();
 };

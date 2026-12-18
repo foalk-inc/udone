@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "dependencies": {
+    "lit": "^3.3.3"
+  }
+}

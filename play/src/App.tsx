@@ -1,10 +1,12 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { createPlaygroundCompiler, type CompilerStatus, type Framework } from "./compiler.ts";
+import { createPreview } from "./preview.js";
 import Editor from "./Editor.tsx";
 import FileTree from "./FileTree.tsx";
 import { defaultOpenFile, templates } from "./presets.ts";
 import { decodeShareHash, encodeShareHash } from "./share.ts";
 import { FRAMEWORK_LABELS, TemplateCards } from "./TemplateCards.tsx";
+import logo from "./logo.svg";
 import { buildZip } from "./zip.ts";
 
 type InspectorTab = "preview" | "output" | "importmap";
@@ -157,18 +159,16 @@ export default function App() {
     setDurationMs(outcome.durationMs);
     setCompileError(null);
     setRuntimeError(null);
-    setConsoleEntries([]);
     setCompiledFiles(outcome.result.compiled ?? {});
     setImportMapText(outcome.result.importMap ?? "");
-    const nextHTML = outcome.result.html ?? "";
-    if (nextHTML === previewHTML() && iframeRef?.isConnected) {
-      iframeRef.srcdoc = nextHTML;
-    } else {
-      setPreviewHTML(nextHTML);
-    }
+    setPreviewHTML(outcome.result.html ?? "");
+    // Updated in place, the page keeps running, and what it logged stays.
+    const shown = preview.show(outcome.result);
+    if (shown === "loaded") setConsoleEntries([]);
     const count = Object.keys(outcome.result.compiled ?? {}).length;
     const engine = fw === "solid" ? "udone-solid.wasm + esbuild" : "udone.wasm / esbuild";
-    pushBuildLog(`Compiled ${count} modules in ${outcome.durationMs} ms (${engine})`);
+    const how = shown === "updated" ? ", preview updated in place" : "";
+    pushBuildLog(`Compiled ${count} modules in ${outcome.durationMs} ms (${engine})${how}`);
   };
 
   const scheduleCompile = (fw: Framework, currentFiles: Record<string, string>, immediate = false) => {
@@ -186,19 +186,18 @@ export default function App() {
     }, 250);
   };
 
-  const onMessage = (event: MessageEvent) => {
-    if (!iframeRef || event.source !== iframeRef.contentWindow) return;
-    const data = event.data;
-    if (!data || data.source !== "udone-play") return;
+  const preview = createPreview((data) => {
     if (data.type === "error") {
       setRuntimeError(String(data.message || "Runtime error"));
     } else if (data.type === "console") {
       const level = data.level === "warn" || data.level === "error" || data.level === "info" ? data.level : "log";
       const text = Array.isArray(data.args) ? data.args.join(" ") : String(data.args ?? "");
       setConsoleEntries((prev) => [...prev.slice(-99), { id: nextConsoleId++, level, text }]);
+    } else if (data.type === "reload") {
+      setRuntimeError(null);
+      setConsoleEntries([]);
     }
-  };
-  window.addEventListener("message", onMessage);
+  });
 
   const onPointerMove = (e: PointerEvent) => {
     const mode = dragging();
@@ -235,7 +234,7 @@ export default function App() {
   window.addEventListener("keydown", onWindowKeyDown);
 
   onCleanup(() => {
-    window.removeEventListener("message", onMessage);
+    preview.dispose();
     window.removeEventListener("pointermove", onPointerMove);
     window.removeEventListener("pointerup", onPointerUp);
     window.removeEventListener("pointercancel", onPointerUp);
@@ -296,6 +295,7 @@ export default function App() {
     setImportMapText("");
     setDurationMs(null);
     setPreviewHTML("");
+    preview.clear();
     setNewOpen(false);
     setShareOpen(false);
     window.history.replaceState(null, "", `${window.location.pathname}?template=${fw}`);
@@ -469,7 +469,7 @@ export default function App() {
     if (iframeRef?.isConnected && html && !compileError()) {
       setRuntimeError(null);
       setConsoleEntries([]);
-      iframeRef.srcdoc = html;
+      preview.reload();
       pushBuildLog("Reloaded preview");
       return;
     }
@@ -531,7 +531,7 @@ export default function App() {
               goHome();
             }}
           >
-            <img class="brand-logo" src="/logo.svg" alt="udone" width="1299" height="484" />
+            <img class="brand-logo" src={logo} alt="udone" width="1299" height="484" />
             <span class="pill">Play</span>
           </a>
           <Show when={view() === "ide"}>
@@ -608,7 +608,7 @@ export default function App() {
           </Show>
           <a class="nav-link" href="https://udone.dev/">udone.dev</a>
           <a class="nav-link" href="https://docs.udone.dev/">Docs</a>
-          <a class="nav-link" href="https://github.com/foalk-inc/udone">GitHub</a>
+          <a class="nav-link" href="https://github.com/udone-dev/udone">GitHub</a>
         </div>
       </header>
 
@@ -825,11 +825,11 @@ export default function App() {
                 <iframe
                   ref={(el) => {
                     iframeRef = el;
+                    preview.attach(el);
                   }}
                   class="preview-frame"
                   sandbox="allow-scripts"
                   title="Playground preview"
-                  srcdoc={previewHTML()}
                 />
                 <Show when={activeError()}>
                   {(err) => (

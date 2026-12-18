@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const testMinifySource = `"use strict"; if (process.env.NODE_ENV !== "production") { exports.debug = true; } exports.answer = 42;`
+const testMinifySource = `/*! a | MIT */ "use strict"; if (process.env.NODE_ENV !== "production") { exports.debug = true; } exports.answer = 42;`
 
 // fakeTree stands for a package file in the tree: it counts the reads of it.
 type fakeTree struct {
@@ -31,14 +31,15 @@ func (f *fakeTree) read() ([]byte, error) {
 // does: with a minifier of its own, which keeps what it minified at the end.
 func minifyFile(t *testing.T, m *minifier, hash string, tree *fakeTree) string {
 	t.Helper()
-	code, err := m.packageFile("a@1.0.0/index.js", hash, api.FormatCommonJS, tree.read)
+	code, legal, err := m.packageFile("a@1.0.0/index.js", hash, api.FormatCommonJS, true, tree.read)
 	require.NoError(t, err)
+	assert.Equal(t, []string{"/*! a | MIT */"}, legal, "the legal comments, apart from the code")
 	m.keep()
 	return string(code)
 }
 
 func TestMinifier_PackageFile(t *testing.T) {
-	uncached, err := (&minifier{}).packageFile("a@1.0.0/index.js", "sha384-a", api.FormatCommonJS, (&fakeTree{source: []byte(testMinifySource)}).read)
+	uncached, _, err := (&minifier{}).packageFile("a@1.0.0/index.js", "sha384-a", api.FormatCommonJS, true, (&fakeTree{source: []byte(testMinifySource)}).read)
 	require.NoError(t, err)
 	pack := filepath.Join(t.TempDir(), "minified", "app.pack")
 
@@ -67,12 +68,13 @@ func TestMinifier_PackageFile_Kept(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			tree := &fakeTree{source: changed}
 
-			code, err := tt.m.packageFile("a@1.0.0/index.js", tt.hash, api.FormatCommonJS, tree.read)
+			code, legal, err := tt.m.packageFile("a@1.0.0/index.js", tt.hash, api.FormatCommonJS, true, tree.read)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantReads, tree.reads)
 			if tt.wantReads == 0 {
 				assert.Equal(t, first, string(code), "the pack's code, minified from the file with that hash")
+				assert.Equal(t, []string{"/*! a | MIT */"}, legal, "and its legal comments")
 			} else {
 				assert.Contains(t, string(code), "43", "minified from the file in the tree")
 			}
@@ -83,12 +85,24 @@ func TestMinifier_PackageFile_Kept(t *testing.T) {
 func TestMinifier_PackageFile_OtherFormat(t *testing.T) {
 	pack := filepath.Join(t.TempDir(), "app.pack")
 	minifyFile(t, &minifier{pack: pack, esbuild: "v1"}, "sha384-a", &fakeTree{source: []byte(testMinifySource)})
-	tree := &fakeTree{source: []byte(testMinifySource)}
 
-	_, err := (&minifier{pack: pack, esbuild: "v1"}).packageFile("a@1.0.0/index.js", "sha384-a", api.FormatESModule, tree.read)
+	tests := map[string]struct {
+		format     api.Format
+		whitespace bool
+	}{
+		"another format":     {format: api.FormatESModule, whitespace: true},
+		"whitespace left in": {format: api.FormatCommonJS, whitespace: false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			tree := &fakeTree{source: []byte(testMinifySource)}
 
-	require.NoError(t, err)
-	assert.Equal(t, 1, tree.reads, "other options are another entry")
+			_, _, err := (&minifier{pack: pack, esbuild: "v1"}).packageFile("a@1.0.0/index.js", "sha384-a", tt.format, tt.whitespace, tree.read)
+
+			require.NoError(t, err)
+			assert.Equal(t, 1, tree.reads, "other options are another entry")
+		})
+	}
 }
 
 // What the tree fails to give, such as a file that does not have its hash,
@@ -97,7 +111,7 @@ func TestMinifier_PackageFile_SourceError(t *testing.T) {
 	pack := filepath.Join(t.TempDir(), "app.pack")
 	m := &minifier{pack: pack, esbuild: "v1"}
 
-	_, err := m.packageFile("a@1.0.0/index.js", "sha384-a", api.FormatCommonJS, func() ([]byte, error) {
+	_, _, err := m.packageFile("a@1.0.0/index.js", "sha384-a", api.FormatCommonJS, true, func() ([]byte, error) {
 		return nil, errors.New("does not match")
 	})
 	m.keep()
@@ -111,7 +125,7 @@ func TestMinifier_PackageFile_NotScript(t *testing.T) {
 	m := &minifier{pack: pack, esbuild: "v1"}
 	tree := &fakeTree{source: []byte(`{"a": 1}`)}
 
-	code, err := m.packageFile("a@1.0.0/data.json", "sha384-a", api.FormatESModule, tree.read)
+	code, _, err := m.packageFile("a@1.0.0/data.json", "sha384-a", api.FormatESModule, true, tree.read)
 	m.keep()
 
 	require.NoError(t, err)
@@ -122,7 +136,7 @@ func TestMinifier_PackageFile_NotScript(t *testing.T) {
 func TestMinifier_Minify(t *testing.T) {
 	pack := filepath.Join(t.TempDir(), "app.pack")
 	m := &minifier{pack: pack, esbuild: "v1"}
-	first, err := m.minify("a@1.0.0/index.js", []byte(testMinifySource), api.FormatESModule)
+	first, _, err := m.minify("a@1.0.0/index.js", []byte(testMinifySource), api.FormatESModule)
 	require.NoError(t, err)
 	m.keep()
 	tests := map[string]struct {
@@ -136,7 +150,7 @@ func TestMinifier_Minify(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			again := &minifier{pack: pack, esbuild: "v1"}
 
-			code, err := again.minify("a@1.0.0/index.js", []byte(tt.source), api.FormatESModule)
+			code, _, err := again.minify("a@1.0.0/index.js", []byte(tt.source), api.FormatESModule)
 
 			require.NoError(t, err)
 			assert.Equal(t, string(first), string(code))
@@ -159,7 +173,7 @@ func TestMinifier_Keep(t *testing.T) {
 			build := func(hashes ...string) int {
 				m, tree := &minifier{pack: pack, esbuild: "v1"}, &fakeTree{source: []byte(testMinifySource)}
 				for _, hash := range hashes {
-					_, err := m.packageFile("a@1.0.0/index.js", hash, api.FormatCommonJS, tree.read)
+					_, _, err := m.packageFile("a@1.0.0/index.js", hash, api.FormatCommonJS, true, tree.read)
 					require.NoError(t, err)
 				}
 				m.keep()
@@ -187,7 +201,7 @@ func TestMinifier_PackageFile_BrokenPack(t *testing.T) {
 	tests := map[string][]byte{
 		"a byte changed": changed,
 		"cut short":      data[:len(data)-1],
-		"another header": append([]byte("udone minified 0"), data[len(minifiedHeader):]...),
+		"another header": append([]byte("udone minified 1"), data[len(minifiedHeader):]...),
 		"no hash":        append([]byte(minifiedHeader+"\n"), data[header:]...),
 		"no length":      withHash(minifiedHeader, "abc\nfirst"),
 		"too long":       withHash(minifiedHeader, "abc 99\nfirst"),
@@ -224,11 +238,11 @@ func hostedTree(t *testing.T) (file, pack string, made *importmap.Map, first *ho
 	require.NoError(t, os.WriteFile(file, []byte(`export const answer = 42;`), 0o644))
 	made = &importmap.Map{
 		Imports:   map[string]string{"a": "a@1.0.0/index.js"},
-		Integrity: map[string]string{"a@1.0.0/index.js": integrity([]byte(`export const answer = 42;`))},
+		Integrity: map[string]string{"a@1.0.0/index.js": importmap.Integrity([]byte(`export const answer = 42;`))},
 	}
 	pack = filepath.Join(t.TempDir(), "app.pack")
 	m := &minifier{pack: pack, esbuild: "v1"}
-	first, err := hostPackages(tree, m, made)
+	first, err := hostPackages(t.Context(), tree, m, made, nil)
 	require.NoError(t, err)
 	m.keep()
 	return file, pack, made, first
@@ -240,7 +254,7 @@ func TestHostPackages_Kept(t *testing.T) {
 	file, pack, made, first := hostedTree(t)
 	require.NoError(t, os.WriteFile(file, []byte(`export const answer = 43;`), 0o644))
 
-	again, err := hostPackages(filepath.Dir(filepath.Dir(file)), &minifier{pack: pack, esbuild: "v1"}, made)
+	again, err := hostPackages(t.Context(), filepath.Dir(filepath.Dir(file)), &minifier{pack: pack, esbuild: "v1"}, made, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, first.codes, again.codes)
@@ -249,9 +263,9 @@ func TestHostPackages_Kept(t *testing.T) {
 
 func TestHostPackages_Kept_OtherHash(t *testing.T) {
 	file, pack, made, _ := hostedTree(t)
-	made.Integrity["a@1.0.0/index.js"] = integrity([]byte(`export const answer = 43;`))
+	made.Integrity["a@1.0.0/index.js"] = importmap.Integrity([]byte(`export const answer = 43;`))
 
-	_, err := hostPackages(filepath.Dir(filepath.Dir(file)), &minifier{pack: pack, esbuild: "v1"}, made)
+	_, err := hostPackages(t.Context(), filepath.Dir(filepath.Dir(file)), &minifier{pack: pack, esbuild: "v1"}, made, nil)
 
 	assert.ErrorContains(t, err, "a@1.0.0/index.js in the cache does not match js.importmap.json", "another hash reads the file, which must have it")
 }

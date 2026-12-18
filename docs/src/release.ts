@@ -6,7 +6,7 @@ import { createSignal } from "solid-js";
 // once that version is the latest release. The stylesheet hides an element with
 // data-since until it is marked data-released, and writes the version on it.
 
-const api = "https://api.github.com/repos/foalk-inc/udone/releases/latest";
+const api = "https://api.github.com/repos/udone-dev/udone/releases/latest";
 
 // The latest release, as "0.1.1": undefined until GitHub answers, and "" if it
 // does not give one.

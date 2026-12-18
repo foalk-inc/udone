@@ -125,6 +125,77 @@ func TestCheck_FromRoot(t *testing.T) {
 	}
 }
 
+// A local package's modules are checked with the app, through the alias of
+// its name, and import packages from the tree as the app's do.
+func TestCheck_LocalPackage(t *testing.T) {
+	tree := apptest.App(t, kit)
+	repo := apptest.App(t, map[string]string{
+		"app/package.json":    `{"dependencies": {"@acme/client": "file:../client"}}`,
+		"client/package.json": `{"exports": {".": "./mod.ts", "./bad": "./bad.ts"}}`,
+		"app/src/main.ts":     `import { total } from "@acme/client"; import "@acme/client/bad"; const s: string = total; console.log(s);`,
+		"client/mod.ts":       `import { add, type Value } from "kit"; const v: Value = { n: add(1, 2) }; export const total = v.n;`,
+		"client/bad.ts":       `export const s: string = 1;`,
+	})
+	client := filepath.ToSlash(filepath.Join(repo, "client"))
+
+	got, err := check.Check(t.Context(), check.Config{
+		AppDir: filepath.Join(repo, "app"), PkgDir: tree,
+		Locals: []string{client},
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"src/main.ts:1:72: Type 'number' is not assignable to type 'string'.",
+		"../client/bad.ts:1:14: Type 'number' is not assignable to type 'string'.",
+	}, got.Errors, "the local package finds kit, its type reaches the app, and its own errors are named relative to the app")
+}
+
+// The app imports a JSR package by its own name, and its types import another
+// by the name JSR's registry gives it.
+func TestCheck_JSR(t *testing.T) {
+	tree := apptest.App(t, map[string]string{
+		"@jsr/x__kit/package.json": `{"name":"@jsr/x__kit","type":"module","exports":{".":{"types":"./mod.d.ts","default":"./mod.js"}}}`,
+		"@jsr/x__kit/mod.d.ts":     `export { type Value } from "@jsr/x__dep"; export declare function add(a: number, b: number): number;`,
+		"@jsr/x__dep/package.json": `{"name":"@jsr/x__dep","types":"./mod.d.ts"}`,
+		"@jsr/x__dep/mod.d.ts":     `export type Value = { n: number };`,
+	})
+	app := apptest.App(t, map[string]string{
+		"src/main.ts": `import { add, type Value } from "@x/kit"; const v: Value = { n: String(add(1, 2)) }; console.log(v);`,
+	})
+
+	got, err := check.Check(t.Context(), check.Config{AppDir: app, PkgDir: tree, JSR: map[string]string{"@x/kit": "@jsr/x__kit"}})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"src/main.ts:1:62: Type 'string' is not assignable to type 'number'."}, got.Errors,
+		"the types come from the package in the tree")
+}
+
+// A local package imports a JSR package by its own name, from the tree, as
+// the app would.
+func TestCheck_LocalPackage_JSR(t *testing.T) {
+	tree := apptest.App(t, map[string]string{
+		"@jsr/x__kit/package.json": `{"name":"@jsr/x__kit","type":"module","exports":{".":{"types":"./mod.d.ts","default":"./mod.js"}}}`,
+		"@jsr/x__kit/mod.d.ts":     `export declare function add(a: number, b: number): number;`,
+	})
+	repo := apptest.App(t, map[string]string{
+		"app/package.json":    `{"dependencies": {"@acme/client": "file:../client", "@x/kit": "jsr:^1.0.0"}}`,
+		"client/package.json": `{"exports": "./mod.ts"}`,
+		"app/src/main.ts":     `import { total } from "@acme/client"; console.log(total);`,
+		"client/mod.ts":       `import { add } from "@x/kit"; export const total: string = add(1, 2);`,
+	})
+	client := filepath.ToSlash(filepath.Join(repo, "client"))
+
+	got, err := check.Check(t.Context(), check.Config{
+		AppDir: filepath.Join(repo, "app"), PkgDir: tree,
+		Locals: []string{client},
+		JSR:    map[string]string{"@x/kit": "@jsr/x__kit"},
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"../client/mod.ts:1:44: Type 'number' is not assignable to type 'string'."}, got.Errors,
+		"the local package's node_modules maps the JSR name to the package in the tree")
+}
+
 func TestCheck_Sources(t *testing.T) {
 	tree := apptest.App(t, map[string]string{
 		"tsk/package.json": `{"name":"tsk","exports":"./index.ts"}`,
@@ -235,4 +306,81 @@ export const x: string = logo + import.meta.env.MODE + styles.title;
 	})
 	require.NoError(t, err)
 	assert.Empty(t, got.Errors)
+}
+
+func TestCheck_TestAPI(t *testing.T) {
+	app := apptest.App(t, map[string]string{
+		"src/a_test.ts": `import { test } from "udone:test";
+test("a", () => {});
+test({ name: "b", ignore: true, fn: async (t) => { const ok: boolean = await t.step("c", () => {}); console.log(ok); } });
+test("d", { only: true }, () => {});
+test(function named() {});
+test("e", 1);
+`,
+	})
+
+	got, err := check.Check(t.Context(), check.Config{AppDir: filepath.ToSlash(app), PkgDir: filepath.ToSlash(t.TempDir())})
+
+	require.NoError(t, err)
+	require.Len(t, got.Errors, 1, "a test imports udone:test with no runner's types: %v", got.Errors)
+	assert.Contains(t, got.Errors[0], "src/a_test.ts:6:")
+}
+
+func TestCheck_MultiSegmentGitPackages(t *testing.T) {
+	tree := apptest.App(t, map[string]string{
+		"github.com/acme/greet/package.json": `{
+  "name": "github.com/acme/greet",
+  "type": "module",
+  "exports": {
+    ".": {"types": "./src/index.ts", "default": "./src/index.js"},
+    "./format": {"types": "./src/format.ts", "default": "./src/format.js"}
+  }
+}`,
+		"github.com/acme/greet/src/index.ts":  `export function greet(name: string): string { return "hi " + name; }`,
+		"github.com/acme/greet/src/format.ts": `export function shout(s: string): string { return s.toUpperCase(); }`,
+		"gitlab.com/org/team/repo/package.json": `{
+  "name": "gitlab.com/org/team/repo",
+  "type": "module",
+  "exports": "./src/index.ts"
+}`,
+		"gitlab.com/org/team/repo/src/index.ts": `export const version: number = 1;`,
+	})
+
+	tests := map[string]struct {
+		main string
+		want []string
+	}{
+		"clean github and gitlab nested": {
+			main: `import { greet } from "github.com/acme/greet";
+import { shout } from "github.com/acme/greet/format";
+import { version } from "gitlab.com/org/team/repo";
+export const out: string = greet(shout("ok")) + String(version);
+`,
+		},
+		"type error reported": {
+			main: `import { greet } from "github.com/acme/greet";
+export const out: string = greet(123);
+`,
+			want: []string{"src/main.ts:2:34: Argument of type 'number' is not assignable to parameter of type 'string'."},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := apptest.App(t, map[string]string{
+				"package.json": `{
+  "name": "app",
+  "dependencies": {
+    "github.com/acme/greet": "git:^1.0.0",
+    "gitlab.com/org/team/repo": "git:^1.0.0"
+  }
+}`,
+				"src/main.ts": tt.main,
+			})
+
+			got, err := check.Check(t.Context(), check.Config{AppDir: app, PkgDir: tree})
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got.Errors)
+		})
+	}
 }

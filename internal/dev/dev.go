@@ -22,10 +22,14 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/foalk-inc/udone/internal/compat"
+	"github.com/foalk-inc/udone/internal/hot"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
+	"github.com/foalk-inc/udone/internal/reach"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/viteenv"
+	"github.com/foalk-inc/udone/internal/viteglob"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -61,6 +65,8 @@ type Options struct {
 	// changes. Nil checks nothing.
 	Check func(ctx context.Context) (Checked, error)
 	Out   io.Writer // for what Check finds
+	// Tests, when not nil, make this the server of udone test.
+	Tests *Tests
 }
 
 // Checked is what Options.Check found in the app.
@@ -71,19 +77,29 @@ type Checked struct {
 
 type server struct {
 	c       compiler
-	sheets  *sheets  // nil without the tailwind plugin
-	dir     string   // the app on disk
-	app     fs.FS    // the same app
-	plugins []string // as package.json turns them on
+	sheets  *sheets            // nil without the tailwind plugin
+	dir     string             // the app on disk
+	locals  []localpkg.Package // its local packages
+	app     fs.FS              // the same app, with its local packages, as appFS has them
+	plugins []string           // as package.json turns them on
 	imports *mapping
 	prefix  string // where the package files are, as the import map has them
 	clients *hub
+	tests   *Tests        // nil but for udone test
 	refresh bool          // the react-refresh plugin is on
 	checks  chan struct{} // asks for Check; one waiting request stands for any number
 	log     *slog.Logger
 	// cssClasses holds, by name, the classes each CSS module last gave
 	// the page.
 	cssClasses sync.Map
+	// named holds, by each module served, the files it names relative to
+	// itself and the patterns of files it names (reach.Module), as served
+	// last.
+	named sync.Map
+	globs sync.Map // module name to the patterns of its import.meta.glob calls
+	// warnedLinks holds each link of index.html to a file the page will not
+	// have (reach.MissingLinks) that dev has warned of, by what it said.
+	warnedLinks sync.Map
 
 	envMu     sync.Mutex
 	envCached viteenv.Env
@@ -112,18 +128,28 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	for _, r := range proxy {
 		o.Log.Info("proxy", "prefix", r.prefix, "to", r.origin)
 	}
+	c := o.Compiler
+	if o.Tests != nil {
+		c = newCompileOnce(ctx, c)
+	}
 	imports := &mapping{
-		c: o.Compiler, production: o.Production, fetcher: o.Fetcher, appDir: o.AppDir, cacheDir: o.CacheDir, pkgDir: o.PkgDir,
+		c: c, production: o.Production, fetcher: o.Fetcher, appDir: o.AppDir, cacheDir: o.CacheDir, pkgDir: o.PkgDir,
 		lockID: o.LockID, packages: o.Packages, declared: o.Declared, tailwind: o.Tailwind, log: o.Log,
 		nonce: rand.Text()[:8],
 	}
-	if err := imports.load(); err != nil {
-		return err
-	}
-	if updated, err := imports.refresh(ctx); err != nil {
-		return err
-	} else if !updated {
-		imports.warn() // refresh warns about a record it makes
+	if o.Tests != nil {
+		if err := imports.forTests(ctx, o.Tests); err != nil {
+			return err
+		}
+	} else {
+		if err := imports.load(); err != nil {
+			return err
+		}
+		if updated, err := imports.refresh(ctx); err != nil {
+			return err
+		} else if !updated {
+			imports.warn() // refresh warns about a record it makes
+		}
 	}
 	prefix, local := o.CDN, false
 	if o.PkgDir != "" {
@@ -140,12 +166,27 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, appRoot.Close()) }()
+	// Read once: a change to package.json needs a restart.
+	locals, err := localpkg.Read(o.AppDir)
+	if err != nil {
+		return err
+	}
+	files := appFS{app: appRoot.FS(), locals: map[string]fs.FS{}}
+	for _, p := range locals {
+		root, openErr := os.OpenRoot(p.Dir)
+		if openErr != nil {
+			return fmt.Errorf("local package %s: %w", p.Name, openErr)
+		}
+		defer func() { err = errors.Join(err, root.Close()) }()
+		files.locals[p.Name] = root.FS()
+	}
 	s := &server{
-		c: o.Compiler, dir: o.AppDir, app: appRoot.FS(), imports: imports, prefix: prefix,
+		c: c, dir: o.AppDir, locals: locals, app: files, imports: imports, prefix: prefix,
 		plugins: o.Declared.Udone.Plugins,
 		clients: &hub{log: o.Log, conns: map[*websocket.Conn]bool{}}, log: o.Log,
 		refresh: slices.Contains(o.Declared.Udone.Plugins, importmap.ReactRefreshPlugin),
 		checks:  make(chan struct{}, 1),
+		tests:   o.Tests,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("GET /@udone/ws", s.clients)
@@ -221,13 +262,14 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	})
 	page := s.page(prefix)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		rel := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
-		if rel != "" && rel != "." && !compat.HiddenAppPath(rel) {
-			if info, err := fs.Stat(s.app, rel); err == nil && !info.IsDir() {
-				w.Header().Set("Cache-Control", "no-cache")
-				http.ServeFileFS(w, r, s.app, rel)
+		if rel := strings.TrimPrefix(path.Clean(r.URL.Path), "/"); staticFile(s.app, rel) && !reach.Hidden(rel) {
+			if !s.referred(rel) {
+				s.notServed(w, rel)
 				return
 			}
+			w.Header().Set("Cache-Control", "no-cache")
+			http.ServeFileFS(w, r, s.app, rel)
+			return
 		}
 		// A path with no extension is a route of the app, as static hosts such
 		// as Cloudflare Pages treat it: the app reads location to show it.
@@ -238,6 +280,10 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 		page(w, r)
 	})
 	mux.HandleFunc("GET /src/", s.source)
+	mux.HandleFunc("GET /"+localpkg.Prefix, s.source)
+	if o.Tests != nil {
+		s.handleTests(mux, o.Tests, prefix)
+	}
 
 	o.Log.Info("ready", "url", "http://"+ln.Addr().String()+"/")
 	g, ctx := errgroup.WithContext(ctx)
@@ -262,15 +308,24 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 				route.proxy.ServeHTTP(w, r)
 				return
 			}
+			if o.Tests != nil {
+				// A module that fails fails its test file with no more said
+				// in the page than that it did not load.
+				f := &failures{ResponseWriter: w, log: o.Log, path: r.URL.Path}
+				defer f.abandoned(ctx, r, time.Now())
+				w = f
+			}
 			mux.ServeHTTP(w, r)
 		}),
 		BaseContext:       func(net.Listener) context.Context { return ctx }, // ends HMR connections too
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	g.Go(func() error {
-		s.watch(ctx)
-		return nil
-	})
+	if o.Tests == nil { // the tests run once, on the app as it is
+		g.Go(func() error {
+			s.watch(ctx)
+			return nil
+		})
+	}
 	if o.Check != nil {
 		ask(s.checks)
 		g.Go(func() error {
@@ -286,6 +341,9 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	})
 	g.Go(func() error {
 		serving = true
+		if o.Tests != nil && o.Tests.Ready != nil {
+			o.Tests.Ready() // the listener holds what comes meanwhile
+		}
 		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
@@ -382,6 +440,44 @@ func localHost(host string) bool {
 	return err == nil
 }
 
+// staticFile reports whether rel, a clean slash path below the app, names a
+// file that dev serves as it is: neither one compat.HiddenAppPath keeps out
+// nor one inside such a directory, and named as its directory lists it. A
+// name the file system also takes for another, such as ENV~1 for .env on
+// Windows, or Package.json in another case, does not reach a hidden file.
+func staticFile(app fs.FS, rel string) bool {
+	if rel == "" || rel == "." {
+		return false
+	}
+	dir := "."
+	for part := range strings.SplitSeq(rel, "/") {
+		name := path.Join(dir, part)
+		if hidden(name) || !listed(app, dir, part) {
+			return false
+		}
+		dir = name
+	}
+	info, err := fs.Stat(app, rel)
+	return err == nil && !info.IsDir()
+}
+
+// hidden reports whether the path name of the app, or what is below it, is
+// never served: what udone and the tools before it read, but for
+// .well-known and the well-known files below it (reach.WellKnown).
+func hidden(name string) bool {
+	return compat.HiddenAppPath(name) && name != ".well-known" && !reach.WellKnown(name)
+}
+
+// listed reports whether the directory dir of app lists name, exactly.
+func listed(app fs.FS, dir, name string) bool {
+	entries, err := fs.ReadDir(app, dir) // sorted by name
+	if err != nil {
+		return false
+	}
+	_, found := slices.BinarySearchFunc(entries, name, func(e fs.DirEntry, name string) int { return strings.Compare(e.Name(), name) })
+	return found
+}
+
 // page is index.html with the import map and the HMR client, and with the
 // react-refresh plugin the script that readies React Fast Refresh.
 func (s *server) page(prefix string) http.HandlerFunc {
@@ -391,6 +487,7 @@ func (s *server) page(prefix string) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.warnLinks(page)
 		head, err := s.imports.head(prefix, "/@udone/")
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -404,14 +501,30 @@ func (s *server) page(prefix string) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "no-cache")
 		tag := head
 		if s.refresh {
-			tag += "<script>" + refreshJS + "</script>"
+			tag += "<script>" + hot.Refresh + "</script>"
 		}
 		tag += `<script type="module" src="/@udone/client"></script>`
 		_, _ = io.WriteString(w, strings.Replace(string(page), "<!-- importmap -->", tag, 1)) // not actionable: the page has gone
 	}
 }
 
-// source serves files below src, compiling TSX, TS and JSX.
+// warnLinks warns, once each, of the links by which page, index.html, loads
+// a file that the page will not have (reach.MissingLinks): build stops for
+// some of them, and warns of the others.
+func (s *server) warnLinks(page []byte) {
+	for _, m := range reach.MissingLinks(s.app, page) {
+		said := m.String()
+		if m.Misplaced {
+			said += "; build stops for this"
+		}
+		if _, warned := s.warnedLinks.LoadOrStore(said, true); !warned {
+			s.log.Warn(said)
+		}
+	}
+}
+
+// source serves files below src, and those of the local packages,
+// compiling TSX, TS and JSX.
 func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
@@ -419,24 +532,48 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "import "+quote("/"+name)+" with its file name, extension included", http.StatusNotFound)
 		return
 	}
-	if compat.IsTest(name) {
+	if compat.IsTest(name) && !s.servesTest(name) {
 		http.Error(w, quote("/"+name)+" is a test: tests are not part of the app", http.StatusNotFound)
 		return
+	}
+	if isLocal(name) {
+		// As build takes a local package: its modules, and the sheets an app
+		// sheet @imports.
+		imported := name
+		if sheet, ok := strings.CutSuffix(name, ".js"); ok && path.Ext(sheet) == ".css" {
+			imported = sheet
+		}
+		err := compat.LocalImport(imported, false)
+		if imported == name && path.Ext(name) == ".css" && !compat.IsCSSModule(name) {
+			err = nil
+		}
+		if err != nil {
+			http.Error(w, quote("/"+name)+" is not served: it is "+err.Error(), http.StatusNotFound)
+			return
+		}
 	}
 	if sheet, ok := strings.CutSuffix(name, ".js"); ok && path.Ext(sheet) == ".css" {
 		// A file of that name is served as it is.
 		_, own := fs.Stat(s.app, name)
 		if info, err := fs.Stat(s.app, sheet); err == nil && !info.IsDir() && errors.Is(own, fs.ErrNotExist) {
-			if !compat.IsCSSModule(sheet) {
-				module(w, compat.StyleModule("./"+path.Base(sheet), ""))
-				return
+			code := compat.StyleModule("./"+path.Base(sheet), "")
+			if compat.IsCSSModule(sheet) {
+				_, classes, err := s.cssModule(sheet)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				code = compat.CSSModuleScript(classes, path.Base(sheet))
 			}
-			_, classes, err := s.cssModule(sheet)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			module(w, compat.CSSModuleScript(classes, path.Base(sheet)))
+			s.note(name, code)
+			module(w, code)
+			return
+		}
+	}
+	plain := path.Ext(name) == ".js" || path.Ext(name) == ".mjs"
+	if !importmap.Compiled(path.Ext(name)) && !plain && !isLocal(name) && !s.referred(name) {
+		if _, err := fs.Stat(s.app, name); err == nil {
+			s.notServed(w, name)
 			return
 		}
 	}
@@ -459,13 +596,16 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	}
 	if path.Ext(name) == ".css" {
 		if uses, err := tailwind.UsesFile(s.app, name); err == nil && uses {
+			if isLocal(name) {
+				http.Error(w, name+": a local package's style sheet that uses Tailwind is not supported", http.StatusInternalServerError)
+				return
+			}
 			s.stylesheet(w, r, name)
 			return
 		}
 		s.plainSheet(w, r, name)
 		return
 	}
-	plain := path.Ext(name) == ".js" || path.Ext(name) == ".mjs"
 	if !importmap.Compiled(path.Ext(name)) && !plain {
 		http.ServeFileFS(w, r, s.app, name)
 		return
@@ -482,22 +622,118 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		code, err = s.module(name, code)
 	}
+	if r.Context().Err() != nil {
+		return // the page gave up on it
+	}
 	if err != nil {
 		s.log.Error("module", "file", name, "err", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	s.note(name, code)
+	if s.tests == nil { // a test is not hot
+		code = hot.WithContext("/@udone/client", "/"+name, code)
+	} else {
+		var err error
+		if code, err = wrapWorkerPrelude(code, r.URL.Query()); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-	_, _ = io.WriteString(w, withHotContext("/"+name, code)) // not actionable: the page has gone
+	_, _ = io.WriteString(w, code) // not actionable: the page has gone
+}
+
+// globbed notes the patterns of the import.meta.glob calls of the module at
+// name, which the watcher follows.
+func (s *server) globbed(name string, patterns []string) {
+	if len(patterns) == 0 {
+		s.globs.Delete(name)
+		return
+	}
+	s.globs.Store(name, patterns)
+}
+
+// globPatterns are the patterns of every module's import.meta.glob calls.
+func (s *server) globPatterns() []string {
+	var all []string
+	s.globs.Range(func(_, v any) bool {
+		all = append(all, v.([]string)...) // not actionable: globbed stores only []string
+		return true
+	})
+	return all
+}
+
+// named is what a module names, as reach.Module finds it.
+type named struct {
+	files, patterns []string
+}
+
+// note notes what the module at name, served as code, names relative to
+// itself, which referred then finds.
+func (s *server) note(name, code string) {
+	files, patterns := reach.Module(name, code)
+	s.named.Store(name, named{files: files, patterns: patterns})
+}
+
+// referred reports whether the page refers to the app file at rel, so that
+// build writes it, and dev serves it: index.html, a well-known file, what
+// index.html or a module served names, and what those name in turn, as
+// reach.Walk finds them, as build does. It reads them as they are, as a style
+// sheet's @import of another, which build reads compiled.
+func (s *server) referred(rel string) bool {
+	if rel == "index.html" || reach.WellKnown(rel) {
+		return true
+	}
+	seeds := []string{"index.html"}
+	var patterns []string
+	s.named.Range(func(_, v any) bool {
+		n := v.(named) // not actionable: note stores only named
+		seeds, patterns = append(seeds, n.files...), append(patterns, n.patterns...)
+		return true
+	})
+	for _, pattern := range patterns {
+		files, err := reach.Glob(s.app, pattern)
+		if err != nil {
+			s.log.Warn("not served", "file", rel, "error", err)
+			return false
+		}
+		seeds = append(seeds, files...)
+	}
+	found := false
+	err := reach.Walk(s.app, seeds, func(file string, read bool) (reach.File, error) {
+		if file == rel {
+			found = true
+		}
+		if !read {
+			return reach.File{}, nil
+		}
+		content, err := fs.ReadFile(s.app, file)
+		if err != nil {
+			return reach.File{}, nil // what the page names that is not there is the browser's to report
+		}
+		return reach.File{Content: content}, nil
+	})
+	if err != nil {
+		s.log.Warn("not served", "file", rel, "error", err)
+		return false
+	}
+	return found
+}
+
+// notServed answers for an app file that the page does not refer to: build
+// leaves it out, so dev does not serve it either.
+func (s *server) notServed(w http.ResponseWriter, rel string) {
+	s.log.Warn("not served: the page does not refer to it, so build leaves it out", "file", rel)
+	http.Error(w, rel+" is not served: nothing the page loaded refers to it, so build leaves it out. "+
+		"Link it from index.html, import it, or name it with new URL("+quote("./"+path.Base(rel))+", import.meta.url) in the module that uses it. "+
+		"A string URL is not followed: register a service worker with new URL(\"../sw.js\", import.meta.url) from src, not \"/sw.js\"", http.StatusNotFound)
 }
 
 // cssModule compiles the CSS module named name, as compat.CSSModule does, and
 // notes the classes it gives, by which the next change to it tells whether
 // the page must reload to have them.
 func (s *server) cssModule(name string) (css, classes string, err error) {
-	if _, err := fs.Stat(s.app, name); err != nil {
-		return "", "", err
-	}
 	if uses, err := tailwind.UsesFile(s.app, name); err != nil {
 		return "", "", err
 	} else if uses {
@@ -519,6 +755,11 @@ func (s *server) module(name, code string) (string, error) {
 		code, err = env.Module(name, code)
 	}
 	if err == nil {
+		var patterns []string
+		code, patterns, err = viteglob.New(s.plugins).Module(s.app, name, code)
+		s.globbed(name, patterns)
+	}
+	if err == nil {
 		code, err = compat.Rewrite(s.dir, name, code, false)
 	}
 	return code, err
@@ -526,7 +767,7 @@ func (s *server) module(name, code string) (string, error) {
 
 func (s *server) env() (viteenv.Env, error) {
 	var stamps [4]envStamp
-	for i, name := range []string{".env", ".env.local", ".env.development", ".env.development.local"} {
+	for i, name := range viteenv.Files("development") {
 		if info, err := fs.Stat(s.app, name); err == nil && !info.IsDir() {
 			stamps[i] = envStamp{exists: true, mod: info.ModTime(), size: info.Size()}
 		}
@@ -573,7 +814,10 @@ func (s *server) plainSheet(w http.ResponseWriter, r *http.Request, name string)
 		http.NotFound(w, r)
 		return
 	}
-	css, err = s.imports.sheet(s.app, name, css, func(file string) string { return s.prefix + file })
+	css, err = s.localImports(css)
+	if err == nil {
+		css, err = s.imports.sheet(s.app, name, css, func(file string) string { return s.prefix + file })
+	}
 	if err != nil {
 		s.log.Error("style sheet", "err", err) // a page does not show why a style sheet failed
 	}
@@ -596,4 +840,28 @@ func javascript(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// localImports points each @import in css of a local package's style sheet,
+// by the package's name, at the sheet as dev serves it from the package.
+func (s *server) localImports(css []byte) ([]byte, error) {
+	var out []byte
+	last := 0
+	for _, at := range tailwind.ImportURLs(css) {
+		specifier := string(css[at[0]:at[1]])
+		if !importmap.LocalImport(s.app, specifier) {
+			continue
+		}
+		file, ok, err := localpkg.Resolve(s.locals, specifier)
+		if err == nil && !ok {
+			err = errors.New("no local package has that name")
+		}
+		if err != nil {
+			return css, fmt.Errorf("@import %q: %w", specifier, err)
+		}
+		name, _ := localpkg.Name(s.locals, file)
+		out = append(append(out, css[last:at[0]]...), "/"+name...)
+		last = at[1]
+	}
+	return append(out, css[last:]...), nil
 }
