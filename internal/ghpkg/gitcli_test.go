@@ -15,6 +15,8 @@ func TestParseGitTags(t *testing.T) {
 		sha('b') + "\trefs/tags/v1.1.0",
 		sha('c') + "\trefs/tags/v1.1.0^{}",
 		"short\trefs/tags/bad",
+		strings.Repeat("A", 40) + "\trefs/tags/upper",
+		sha('e') + "\trefs/tags/peeled-only^{}",
 		sha('d') + "\trefs/heads/main",
 	}, "\n") + "\n"
 

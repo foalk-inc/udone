@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os/exec"
 	"strconv"
@@ -294,7 +295,7 @@ func parseRefs(body []byte) (map[string]TagRef, error) {
 			if !sawPkt {
 				return nil, fmt.Errorf("info/refs: %w", errNotGitAdvertisement)
 			}
-			return tags, nil
+			return dropPeeledOnly(tags), nil
 		}
 		if err != nil {
 			return nil, fmt.Errorf("info/refs: %w", err)
@@ -308,27 +309,48 @@ func parseRefs(body []byte) (map[string]TagRef, error) {
 			continue // "# service=git-upload-pack"
 		}
 		text, _, _ = strings.Cut(text, "\x00")
-		sha, ref, ok := strings.Cut(text, " ")
-		if !ok || len(sha) != 40 {
-			continue
-		}
-		name, ok := strings.CutPrefix(ref, "refs/tags/")
-		if !ok {
-			continue
-		}
-		if base, peeled := strings.CutSuffix(name, "^{}"); peeled {
-			tr := tags[base]
-			tr.CommitSHA = sha
-			tags[base] = tr
-		} else {
-			tr := tags[name]
-			tr.RefSHA = sha
-			if tr.CommitSHA == "" {
-				tr.CommitSHA = sha
-			}
-			tags[name] = tr
+		if sha, ref, ok := strings.Cut(text, " "); ok {
+			addTagRef(tags, sha, ref)
 		}
 	}
+}
+
+// addTagRef records one line of a ref advertisement, sha and ref, in tags if
+// ref is a tag: an annotated tag's peeled line, "<tag>^{}", gives its commit.
+func addTagRef(tags map[string]TagRef, sha, ref string) {
+	name, ok := strings.CutPrefix(ref, "refs/tags/")
+	if !ok || !isObjectSHA(sha) {
+		return
+	}
+	if base, peeled := strings.CutSuffix(name, "^{}"); peeled {
+		tr := tags[base]
+		tr.CommitSHA = sha
+		tags[base] = tr
+		return
+	}
+	tr := tags[name]
+	tr.RefSHA = sha
+	if tr.CommitSHA == "" {
+		tr.CommitSHA = sha
+	}
+	tags[name] = tr
+}
+
+// dropPeeledOnly removes the tags that had a peeled line and no line of their
+// own, which name no object to fetch.
+func dropPeeledOnly(tags map[string]TagRef) map[string]TagRef {
+	maps.DeleteFunc(tags, func(_ string, tr TagRef) bool { return tr.RefSHA == "" })
+	return tags
+}
+
+// isObjectSHA reports whether s is a SHA-1 object name in lowercase hex.
+func isObjectSHA(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	return !strings.ContainsFunc(s, func(c rune) bool {
+		return (c < '0' || c > '9') && (c < 'a' || c > 'f')
+	})
 }
 
 func demuxSideband(raw []byte) ([]byte, error) {
