@@ -149,6 +149,9 @@ export default function PackageManagement() {
         files; <code>dev</code> and <code>build</code> compile its TypeScript, and a Solid
         package's JSX with Solid's compiler, as an app's. A package in a monorepo subdirectory is
         tagged with the subdirectory before the version, as in Go: <code>packages/ui/v0.1.0</code>.
+        As with npm versions, a tag made less than <code>-min-age</code> ago (24 hours by default)
+        is passed over for the one before it, and a pinned one is an error: to take a tag you just
+        pushed, run <code>udone tidy -min-age 0</code>.
       </p>
       <div data-since="0.6.0">
         <CodeBlock code={gitExample} label="A package from git" />
