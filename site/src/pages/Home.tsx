@@ -264,6 +264,9 @@ export default function Home() {
           <ButtonLink variant="ghost" href={`${repo}/discussions`}>
             Discussions
           </ButtonLink>
+          <ButtonLink variant="ghost" href="https://discord.gg/Wzc9tfnwZ6">
+            Discord
+          </ButtonLink>
         </div>
       </section>
 

@@ -24,6 +24,7 @@ const columns = [
       { label: "GitHub", href: "https://github.com/udone-dev/udone" },
       { label: "Discussions", href: "https://github.com/udone-dev/udone/discussions" },
       { label: "Issues", href: "https://github.com/udone-dev/udone/issues" },
+      { label: "Discord", href: "https://discord.gg/Wzc9tfnwZ6" },
     ],
   },
 ] as const;
