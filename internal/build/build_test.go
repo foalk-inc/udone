@@ -1458,7 +1458,9 @@ func TestBuild_SheetJoinsImports(t *testing.T) {
 // A package's sheet is joined only if its bytes in the package tree have the
 // hash the record gives them.
 func TestSheetJoiner_Join_Integrity(t *testing.T) {
-	app := apptest.App(t, map[string]string{"src/style.css": `@import "greet/style.css";`})
+	// As Build does: esbuild names the importer by its real path, which on
+	// macOS is not the temporary directory's (/var is a link to /private/var).
+	app := compat.Real(apptest.App(t, map[string]string{"src/style.css": `@import "greet/style.css";`}))
 	tree := t.TempDir()
 	apptest.Write(t, filepath.Join(tree, "greet", "style.css"), `p { color: red }`)
 	tests := map[string]struct {

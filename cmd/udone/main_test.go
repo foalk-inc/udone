@@ -29,7 +29,7 @@ func TestCompilerFor(t *testing.T) {
 		want       compiler
 		wantErr    string
 	}{
-		"solid":             {plugins: []string{"solid"}, want: h},
+		"solid":             {plugins: []string{"solid"}, want: h.Development("dev.pack")},
 		"solid, production": {plugins: []string{"solid"}, production: true, want: h.Production()},
 		"react":             {plugins: []string{"react"}, want: jsx.Compiler{ImportSource: "react"}},
 		"react, production": {plugins: []string{"react"}, production: true, want: jsx.Compiler{ImportSource: "react", Production: true}},
@@ -54,7 +54,7 @@ func TestCompilerFor(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m := npm.Manifest{Dependencies: tt.deps}
 			m.Udone.Plugins = tt.plugins
-			got, err := compilerFor(m, h, tt.production)
+			got, err := compilerFor(m, h, tt.production, "dev.pack")
 
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)

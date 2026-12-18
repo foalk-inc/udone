@@ -89,6 +89,49 @@ func TestProduction_CacheKey(t *testing.T) {
 	}
 }
 
+func TestHelper_Compile_Concurrent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	h := wasmtest.Helper(t)
+	var paths []string
+	for _, dir := range []string{"../../docs/src", "../../examples/solid/src"} {
+		matches, err := filepath.Glob(filepath.Join(dir, "*.tsx"))
+		require.NoError(t, err)
+		paths = append(paths, matches...)
+	}
+	require.NotEmpty(t, paths)
+	type compiled struct{ development, production string }
+	serial := map[string]compiled{}
+	for _, path := range paths {
+		source, err := os.ReadFile(path)
+		require.NoError(t, err)
+		development, err := h.Compile(ctx, filepath.Base(path), source)
+		require.NoError(t, err)
+		production, err := h.Production().Compile(ctx, filepath.Base(path), source)
+		require.NoError(t, err)
+		serial[path] = compiled{development, production}
+	}
+
+	concurrent := make([]compiled, len(paths))
+	var wg sync.WaitGroup
+	for i, path := range paths {
+		wg.Go(func() {
+			source, err := os.ReadFile(path)
+			assert.NoError(t, err)
+			development, err := h.Compile(ctx, filepath.Base(path), source)
+			assert.NoError(t, err)
+			production, err := h.Production().Compile(ctx, filepath.Base(path), source)
+			assert.NoError(t, err)
+			concurrent[i] = compiled{development, production}
+		})
+	}
+	wg.Wait()
+
+	for i, path := range paths {
+		assert.Equal(t, serial[path], concurrent[i], "%s compiles alike at once as one by one", path)
+	}
+}
+
 func TestHelper_Compile_Cancelled(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()

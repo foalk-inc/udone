@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,7 +30,10 @@ import (
 )
 
 // Helper is the compiled module. Resolve starts a short-lived instance per
-// call; Compile talks to one long-lived instance, one file at a time.
+// call; Compile talks to long-lived instances, each one file at a time, and
+// starts another while all are busy, up to one per CPU and at most
+// maxInstances. The instances share the module's machine code; each has its
+// own memory.
 //
 // The module is compiled when either is first called, so that a command that
 // needs neither, as a build of a React app whose resolution is kept, does not
@@ -56,11 +60,25 @@ type Helper struct {
 	quickRuntime wazero.Runtime
 	quickModule  wazero.CompiledModule
 
-	mu     sync.Mutex // guards the long-lived compile instance
+	slots chan struct{}  // one per compile in flight, as many as there may be instances
+	busy  sync.WaitGroup // the compiles in flight, which Close waits for
+
+	mu     sync.Mutex // guards what follows
 	closed bool
+	all    []*instance // the compile instances that have not failed
+	idle   []*instance
+}
+
+// maxInstances is the most compile instances a helper runs at once. Each
+// holds the memory the compiler grew to, some tens of MB, while a build
+// rarely has more files ready to compile than this.
+const maxInstances = 8
+
+// instance is a long-lived compile instance and the pipes to it.
+type instance struct {
 	stdin  io.WriteCloser
 	stdout *bufio.Reader
-	done   chan struct{} // closed when the compile instance has exited
+	done   chan struct{} // closed when the instance has exited
 }
 
 // errClosed is why a closed helper refuses work.
@@ -71,7 +89,10 @@ var errClosed = errors.New("compiler closed")
 // instance is started on first Compile. Close releases them.
 func New(ctx context.Context, binary []byte, cacheDir string, log *slog.Logger) *Helper {
 	sum := sha256.Sum256(binary)
-	return &Helper{ctx: ctx, binary: binary, cacheDir: cacheDir, log: log, id: hex.EncodeToString(sum[:])}
+	return &Helper{
+		ctx: ctx, binary: binary, cacheDir: cacheDir, log: log, id: hex.EncodeToString(sum[:]),
+		slots: make(chan struct{}, min(goruntime.GOMAXPROCS(0), maxInstances)),
+	}
 }
 
 // ID names the module: two helpers with the same ID answer alike.
@@ -211,16 +232,13 @@ func (h *Helper) loadQuick() error {
 	return h.quickErr
 }
 
-func (h *Helper) startServe() {
-	if h.stdin != nil {
-		return
-	}
+// startServe starts a compile instance.
+func (h *Helper) startServe() *instance {
 	stdinR, stdinW := io.Pipe()
 	stdoutR, stdoutW := io.Pipe()
-	done := make(chan struct{})
-	h.stdin, h.stdout, h.done = stdinW, bufio.NewReader(stdoutR), done
+	in := &instance{stdin: stdinW, stdout: bufio.NewReader(stdoutR), done: make(chan struct{})}
 	go func() {
-		defer close(done)
+		defer close(in.done)
 		// The instance runs until its stdin closes, or the runtime does.
 		_, err := h.runtime.InstantiateModule(h.ctx, h.module, wazero.NewModuleConfig().WithName("").
 			WithArgs("udone-solid", "serve").WithStdin(stdinR).WithStdout(stdoutW).WithStderr(os.Stderr))
@@ -231,6 +249,47 @@ func (h *Helper) startServe() {
 		stdoutW.CloseWithError(exited)
 		stdinR.CloseWithError(exited)
 	}()
+	return in
+}
+
+// acquire takes an idle compile instance, or starts one if there is none,
+// waiting while there are as many compiles in flight as instances may be.
+func (h *Helper) acquire(ctx context.Context) (*instance, error) {
+	select {
+	case h.slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		<-h.slots
+		return nil, errClosed
+	}
+	h.busy.Add(1)
+	if n := len(h.idle); n > 0 {
+		in := h.idle[n-1]
+		h.idle = h.idle[:n-1]
+		return in, nil
+	}
+	in := h.startServe()
+	h.all = append(h.all, in)
+	return in, nil
+}
+
+// release gives back an instance that acquire gave. One that failed is
+// stopped, since what it answers next may be the rest of an earlier answer.
+func (h *Helper) release(in *instance, failed bool) {
+	h.mu.Lock()
+	if failed {
+		h.all = slices.DeleteFunc(h.all, func(i *instance) bool { return i == in })
+		_ = in.stdin.Close() // not actionable: the instance is left
+	} else {
+		h.idle = append(h.idle, in)
+	}
+	h.mu.Unlock()
+	h.busy.Done()
+	<-h.slots
 }
 
 func compile(ctx context.Context, runtime wazero.Runtime, binary []byte) (wazero.CompiledModule, error) {
@@ -242,18 +301,19 @@ func compile(ctx context.Context, runtime wazero.Runtime, binary []byte) (wazero
 	return runtime.CompileModule(experimental.WithCompilationWorkers(ctx, goruntime.GOMAXPROCS(0)), binary)
 }
 
-// Close stops the compile instance and releases the runtime, if they were
-// started; a helper never used has nothing to release. Either way it refuses
-// work after. The instance ends at the end of its input; it is only stopped
-// by force when ctx is done first, since closing the runtime under a running
-// instance races with it.
+// Close waits for the compiles in flight, stops the compile instances and
+// releases the runtime, if they were started; a helper never used has nothing
+// to release. Either way it refuses work after. An instance ends at the end of
+// its input; it is only stopped by force when ctx is done first, since closing
+// the runtime under a running instance races with it.
 func (h *Helper) Close(ctx context.Context) error {
 	h.once.Do(func() { h.loadErr = errClosed })
 	h.quickOnce.Do(func() { h.quickErr = errClosed })
 	h.mu.Lock()
 	h.closed = true
-	stdin, done := h.stdin, h.done
 	h.mu.Unlock()
+	h.busy.Wait() // no compile acquires an instance after closed is set
+	all := h.all
 	var err error
 	if h.quickRuntime != nil {
 		err = h.quickRuntime.Close(context.WithoutCancel(ctx))
@@ -261,16 +321,18 @@ func (h *Helper) Close(ctx context.Context) error {
 	if h.runtime == nil {
 		return err
 	}
-	if stdin != nil {
-		err = errors.Join(err, stdin.Close())
+	for _, in := range all {
+		err = errors.Join(err, in.stdin.Close())
+	}
+	for _, in := range all {
 		select {
-		case <-done:
+		case <-in.done:
 		case <-ctx.Done():
 		}
 	}
 	err = errors.Join(err, h.runtime.Close(context.WithoutCancel(ctx)))
-	if done != nil {
-		<-done
+	for _, in := range all {
+		<-in.done
 	}
 	if h.cache != nil {
 		err = errors.Join(err, h.cache.Close(context.WithoutCancel(ctx)))
@@ -339,9 +401,189 @@ func (p Production) CacheKey() string {
 	return fmt.Sprintf("solid %s production %#v", p.helper.id, transformOptions("x.tsx", true))
 }
 
-// compileSource sends one file to the compiler. A file already sent is not
-// abandoned on cancellation, since its answer must still be read before the
-// next file.
+// Development compiles for development, as Helper.Compile does, and keeps
+// what it compiles in a pack file, so that the next process, as a dev server
+// started again, reads the files it has not changed instead of compiling
+// them. An entry is found by a hash of esbuild's version, CacheKey, the
+// file's name and its source: all that the output depends on, hot module code
+// included. Each file compiled is appended to the pack as it is compiled,
+// since a dev server is mostly stopped by force; the pack is read whole on
+// first use.
+type Development struct {
+	helper  *Helper
+	pack    string
+	esbuild string // the version of esbuild, or "" to keep nothing
+
+	once sync.Once
+	mu   sync.Mutex        // guards kept, once once has run, and writes to the pack
+	kept map[string]string // by entry
+}
+
+// Development returns the helper as a compiler for development that keeps
+// what it compiles in the file pack, or nothing if pack is empty or the
+// version of esbuild is unknown, as in a test binary.
+func (h *Helper) Development(pack string) *Development {
+	return &Development{helper: h, pack: pack, esbuild: esbuildVersion()}
+}
+
+// CacheKey is all that Compile's output depends on besides the file's name
+// and source and the version of esbuild, as Production.CacheKey is.
+func (d *Development) CacheKey() string {
+	return fmt.Sprintf("solid %s development %#v", d.helper.id, transformOptions("x.tsx", false))
+}
+
+// Compile turns Solid TSX into browser JavaScript for development, reading it
+// from the pack if it was compiled before. Errors are not kept.
+func (d *Development) Compile(ctx context.Context, name string, source []byte) (string, error) {
+	if d.pack == "" || d.esbuild == "" {
+		return d.helper.Compile(ctx, name, source)
+	}
+	d.once.Do(d.read)
+	entry := d.entry(name, source)
+	d.mu.Lock()
+	code, ok := d.kept[entry]
+	d.mu.Unlock()
+	if ok {
+		return code, nil
+	}
+	code, err := d.helper.Compile(ctx, name, source)
+	if err != nil {
+		return "", err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.kept[entry]; !ok {
+		d.kept[entry] = code
+		d.append(entry, code)
+	}
+	return code, nil
+}
+
+func (d *Development) entry(name string, source []byte) string {
+	key := sha256.New()
+	key.Write([]byte(d.esbuild + "\x00" + d.CacheKey() + "\x00" + name + "\x00"))
+	key.Write(source)
+	return hex.EncodeToString(key.Sum(nil))
+}
+
+// packHeader starts a pack. Each entry follows it: its key, a space, the
+// length of its code in bytes and a newline, then the code. Entries appended
+// later win.
+const packHeader = "udone dev compiled 1\n"
+
+// maxPack is the size past which reading a pack drops its older half: each
+// edit of a file appends an entry, and none is removed otherwise.
+const maxPack = 64 << 20
+
+// read reads the pack into kept, as far as it can be read. A pack with what
+// cannot be read at its end, as a write cut short, or too big is written
+// again with what is kept of it, so that what is appended later is read.
+func (d *Development) read() {
+	d.kept = map[string]string{}
+	data, err := os.ReadFile(d.pack)
+	if err != nil {
+		return
+	}
+	rest, ok := strings.CutPrefix(string(data), packHeader)
+	if !ok {
+		d.rewrite(nil)
+		return
+	}
+	type kept struct{ entry, code string }
+	var entries []kept
+	whole := true
+	for rest != "" {
+		line, after, ok := strings.Cut(rest, "\n")
+		entry, size, _ := strings.Cut(line, " ")
+		n, err := strconv.Atoi(size)
+		if !ok || err != nil || n < 0 || n > len(after) {
+			whole = false
+			break
+		}
+		entries = append(entries, kept{entry, after[:n]})
+		rest = after[n:]
+	}
+	if len(data) > maxPack {
+		whole = false
+		// the newest entries, up to half of maxPack
+		size, i := 0, len(entries)
+		for i > 0 && size+len(entries[i-1].code) <= maxPack/2 {
+			i--
+			size += len(entries[i].code)
+		}
+		entries = entries[i:]
+	}
+	for _, e := range entries {
+		d.kept[e.entry] = e.code
+	}
+	if !whole {
+		var b strings.Builder
+		for _, e := range entries {
+			fmt.Fprintf(&b, "%s %d\n%s", e.entry, len(e.code), e.code)
+		}
+		d.rewrite([]byte(b.String()))
+	}
+}
+
+// rewrite replaces the pack with one of the entries given, as append writes
+// them. Failing only costs the next process compiling again.
+func (d *Development) rewrite(entries []byte) {
+	tmp := d.pack + ".tmp"
+	if err := os.WriteFile(tmp, append([]byte(packHeader), entries...), 0o644); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, d.pack); err != nil {
+		_ = os.Remove(tmp) // not actionable
+	}
+}
+
+// append writes an entry at the end of the pack, starting it if there is
+// none. One write each, so that two processes appending to the pack do not
+// interleave their entries. Failing only costs the next process compiling
+// again.
+func (d *Development) append(entry, code string) {
+	if err := os.MkdirAll(filepath.Dir(d.pack), 0o755); err != nil {
+		return
+	}
+	f, err := os.OpenFile(d.pack, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		return
+	}
+	var b strings.Builder
+	if info, err := f.Stat(); err == nil && info.Size() == 0 {
+		b.WriteString(packHeader)
+	}
+	fmt.Fprintf(&b, "%s %d\n%s", entry, len(code), code)
+	_, _ = f.WriteString(b.String()) // not actionable, as above
+	_ = f.Close()
+}
+
+// esbuildVersion is the version of esbuild built into udone, or "" if the
+// binary does not say, as a test binary does not, or if it is a local
+// directory, which can change.
+func esbuildVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	for _, dep := range info.Deps {
+		if dep.Path != "github.com/evanw/esbuild" {
+			continue
+		}
+		if dep.Replace != nil {
+			dep = dep.Replace
+		}
+		if dep.Sum == "" {
+			return ""
+		}
+		return dep.Version + " " + dep.Sum
+	}
+	return ""
+}
+
+// compileSource sends one file to a compile instance. A file already sent is
+// not abandoned on cancellation, since its answer must still be read before
+// the instance takes the next file.
 func (h *Helper) compileSource(ctx context.Context, name string, source []byte, production bool) (string, error) {
 	if strings.ContainsAny(name, "\t\n\r") {
 		return "", fmt.Errorf("invalid source name %q", name)
@@ -355,43 +597,52 @@ func (h *Helper) compileSource(ctx context.Context, name string, source []byte, 
 	if err := h.load(); err != nil {
 		return "", err
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.closed {
-		return "", errClosed
-	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	h.startServe()
-	mode := ""
-	if production {
-		mode = "\tproduction"
-	}
-	if _, err := fmt.Fprintf(h.stdin, "%s\t%d%s\n%s", name, len(source), mode, source); err != nil {
-		return "", err
-	}
-	header, err := h.stdout.ReadString('\n')
+	in, err := h.acquire(ctx)
 	if err != nil {
 		return "", err
 	}
-	status, size, _ := strings.Cut(strings.TrimSuffix(header, "\n"), "\t")
-	n, err := strconv.Atoi(size)
+	status, body, err := in.compile(name, source, production)
+	h.release(in, err != nil)
 	if err != nil {
-		return "", err
-	}
-	body := make([]byte, n)
-	if _, err := io.ReadFull(h.stdout, body); err != nil {
 		return "", err
 	}
 	if status != "ok" {
-		return "", errors.New(string(body))
+		return "", errors.New(body)
 	}
-	result := api.Transform(string(body), transformOptions(name, production))
+	result := api.Transform(body, transformOptions(name, production))
 	if len(result.Errors) > 0 {
 		return "", errors.New(result.Errors[0].Text)
 	}
 	return string(result.Code), nil
+}
+
+// compile sends one file to the instance and reads its answer: the status,
+// "ok" or not, and the code or the error.
+func (in *instance) compile(name string, source []byte, production bool) (status, body string, err error) {
+	mode := ""
+	if production {
+		mode = "\tproduction"
+	}
+	if _, err := fmt.Fprintf(in.stdin, "%s\t%d%s\n%s", name, len(source), mode, source); err != nil {
+		return "", "", err
+	}
+	header, err := in.stdout.ReadString('\n')
+	if err != nil {
+		return "", "", err
+	}
+	status, size, _ := strings.Cut(strings.TrimSuffix(header, "\n"), "\t")
+	n, err := strconv.Atoi(size)
+	if err != nil {
+		return "", "", err
+	}
+	out := make([]byte, n)
+	if _, err := io.ReadFull(in.stdout, out); err != nil {
+		return "", "", err
+	}
+	return status, string(out), nil
 }
 
 // transformOptions are the esbuild options that the module's output for name

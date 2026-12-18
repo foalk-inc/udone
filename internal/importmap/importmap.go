@@ -579,9 +579,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		if isBarrel(file) || filepath.IsLocal(file) {
 			return "", false
 		}
-		if !filepath.IsAbs(file) {
-			file = filepath.Join(pkgDir, filepath.FromSlash(file))
-		}
+		file = inputPath(pkgDir, file)
 		if rel, err := filepath.Rel(pkgDir, file); err == nil && filepath.IsLocal(rel) {
 			return "", false
 		}
@@ -743,7 +741,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 				}
 				name := file // as esbuild writes it
 				if !filepath.IsAbs(file) {
-					if rel, err := filepath.Rel(appDir, filepath.Join(pkgDir, filepath.FromSlash(file))); err == nil {
+					if rel, err := filepath.Rel(appDir, inputPath(pkgDir, file)); err == nil {
 						name = filepath.ToSlash(rel)
 					}
 				}
@@ -967,6 +965,15 @@ func (m metafile) static(roots []string) map[string]bool {
 	return reached
 }
 
+// inputPath is the full path of the file named name in the metafile of a
+// build run in dir: relative to dir, unless absolute.
+func inputPath(dir, name string) string {
+	if filepath.IsAbs(name) {
+		return filepath.Clean(name)
+	}
+	return filepath.Join(dir, filepath.FromSlash(name))
+}
+
 // App is what a walk of the app's own modules finds.
 type App struct {
 	// Imports are the package specifiers the modules import.
@@ -984,6 +991,9 @@ type App struct {
 	// Files are the files of the app and its local packages the walk read,
 	// as compat.Name names them: the entries and all they reach.
 	Files map[string]bool
+	// Outside tells that the walk read a file that is neither, which Files
+	// leaves out, as one a relative import reaches beside the app.
+	Outside bool
 }
 
 // WalkApp finds what the app's own modules import, starting from entries,
@@ -1055,10 +1065,13 @@ func WalkApp(ctx context.Context, c compiler, resolver *compat.Resolver, entries
 	}
 	inputs := make(map[string]bool, len(meta.Inputs))
 	files := make(map[string]bool, len(meta.Inputs))
+	outside := false
 	for file := range meta.Inputs {
 		inputs[file] = true
 		if name, ok := compat.Name(appDir, locals, filepath.Join(appDir, filepath.FromSlash(file))); ok {
 			files[name] = true
+		} else {
+			outside = true
 		}
 	}
 	for _, file := range slices.Sorted(maps.Keys(inputs)) {
@@ -1071,7 +1084,7 @@ func WalkApp(ctx context.Context, c compiler, resolver *compat.Resolver, entries
 			}
 		}
 	}
-	app := &App{Imports: found, Files: files}
+	app := &App{Imports: found, Files: files, Outside: outside}
 	app.Names, app.Whole, app.NamedIn = importedNames(result.OutputFiles, meta, found)
 	for specifier, names := range added {
 		found[specifier] = true

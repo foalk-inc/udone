@@ -201,7 +201,7 @@ func checkModule(dir, rel string, source []byte, declared func(spec string) bool
 // resolves reports whether a relative import of name, slash-separated from
 // dir, finds a file once Prepare compiled the package: as written, as the
 // TypeScript a ".js" names, or without an extension as compiledSpecifier
-// tries it.
+// tries it, by extensionless.
 func resolves(dir, name string) bool {
 	var tries []string
 	switch ext := path.Ext(name); ext {
@@ -209,7 +209,9 @@ func resolves(dir, name string) bool {
 		base := strings.TrimSuffix(name, ext)
 		tries = []string{name, base + ".ts", base + ".tsx", base + strings.Replace(ext, "j", "t", 1)}
 	case "":
-		tries = []string{name + ".ts", name + ".tsx", name + "/index.ts", name + "/index.tsx", name + ".js", name + "/index.js"}
+		for _, try := range extensionless {
+			tries = append(tries, name+try)
+		}
 	default:
 		tries = []string{name}
 	}

@@ -50,6 +50,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -209,6 +210,7 @@ func cli(args []string) int {
 		return 0
 	}
 
+	lookUpMeanwhile(cfg.command)
 	level := slog.LevelInfo
 	if cfg.verbose && cfg.command != "test" && cfg.command != "shot" { // their -v is about the browser
 		level = slog.LevelDebug
@@ -229,6 +231,21 @@ func cli(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// lookUpMeanwhile starts looking up what Go looks up the first time it is
+// needed, which takes Windows tens of milliseconds in its registry, so that
+// it is ready by then: the local time zone, for the first log line, and for
+// dev then the type of each file extension, for the first file the page
+// loads by its extension, such as a style sheet or an image. One after the
+// other: looked up at once, each takes longer.
+func lookUpMeanwhile(command string) {
+	go func() {
+		_, _ = time.Now().Zone()
+		if command == "dev" {
+			mime.TypeByExtension(".css")
+		}
+	}()
 }
 
 // errReported is what check returns once it has printed what it found, type
@@ -489,6 +506,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if cfg.command == "shot" && cfg.shot.build { // dist needs no compiler and no packages
 		return shoot(ctx, cfg, appDir, cacheDir, nil)
 	}
+	// What the cache keeps of one app is named by its directory.
+	appSum := sha256.Sum256([]byte(appDir))
+	appKey := hex.EncodeToString(appSum[:8])
 	binary, err := solidCompiler(os.Getenv("UDONE_WASM"))
 	if err != nil {
 		return err
@@ -577,11 +597,13 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	jsxSource := importmap.JSXImportSource(runtime) // for the types
 	var development, production compiler
 	if cfg.command != "env" && cfg.command != "check" {
-		development, err = compilerFor(declared, h, false)
+		// The pack of one app, as a build keeps its own.
+		devPack := filepath.Join(cacheDir, "compiled", appKey+".dev.pack")
+		development, err = compilerFor(declared, h, false, devPack)
 		if err != nil {
 			return err
 		}
-		production, err = compilerFor(declared, h, true)
+		production, err = compilerFor(declared, h, true, "")
 		if err != nil {
 			return err
 		}
@@ -849,7 +871,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		return dev.Serve(ctx, ln, dev.Options{
 			Compiler: development, Production: production, Styles: watched, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir, PkgDir: pkgDir,
 			LockID: lockID, Packages: packages, Declared: declared, CDN: cfg.cdn, Log: log,
-			Check: checkApp, Out: os.Stdout,
+			Check: checkApp, Out: os.Stdout, WalkCache: filepath.Join(cacheDir, "walks", appKey+".json"), WalkKey: walkKey(h),
 		})
 	}
 
@@ -1017,8 +1039,9 @@ type compiler interface {
 // compilerFor picks the TSX compiler for the runtime plugin of m, for
 // production or development. With none, TSX only loses its types. With the
 // react-refresh plugin the development compiler registers components for Fast
-// Refresh.
-func compilerFor(m npm.Manifest, h *wasm.Helper, production bool) (compiler, error) {
+// Refresh. The Solid compiler for development keeps what it compiles in the
+// file devPack.
+func compilerFor(m npm.Manifest, h *wasm.Helper, production bool, devPack string) (compiler, error) {
 	runtime, err := importmap.Runtime(m.Udone.Plugins)
 	if err != nil {
 		return nil, err
@@ -1027,13 +1050,29 @@ func compilerFor(m npm.Manifest, h *wasm.Helper, production bool) (compiler, err
 		if production {
 			return h.Production(), nil
 		}
-		return h, nil
+		return h.Development(devPack), nil
 	}
 	return jsx.Compiler{
 		ImportSource: importmap.JSXImportSource(runtime),
 		Production:   production,
 		Refresh:      !production && slices.Contains(m.Udone.Plugins, importmap.ReactRefreshPlugin),
 	}, nil
+}
+
+// walkKey names what dev's walk of the app depends on beside the app's files:
+// this udone, by its executable, and the Solid compiler, which UDONE_WASM may
+// change alone. It is empty when the executable cannot be found, so that no
+// walk is taken.
+func walkKey(h *wasm.Helper) string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	info, err := os.Stat(exe)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%s %d %d %s", exe, info.Size(), info.ModTime().UnixNano(), h.ID())
 }
 
 // missingRuntime is a note, for an app with no runtime plugin that declares a

@@ -82,7 +82,7 @@ func TestSource_Smoke_FetchPack(t *testing.T) {
 
 	pack, err := src.fetchPackHTTP(ctx, repoURL, ref.RefSHA)
 	require.NoError(t, err)
-	sum, manifest, err := Hash(pack, ref.RefSHA, ref.CommitSHA, subdir)
+	sum, manifest, _, err := Hash(pack, ref.RefSHA, ref.CommitSHA, subdir)
 	require.NoError(t, err)
 	assert.Contains(t, string(manifest), "escape-string-regexp")
 
@@ -91,7 +91,7 @@ func TestSource_Smoke_FetchPack(t *testing.T) {
 	}
 	viaGit, err := src.fetchPackGit(ctx, repoURL, ref.RefSHA)
 	require.NoError(t, err)
-	gitSum, _, err := Hash(viaGit, ref.RefSHA, ref.CommitSHA, subdir)
+	gitSum, _, _, err := Hash(viaGit, ref.RefSHA, ref.CommitSHA, subdir)
 	require.NoError(t, err)
 	assert.Equal(t, sum, gitSum)
 }
