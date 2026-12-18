@@ -113,6 +113,7 @@ p a {
 
 code {
   font-family: var(--font-mono);
+  font-variant-ligatures: none;
   font-size: 0.9em;
 }
 
@@ -374,6 +375,7 @@ code {
   mask-image: var(--fade-end);
   color: var(--code-text);
   font-family: var(--font-mono);
+  font-variant-ligatures: none;
   font-size: 0.9rem;
 }
 
@@ -499,6 +501,7 @@ code {
   padding: 1rem 1.25rem;
   color: var(--code-text);
   font-family: var(--font-mono);
+  font-variant-ligatures: none;
   font-size: 0.8rem;
   white-space: pre-wrap;
 }
@@ -1092,6 +1095,7 @@ code {
   list-style: none;
   color: var(--code-text);
   font-family: var(--font-mono);
+  font-variant-ligatures: none;
   font-size: 0.85rem;
   line-height: 1.7;
 }
@@ -1187,6 +1191,7 @@ code {
   margin: 0 0 0 0.75rem;
   color: var(--code-faint);
   font-family: var(--font-mono);
+  font-variant-ligatures: none;
   font-size: 0.8rem;
 }
 
@@ -1204,6 +1209,7 @@ code {
   padding: 1.25rem 1.25rem 1.5rem;
   min-height: 16rem;
   font-family: var(--font-mono);
+  font-variant-ligatures: none;
   font-size: 0.85rem;
   line-height: 1.8;
   white-space: pre-wrap;
@@ -1439,6 +1445,7 @@ code {
   margin: 0;
   color: var(--accent);
   font-family: var(--font-mono);
+  font-variant-ligatures: none;
   font-size: 0.9rem;
   font-weight: 700;
 }
@@ -1460,6 +1467,7 @@ code {
   background: var(--code-bg);
   box-shadow: var(--shadow);
   font-family: var(--font-mono);
+  font-variant-ligatures: none;
   font-size: 0.82rem;
   line-height: 1.75;
   color: var(--code-dim);
