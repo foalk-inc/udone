@@ -38,11 +38,11 @@ func PointedSheet(app fs.FS, name string) bool {
 	return err == nil && !uses
 }
 
-// packageImport reports whether url, which the style sheet name of app
+// PackageImport reports whether url, which the style sheet name of app
 // @imports, names a style sheet of a package, as bundlers read it: a bare
 // specifier, such as "@fontsource/inter/700.css", that names no file beside
 // the sheet, where the browser would look for it.
-func packageImport(app fs.FS, name, url string) bool {
+func PackageImport(app fs.FS, name, url string) bool {
 	if url == "" || strings.HasPrefix(url, ".") || strings.HasPrefix(url, "/") || strings.ContainsAny(url, ":?#") {
 		return false
 	}
@@ -90,7 +90,7 @@ func sheetImport(appDir, pkgDir string, packages []npm.Package, args api.OnResol
 	if !PointedSheet(app, name) {
 		return external, true, nil
 	}
-	if packageImport(app, name, args.Path) {
+	if PackageImport(app, name, args.Path) {
 		if pkgDir != "" {
 			if info, err := os.Stat(filepath.Join(pkgDir, filepath.FromSlash(packageOf(args.Path, packages)))); err != nil || !info.IsDir() {
 				return external, true, fmt.Errorf("%s imports %q, which is neither a file beside it nor a sheet of a locked package", name, args.Path)
@@ -119,7 +119,7 @@ func (r *Map) Sheet(app fs.FS, name string, css []byte, url func(file string) st
 	for _, at := range tailwind.ImportURLs(css) {
 		start, end := at[0], at[1]
 		specifier := string(css[start:end])
-		if !packageImport(app, name, specifier) {
+		if !PackageImport(app, name, specifier) {
 			continue
 		}
 		file, _, ok := r.Style(specifier)

@@ -162,11 +162,24 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	sheetImports := func(name string, css []byte) ([]byte, error) {
 		return packages.Sheet(app, name, css, func(file string) string { return relativeURL(path.Dir(name), dir+file) })
 	}
-	leftOut, err = copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf, sheetImports)
+	sheets := sheetJoiner{appDir: appDir, pkgDir: pkgDir, dir: dir, made: &made.Production}
+	var unjoined []string
+	joinSheet := func(name string, css []byte) ([]byte, error) {
+		joined, hoisted, err := sheets.join(name)
+		if err != nil || hoisted == "" {
+			return joined, err
+		}
+		unjoined = append(unjoined, fmt.Sprintf("%s keeps its @imports, for joining them would move its @import of %q ahead of rules that come before it", name, hoisted))
+		if css, err = sheetImports(name, css); err != nil {
+			return nil, err
+		}
+		return minifiedSheet(name, css)
+	}
+	leftOut, err = copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf, sheetImports, joinSheet)
 	if err != nil {
 		return nil, nil, err
 	}
-	return append(links, env.Unset()...), leftOut, nil
+	return slices.Concat(links, env.Unset(), unjoined), leftOut, nil
 }
 
 // pageLinks checks the links by which index.html loads files of the app
@@ -311,19 +324,28 @@ func ownPath(path string) string {
 // import is written under a name that carries its content's hash, as
 // src/style.1a2b3c4d.css, which index.html links to, so that a host can keep
 // it for good; under its own name too only if something refers to it by
-// that, as another sheet's @import does. index.html also links each style
+// that, as a CSS module's @import does. index.html also links each style
 // sheet the bundled modules import, so that the page is styled when it first
 // shows; sheetOf gives the URL and integrity of a package's, by the
-// specifier the app imports it by. A plain style sheet's, or a CSS
-// module's, @imports of packages' sheets are pointed at their files by
-// sheetImports, as importmap.Map.Sheet does.
+// specifier the app imports it by. A CSS module's @imports of packages'
+// sheets are pointed at their files by sheetImports, as importmap.Map.Sheet
+// does. A plain style sheet is what joinSheet gives for it: the sheet,
+// minified, with the sheets it @imports joined in where that keeps their
+// order.
+//
+// On a page that shows something before its scripts run (staticContent), the
+// @font-face rules of a plain sheet the page loads are taken out of the file
+// its hashed name holds into one of their own (splitFaces), which the head
+// preloads and the end of the body links (faceLinks); not for a sheet the
+// page links under a media condition. The sheet's own name, which a module
+// or another sheet may name it by, holds all of it.
 //
 // It returns what it left out at the top of the app, a directory with a
 // trailing /, but for what udone and the tools before it read
 // (compat.HiddenAppPath): the user may have meant the page to have it.
-func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports func(name string, css []byte) ([]byte, error)) ([]string, error) {
+func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports, joinSheet func(name string, css []byte) ([]byte, error)) ([]string, error) {
 	c := &copier{
-		ctx: ctx, styles: styles, env: env, sheetImports: sheetImports, appDir: appDir, outDir: outDir, app: os.DirFS(appDir),
+		ctx: ctx, styles: styles, env: env, sheetImports: sheetImports, joinSheet: joinSheet, appDir: appDir, outDir: outDir, app: os.DirFS(appDir),
 		written: map[string]string{}, reserved: map[string]string{}, done: map[string]copied{},
 	}
 	for name := range scripts.files {
@@ -365,7 +387,10 @@ type copier struct {
 	styles styleCompiler
 	env    viteenv.Env
 	// sheetImports points a sheet's @imports of packages' sheets at their files.
-	sheetImports   func(name string, css []byte) ([]byte, error)
+	sheetImports func(name string, css []byte) ([]byte, error)
+	// joinSheet gives a plain sheet, which holds css, with the sheets it
+	// @imports joined in.
+	joinSheet      func(name string, css []byte) ([]byte, error)
 	appDir, outDir string
 	app            fs.FS
 	// written holds each file written, relative to the output, with the app
@@ -397,10 +422,12 @@ func (made copied) file() reach.File {
 // the files it wrote, for reach.Walk to read.
 func (c *copier) page(page, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool)) ([]string, error) {
 	hashed := maps.Clone(scripts.entries) // app file -> the file index.html links to
-	linked := linkedSheets(page)
-	var sheets []string // under src, linked or imported, in the order they apply
+	linked, conditioned := linkedSheets(page)
+	splits := staticContent(page)
+	var sheets []string     // under src, linked or imported, in the order they apply
+	var faceSheets []string // the files of the @font-face rules taken out of sheets, in their order
 	wrote := []string{"index.html"}
-	for _, sheet := range slices.Sorted(maps.Keys(linked)) {
+	for _, sheet := range linked {
 		if strings.HasPrefix(sheet, "src/") && path.Ext(sheet) == ".css" {
 			sheets = append(sheets, sheet)
 		}
@@ -418,8 +445,22 @@ func (c *copier) page(page, head string, scripts *bundled, sheetOf func(specifie
 		if err != nil {
 			return nil, err
 		}
-		hashed[sheet] = contentName(sheet, string(made.content))
-		if err := c.write(hashed[sheet], sheet, made); err != nil {
+		// The hashed name, which the page links, holds what is left once
+		// the @font-face rules are taken out; reach.Walk still reads all of
+		// the sheet for it, from c.done, and the rules' file is beside it.
+		linkedContent := made.content
+		if splits && !slices.Contains(conditioned, sheet) && importmap.PlainSheet(c.app, sheet) {
+			if rest, faceRules := splitFaces(string(made.content)); faceRules != "" {
+				file := contentName(strings.TrimSuffix(sheet, ".css")+".fonts.css", faceRules)
+				if err := c.write(file, "", copied{content: []byte(faceRules)}); err != nil {
+					return nil, err
+				}
+				faceSheets = append(faceSheets, file)
+				linkedContent = []byte(rest)
+			}
+		}
+		hashed[sheet] = contentName(sheet, string(linkedContent))
+		if err := c.write(hashed[sheet], sheet, copied{content: linkedContent}); err != nil {
 			return nil, err
 		}
 		wrote = append(wrote, hashed[sheet])
@@ -433,7 +474,7 @@ func (c *copier) page(page, head string, scripts *bundled, sheetOf func(specifie
 			head += `<link rel="stylesheet" href="` + html.EscapeString(href) + `" integrity="` + html.EscapeString(integrity) + `" crossorigin="anonymous">`
 			continue
 		}
-		if !linked[sheet] { // unless the page links it already
+		if !slices.Contains(linked, sheet) { // unless the page links it already
 			built, ok := hashed[sheet]
 			if !ok {
 				built = sheet
@@ -441,10 +482,14 @@ func (c *copier) page(page, head string, scripts *bundled, sheetOf func(specifie
 			head += `<link rel="stylesheet" href="` + html.EscapeString(href(built)) + `">`
 		}
 	}
+	for _, file := range faceSheets {
+		head += `<link rel="preload" as="style" href="` + html.EscapeString(href(file)) + `">`
+	}
 	built, err := builtPage(page, head, hashed)
 	if err != nil {
 		return nil, err
 	}
+	built = faceLinks(built, faceSheets)
 	c.done["index.html"] = copied{content: []byte(built)}
 	return wrote, c.write("index.html", "index.html", c.done["index.html"])
 }
@@ -602,18 +647,7 @@ func (c *copier) sheet(name string, content []byte) ([]byte, error) {
 		}
 		return c.styles.Compile(c.ctx, name, true)
 	}
-	content, err = c.sheetImports(name, content)
-	if err != nil {
-		return nil, err
-	}
-	minified := api.Transform(string(content), api.TransformOptions{
-		Loader: api.LoaderCSS, Sourcefile: name,
-		MinifyWhitespace: true, MinifySyntax: true,
-	})
-	if len(minified.Errors) > 0 {
-		return nil, fmt.Errorf("%s: %s", name, minified.Errors[0].Text)
-	}
-	return minified.Code, nil
+	return c.joinSheet(name, content)
 }
 
 // leftOut is what copyApp returns: what is at the top of the app that the
@@ -768,11 +802,14 @@ var (
 	linkTag      = regexp.MustCompile(`(?i)<link\b[^>]*>`)
 	styleRelAttr = regexp.MustCompile(`(?i)\brel\s*=\s*["']stylesheet["']`)
 	hrefAttr     = regexp.MustCompile(`(?i)\bhref\s*=\s*["']([^"']+)["']`)
+	mediaAttr    = regexp.MustCompile(`(?i)\bmedia\s*=`)
 )
 
-func linkedSheets(page string) map[string]bool {
+// linkedSheets gives the style sheets the page links, in its order, by their
+// names relative to the app, and those of them it links under a media
+// condition, as media="print".
+func linkedSheets(page string) (linked, conditioned []string) {
 	stripped := htmlComments.ReplaceAllString(page, "")
-	linked := map[string]bool{}
 	for _, tag := range linkTag.FindAllString(stripped, -1) {
 		if !styleRelAttr.MatchString(tag) {
 			continue
@@ -782,9 +819,72 @@ func linkedSheets(page string) map[string]bool {
 			continue
 		}
 		href := strings.TrimPrefix(strings.TrimPrefix(m[1], "/"), "./")
-		linked[path.Clean(href)] = true
+		if href = path.Clean(href); !slices.Contains(linked, href) {
+			linked = append(linked, href)
+		}
+		if mediaAttr.MatchString(tag) {
+			conditioned = append(conditioned, href)
+		}
 	}
-	return linked
+	return linked, conditioned
+}
+
+var (
+	headEnd = regexp.MustCompile(`(?i)</head\s*>`)
+	// unseen matches what a page has that shows nothing: an element whose
+	// content is not shown, or a tag that holds the document's parts or
+	// describes it.
+	unseen = regexp.MustCompile(`(?is)<(script|style|template|title|noscript)\b.*?</(script|style|template|title|noscript)\s*>|</?(html|head|body|link|meta|base)\b[^>]*>`)
+	// emptyElement matches an element with nothing in it, as the
+	// <div id="root"></div> a script draws the app into.
+	emptyElement = regexp.MustCompile(`(?is)<[a-z][a-z0-9-]*\b[^>]*>\s*</[a-z][a-z0-9-]*\s*>`)
+)
+
+// staticContent reports whether the page shows something of its own before
+// its scripts have run, as a splash or a heading: text, or an element other
+// than its scripts and the empty element they draw into, in its body. Then
+// its first paint is worth having sooner, without waiting for the fonts'
+// rules; a page that its scripts draw has nothing to show before them.
+func staticContent(page string) bool {
+	page = htmlComments.ReplaceAllString(page, "")
+	if end := headEnd.FindStringIndex(page); end != nil {
+		page = page[end[1]:]
+	}
+	page = unseen.ReplaceAllString(page, "")
+	for {
+		emptied := emptyElement.ReplaceAllString(page, "")
+		if emptied == page {
+			break
+		}
+		page = emptied
+	}
+	return strings.TrimSpace(page) != ""
+}
+
+// bodyEnd finds the end tag of the page's body.
+var bodyEnd = regexp.MustCompile(`(?i)</body\s*>`)
+
+// faceLinks links each of sheets, the files of the @font-face rules taken out
+// of the sheets the page links, at the end of the page's body, after what it
+// shows, where the browser does not wait for it to paint as it does for a
+// sheet the head links. The head preloads them, so that they arrive as soon as
+// the head's sheets would have, and each face is ready to load as early as
+// it was in them. The links need no script, so a Content-Security-Policy that
+// allows no inline script or style lets them through.
+func faceLinks(page string, sheets []string) string {
+	var links strings.Builder
+	for _, file := range sheets {
+		links.WriteString(`<link rel="stylesheet" href="` + html.EscapeString(href(file)) + `">`)
+	}
+	// Each comment is blanked, keeping the page's length, so that an end tag
+	// in one is not taken for the body's.
+	blanked := htmlComments.ReplaceAllStringFunc(page, func(comment string) string { return strings.Repeat(" ", len(comment)) })
+	ends := bodyEnd.FindAllStringIndex(blanked, -1)
+	if len(ends) == 0 {
+		return page + links.String()
+	}
+	at := ends[len(ends)-1][0]
+	return page[:at] + links.String() + page[at:]
 }
 
 // relativeImports points relative imports in a copied .js/.mjs module at the

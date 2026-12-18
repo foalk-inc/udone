@@ -283,6 +283,39 @@ export default function Commands() {
           <code>src</code> only if something names it by URL, as a worker's{" "}
           <code>new URL()</code> does.
         </p>
+        <p data-since="0.6.0">
+          A style sheet under <code>src</code> is written with the sheets it <code>@import</code>s
+          joined into it, in their order, as Vite does: your own, as{" "}
+          <code>@import "./theme.css"</code>, and a package's, as{" "}
+          <code>@import "@fontsource/inter/700.css"</code>. The page then loads its style in one
+          request, where the browser would find each <code>@import</code> only once the sheet
+          before it had arrived. An <code>@import</code> with conditions, as{" "}
+          <code>layer(base)</code> or <code>print</code>, keeps them around what it joined, and
+          each <code>url()</code> still names the font or image it named. A package's sheet is joined
+          only if it matches the hash <code>js.importmap.json</code> records, and keeps its license
+          comments. Sheets that Tailwind compiles, and CSS modules, are not joined. CSS lets an{" "}
+          <code>@import</code> come only before the rules, so a join moves the ones it leaves, as a
+          URL, to the top; a sheet where that would put one ahead of rules that come before it, as
+          {" "}<code>@import "./a.css"; @import url(https://cdn.example/x.css);</code>, keeps its
+          {" "}<code>@import</code>s, and the build says so.
+        </p>
+        <p data-since="0.6.0">
+          The <code>@font-face</code> rules of such a sheet, as a font package's, which can be half
+          of it, are written to a sheet of their own, as <code>src/index.fonts.1a2b3c4d.css</code>,
+          linked at the end of the page's <code>{"<body>"}</code>, where it does not hold up the
+          first paint as the head's sheets do, and preloaded from the head, so that the fonts load
+          as early as before. They only declare fonts, so every rule applies as before; the text in
+          such a font shows in a fallback face until the font has loaded, as it does anyway with{" "}
+          <code>font-display: swap</code>. So they are moved only if each of them has{" "}
+          <code>font-display: swap</code>, as Fontsource's do, and is not inside an{" "}
+          <code>@media</code>, <code>@supports</code> or <code>@layer</code>. The links need no
+          script, so a Content-Security-Policy without <code>'unsafe-inline'</code> allows them.
+          This is done only on a page that shows something before its scripts run, as a splash or
+          a heading: one whose <code>{"<body>"}</code> holds text, or an element besides its
+          scripts and the empty element they draw into, as <code>{'<div id="root"></div>'}</code>.
+          A page its script draws has nothing to paint sooner, and would only start later, so its
+          sheets stay whole; so does a sheet the page links under a <code>media</code> condition.
+        </p>
         <p>
           The output holds everything the page loads, packages included, so a host that serves from
           a CDN, as Cloudflare Pages, Netlify and Vercel do, serves the packages from near each

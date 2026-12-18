@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -74,6 +75,23 @@ func readHashed(tb testing.TB, out, name string) (string, string) {
 	sum := sha256.Sum256(content)
 	require.Equal(tb, stem+"."+hex.EncodeToString(sum[:4])+ext, rel, "the name carries the hash of the content")
 	return rel, string(content)
+}
+
+// ownNames gives the files below src in out that keep their app names: not
+// those whose names carry their hash.
+func ownNames(tb testing.TB, out string) []string {
+	tb.Helper()
+	hashed := regexp.MustCompile(`\.[0-9a-f]{8}\.[a-z]+$`)
+	var names []string
+	require.NoError(tb, filepath.WalkDir(filepath.Join(out, "src"), func(name string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || hashed.MatchString(name) {
+			return err
+		}
+		rel, err := filepath.Rel(out, name)
+		names = append(names, filepath.ToSlash(rel))
+		return err
+	}))
+	return names
 }
 
 const testPage = `<link rel="stylesheet" href="/src/style.css" /><!-- importmap -->` +
@@ -1249,18 +1267,46 @@ func TestBuild_PackageStyleSheet(t *testing.T) {
 	assert.NotContains(t, string(script), "style.css", "the page links it already")
 }
 
-// A style sheet of the app that @imports a package's sheet by its specifier
-// gets the URL of the hosted file, relative to the sheet, as a browser takes
-// a bare specifier as a file beside the sheet; the sheet's font is hosted
-// beside it. One the record does not have stops the build.
-func TestBuild_SheetImportsPackageSheet(t *testing.T) {
+// A style sheet of the app is written with the sheets it @imports joined into
+// it, in their order and under their conditions: its own plain sheets and the
+// packages' sheets a bare specifier names, of which the record has the file.
+// Each url() still names the file it named from the sheet it was in, and an
+// @import of what is not joined, as a CSS module, the sheet it named. One
+// the record does not have stops the build.
+func TestBuild_SheetJoinsImports(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
 	tests := map[string]struct {
-		style string
-		err   string
+		style   string
+		want    string   // the joined src/style.css, with DIR for the packages' directory
+		written []string // the files below src that the output has under their own names
+		err     string
 	}{
-		"in the record": {style: `@import "./base/fonts.css"; @import "greet/style.css"; p { color: red }`},
+		"package sheet": {
+			style: `@import "greet/style.css"; p { color: red }`,
+			want: "/*! greet license */@font-face{font-family:g;src:url(../udone/npm/DIR/greet/1.0.0/font.woff2)}" +
+				"p{color:red}\n",
+		},
+		"app sheets in order": {
+			style: `@import "./base/fonts.css"; @import "./theme.css"; p { color: red }`,
+			want: "/*! greet license */@font-face{font-family:g;src:url(../udone/npm/DIR/greet/1.0.0/font.woff2)}" +
+				"b{background:url(./base/dot.png)}i{color:#00f}p{color:red}\n",
+			written: []string{"src/base/dot.png"},
+		},
+		"conditions": {
+			style: `@import "./theme.css" print; @import "./wide.css" layer(base) supports(display: grid) (min-width: 40em);`,
+			want: "@media print{i{color:#00f}}" +
+				"@media(min-width:40em){@supports (display: grid){@layer base{div{display:grid}}}}\n",
+		},
+		"imported twice": {
+			style: `@import "./theme.css"; @import "./also.css"; @import "./theme.css";`,
+			want:  "u{color:green}i{color:#00f}\n",
+		},
+		"CSS module": {
+			style:   `@import "./base/module.css"; p { color: red }`,
+			want:    "@import\"./base/card.module.css\";p{color:red}\n",
+			written: []string{"src/base/card.module.css"},
+		},
 		"not in the record": {
 			style: `@import "other/style.css";`,
 			err:   `src/style.css imports "other/style.css", which is neither a file beside it nor a style sheet in js.importmap.json; if it is a package's, run udone tidy`,
@@ -1277,15 +1323,21 @@ func TestBuild_SheetImportsPackageSheet(t *testing.T) {
 				},
 			}
 			app := apptest.App(t, map[string]string{
-				"index.html":         testPage,
-				"src/main.tsx":       `console.log(1);`,
-				"src/style.css":      tt.style,
-				"src/base/fonts.css": `@import url(greet/style.css);`,
+				"index.html":               testPage,
+				"src/main.tsx":             `console.log(1);`,
+				"src/style.css":            tt.style,
+				"src/base/fonts.css":       `@import url(greet/style.css); b { background: url(dot.png) }`,
+				"src/base/dot.png":         "png",
+				"src/base/module.css":      `@import "./card.module.css";`,
+				"src/base/card.module.css": `.card { color: red }`,
+				"src/theme.css":            `i { color: blue }`,
+				"src/also.css":             `@import "./theme.css"; u { color: green }`,
+				"src/wide.css":             `div { display: grid }`,
 			})
 			_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
 			require.NoError(t, err)
 			tree := packageTree(t, app, map[string]string{
-				"greet@1.0.0/style.css":  `@font-face { font-family: g; src: url(./font.woff2) }`,
+				"greet@1.0.0/style.css":  "/*! greet license */\n@font-face { font-family: g; src: url(./font.woff2) }",
 				"greet@1.0.0/font.woff2": "font",
 			})
 			out := filepath.Join(app, "dist")
@@ -1300,13 +1352,124 @@ func TestBuild_SheetImportsPackageSheet(t *testing.T) {
 			dirs, err := filepath.Glob(filepath.Join(out, "udone", "npm", "????????"))
 			require.NoError(t, err)
 			require.Len(t, dirs, 1)
-			dir := filepath.Base(dirs[0])
 			assert.FileExists(t, filepath.Join(dirs[0], "greet", "1.0.0", "font.woff2"))
 			_, style := readHashed(t, out, "src/style.css")
-			assert.Contains(t, style, `@import"../udone/npm/`+dir+`/greet/1.0.0/style.css";`)
-			fonts, err := os.ReadFile(filepath.Join(out, "src", "base", "fonts.css"))
+			assert.Equal(t, strings.ReplaceAll(tt.want, "DIR", filepath.Base(dirs[0])), style)
+			assert.ElementsMatch(t, tt.written, ownNames(t, out))
+		})
+	}
+}
+
+// A package's sheet is joined only if its bytes in the package tree have the
+// hash the record gives them.
+func TestSheetJoiner_Join_Integrity(t *testing.T) {
+	app := apptest.App(t, map[string]string{"src/style.css": `@import "greet/style.css";`})
+	tree := t.TempDir()
+	apptest.Write(t, filepath.Join(tree, "greet", "style.css"), `p { color: red }`)
+	tests := map[string]struct {
+		integrity string
+		err       string
+	}{
+		"matches": {integrity: importmap.Integrity([]byte(`p { color: red }`))},
+		"differs": {
+			integrity: importmap.Integrity([]byte(`p { color: blue }`)),
+			err:       "greet@1.0.0/style.css in the cache does not match js.importmap.json; delete " + tree + " and build again",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			j := sheetJoiner{appDir: app, pkgDir: tree, dir: "udone/npm/12345678/", made: &importmap.Map{
+				Imports:   map[string]string{"greet/style.css": "greet@1.0.0/style.css"},
+				Integrity: map[string]string{"greet@1.0.0/style.css": tt.integrity},
+				Styles:    []string{"greet/style.css"},
+			}}
+
+			css, _, err := j.join("src/style.css")
+
+			if tt.err != "" {
+				assert.EqualError(t, err, tt.err)
+				return
+			}
 			require.NoError(t, err)
-			assert.Contains(t, string(fonts), `@import"../../udone/npm/`+dir+`/greet/1.0.0/style.css";`)
+			assert.Equal(t, "p{color:red}\n", string(css))
+		})
+	}
+}
+
+// A style sheet whose join would move an @import it leaves, such as a URL,
+// ahead of the rules of a sheet that comes before it is written as it is,
+// with its @imports, and the build says so; one whose @imports left come
+// first is joined.
+func TestBuild_SheetJoinKeepsOrder(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	const unjoined = "src/style.css keeps its @imports, for joining them would move its @import of %q ahead of rules that come before it"
+	tests := map[string]struct {
+		style   string
+		want    string   // src/style.css
+		written []string // the files below src that the output has under their own names
+		warning string
+	}{
+		"URL between joined sheets": {
+			style:   `@import "./a.css"; @import url("https://cdn.example/x.css"); @import "./b.css"; p { color: red }`,
+			want:    `@import"./a.css";@import"https://cdn.example/x.css";@import"./b.css";p{color:red}` + "\n",
+			written: []string{"src/a.css", "src/b.css"},
+			warning: fmt.Sprintf(unjoined, "https://cdn.example/x.css"),
+		},
+		"URL in a joined sheet": {
+			style:   `@import "./a.css"; @import "./cdn.css";`,
+			want:    `@import"./a.css";@import"./cdn.css";` + "\n",
+			written: []string{"src/a.css", "src/cdn.css"},
+			warning: fmt.Sprintf(unjoined, "https://cdn.example/x.css"),
+		},
+		"query after a joined sheet": {
+			style:   `@import "./a.css"; @import "./b.css?v=1";`,
+			want:    `@import"./a.css";@import"./b.css?v=1";` + "\n",
+			written: []string{"src/a.css", "src/b.css"},
+			warning: fmt.Sprintf(unjoined, "./b.css?v=1"),
+		},
+		"CSS module after a joined sheet": {
+			style:   `@import "./a.css"; @import "./card.module.css";`,
+			want:    `@import"./a.css";@import"./card.module.css";` + "\n",
+			written: []string{"src/a.css", "src/card.module.css"},
+			warning: fmt.Sprintf(unjoined, "./card.module.css"),
+		},
+		"URL first": {
+			style: `@import url("https://cdn.example/x.css"); @import "./a.css"; p { color: red }`,
+			want:  `@import"https://cdn.example/x.css";a{color:red}p{color:red}` + "\n",
+		},
+		"URL in the first joined sheet": {
+			style: `@import "./cdn.css"; @import "./a.css";`,
+			want:  `@import"https://cdn.example/x.css";s{color:red}a{color:red}` + "\n",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			made := &importmap.Record{Lock: importmap.LockID([]byte(testLock))}
+			app := apptest.App(t, map[string]string{
+				"index.html":          testPage,
+				"src/main.tsx":        `console.log(1);`,
+				"src/style.css":       tt.style,
+				"src/a.css":           `a { color: red }`,
+				"src/b.css":           `b { color: red }`,
+				"src/cdn.css":         `@import url("https://cdn.example/x.css"); s { color: red }`,
+				"src/card.module.css": `.card { color: red }`,
+			})
+			_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
+			require.NoError(t, err)
+			out := filepath.Join(app, "dist")
+
+			warnings, _, err := Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, packageTree(t, app, nil), "", made.Lock, made.Plugins)
+
+			require.NoError(t, err)
+			_, style := readHashed(t, out, "src/style.css")
+			assert.Equal(t, tt.want, style)
+			assert.ElementsMatch(t, tt.written, ownNames(t, out))
+			if tt.warning == "" {
+				assert.Empty(t, warnings)
+			} else {
+				assert.Equal(t, []string{tt.warning}, warnings)
+			}
 		})
 	}
 }
@@ -1482,7 +1645,8 @@ func TestBuild_Referenced(t *testing.T) {
 				"src/fonts/f.woff2": "font",
 				"src/fonts/g.woff2": "font",
 			},
-			want: []string{"index.html", "src/main.#.js", "src/style.#.css", "src/base.css", "src/bg.png", "src/fonts/f.woff2"},
+			// base.css is joined into style.css, which names its font.
+			want: []string{"index.html", "src/main.#.js", "src/style.#.css", "src/bg.png", "src/fonts/f.woff2"},
 		},
 		"what the review found build missed or overdid": {
 			files: map[string]string{
@@ -1659,6 +1823,216 @@ func TestBuiltPage_RootURLs(t *testing.T) {
 			got, err := builtPage(tt.page, "HEAD", hashed)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// The @font-face rules of a sheet are taken out, in their order, with the
+// comments before them, only when each is at the top level and has
+// font-display: swap, under which the face may arrive at any time.
+func TestSplitFaces(t *testing.T) {
+	const swap = "@font-face{font-family:g;src:url(a.woff2);font-display:swap}"
+	tests := map[string]struct {
+		css, rest, faces string
+	}{
+		"faces among rules": {
+			css:   "@import\"./card.module.css\";/*! license */" + swap + "@font-face{font-display:swap;font-family:h}p{color:red}",
+			rest:  "@import\"./card.module.css\";/*! license */p{color:red}",
+			faces: "/*! license */" + swap + "@font-face{font-display:swap;font-family:h}",
+		},
+		"braces in strings": {
+			css:   `@font-face{font-family:"a}b";src:url("x{.woff2");font-display:swap}p{content:"}"}`,
+			rest:  `p{content:"}"}`,
+			faces: `@font-face{font-family:"a}b";src:url("x{.woff2");font-display:swap}`,
+		},
+		"no faces": {
+			css:  "p{color:red}",
+			rest: "p{color:red}",
+		},
+		"a face without swap": {
+			css:  swap + "@font-face{font-family:h;font-display:block}p{color:red}",
+			rest: swap + "@font-face{font-family:h;font-display:block}p{color:red}",
+		},
+		"a face without font-display": {
+			css:  swap + "@font-face{font-family:h}",
+			rest: swap + "@font-face{font-family:h}",
+		},
+		"a face in @media": {
+			css:  swap + "@media print{" + swap + "}",
+			rest: swap + "@media print{" + swap + "}",
+		},
+		"a face in @layer": {
+			css:  "@layer base{" + swap + "}",
+			rest: "@layer base{" + swap + "}",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			rest, faces := splitFaces(tt.css)
+
+			assert.Equal(t, tt.rest, rest)
+			assert.Equal(t, tt.faces, faces)
+		})
+	}
+}
+
+// A page has static content if its body shows text or an element before its
+// scripts run; its scripts, the empty element they draw into, comments and
+// the head do not count.
+func TestStaticContent(t *testing.T) {
+	tests := map[string]struct {
+		page string
+		want bool
+	}{
+		"a splash":      {page: `<html><head><title>App</title></head><body><div id="splash"><img src="/logo.svg"></div><script type="module" src="/src/main.tsx"></script></body></html>`, want: true},
+		"a heading":     {page: `<body><h1>Tasks</h1><div id="root"></div><script type="module" src="/src/main.tsx"></script></body>`, want: true},
+		"text":          {page: `<body>Loading<script type="module" src="/src/main.tsx"></script></body>`, want: true},
+		"a mount point": {page: `<html><head><title>App</title><style>p { color: red }</style></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>`},
+		"nested mounts": {page: `<body><main><div id="root"> </div></main><script type="module" src="/src/main.tsx"></script></body>`},
+		"a comment":     {page: `<body><!-- <h1>Tasks</h1> --><noscript>Turn on JavaScript</noscript><script type="module" src="/src/main.tsx"></script></body>`},
+		"no body tag":   {page: `<link rel="stylesheet" href="/src/style.css"><script type="module" src="/src/main.tsx"></script>`},
+		"no page":       {page: ``},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, staticContent(tt.page))
+		})
+	}
+}
+
+// The @font-face rules of a style sheet that the page links, all with
+// font-display: swap, are written to a sheet of their own, which the head
+// preloads and the end of the body links, after the page's content, where it
+// holds up no paint. The sheet the head links keeps the rest, and the sheet's
+// own name, written only if something names the sheet by it, all of it.
+func TestBuild_SheetFaces(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	const face = "@font-face{font-family:g;src:url(../udone/npm/DIR/greet/1.0.0/font.woff2);font-display:swap}"
+	tests := map[string]struct {
+		page, main, display string
+		linked, faces       string // the sheet the page links, and the faces' sheet, if any
+		link                string // the page's links to the sheets, with FACES for the faces' sheet's name
+		whole               bool   // whether src/style.css is written, as a CSS module @imports it
+	}{
+		"linked by the page": {
+			page:    `<html><head><link rel="stylesheet" href="/src/style.css"><!-- importmap --></head><body><p>x</p><script type="module" src="/src/main.tsx"></script></body></html>`,
+			main:    `console.log(1);`,
+			display: "swap",
+			linked:  "/*! greet license */p{color:red}\n",
+			faces:   "/*! greet license */" + face,
+			link:    `<script type="module" src="./src/main.[0-9a-f]{8}.js"></script><link rel="stylesheet" href="./FACES"></body>`,
+		},
+		"imported by a module": {
+			page:    `<html><head><!-- importmap --></head><body><h1>x</h1><script type="module" src="/src/main.tsx"></script></body></html>`,
+			main:    `import "./style.css"; console.log(1);`,
+			display: "swap",
+			linked:  "/*! greet license */p{color:red}\n",
+			faces:   "/*! greet license */" + face,
+			link:    `<link rel="stylesheet" href="\./src/style\.[0-9a-f]{8}\.css">.*<link rel="stylesheet" href="./FACES"></body>`,
+		},
+		"a page without a body tag": {
+			page:    `<link rel="stylesheet" href="/src/style.css"><!-- importmap -->Loading<script type="module" src="/src/main.tsx"></script>`,
+			main:    `console.log(1);`,
+			display: "swap",
+			linked:  "/*! greet license */p{color:red}\n",
+			faces:   "/*! greet license */" + face,
+			link:    `</script><link rel="stylesheet" href="./FACES">$`,
+		},
+		"named by its own name too": {
+			page:    `<html><head><link rel="stylesheet" href="/src/style.css"><!-- importmap --></head><body><p>x</p><script type="module" src="/src/main.tsx"></script></body></html>`,
+			main:    `import "./card.module.css"; console.log(1);`,
+			display: "swap",
+			linked:  "/*! greet license */p{color:red}\n",
+			faces:   "/*! greet license */" + face,
+			link:    `<script type="module" src="./src/main.[0-9a-f]{8}.js"></script><link rel="stylesheet" href="./FACES"></body>`,
+			whole:   true,
+		},
+		"a face that blocks": {
+			page:    `<html><head><link rel="stylesheet" href="/src/style.css"><!-- importmap --></head><body><p>x</p><script type="module" src="/src/main.tsx"></script></body></html>`,
+			main:    `console.log(1);`,
+			display: "block",
+			linked:  "/*! greet license */@font-face{font-family:g;src:url(../udone/npm/DIR/greet/1.0.0/font.woff2);font-display:block}p{color:red}\n",
+			link:    `<script type="module" src="./src/main.[0-9a-f]{8}.js"></script></body>`,
+		},
+		"a page its scripts draw": {
+			page:    `<html><head><link rel="stylesheet" href="/src/style.css"><!-- importmap --></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>`,
+			main:    `console.log(1);`,
+			display: "swap",
+			linked:  "/*! greet license */" + face + "p{color:red}\n",
+			link:    `<div id="root"></div><script type="module" src="./src/main.[0-9a-f]{8}.js"></script></body>`,
+		},
+		"linked under a media condition": {
+			page:    `<html><head><link rel="stylesheet" href="/src/style.css" media="print"><!-- importmap --></head><body><p>x</p><script type="module" src="/src/main.tsx"></script></body></html>`,
+			main:    `console.log(1);`,
+			display: "swap",
+			linked:  "/*! greet license */" + face + "p{color:red}\n",
+			link:    `<script type="module" src="./src/main.[0-9a-f]{8}.js"></script></body>`,
+		},
+		"an end tag in a comment": {
+			page:    `<html><head><link rel="stylesheet" href="/src/style.css"><!-- importmap --></head><body><p>x</p><script type="module" src="/src/main.tsx"></script></body><!-- </body> --></html>`,
+			main:    `console.log(1);`,
+			display: "swap",
+			linked:  "/*! greet license */p{color:red}\n",
+			faces:   "/*! greet license */" + face,
+			link:    `<script type="module" src="./src/main.[0-9a-f]{8}.js"></script><link rel="stylesheet" href="./FACES"></body><!-- </body> -->`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			made := &importmap.Record{
+				Lock: importmap.LockID([]byte(testLock)),
+				Production: importmap.Map{
+					Imports:   map[string]string{"greet/style.css": "greet@1.0.0/style.css"},
+					Integrity: map[string]string{"greet@1.0.0/style.css": "", "greet@1.0.0/font.woff2": ""},
+					Styles:    []string{"greet/style.css"},
+				},
+			}
+			app := apptest.App(t, map[string]string{
+				"index.html":          tt.page,
+				"src/main.tsx":        tt.main,
+				"src/style.css":       `@import "greet/style.css"; p { color: red }`,
+				"src/card.module.css": `@import "./style.css";`,
+			})
+			_, err := importmap.Write(filepath.Join(app, "js.importmap.json"), made)
+			require.NoError(t, err)
+			tree := packageTree(t, app, map[string]string{
+				"greet@1.0.0/style.css":  "/*! greet license */\n@font-face { font-family: g; src: url(./font.woff2); font-display: " + tt.display + " }",
+				"greet@1.0.0/font.woff2": "font",
+			})
+			out := filepath.Join(app, "dist")
+
+			_, _, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
+
+			require.NoError(t, err)
+			dirs, err := filepath.Glob(filepath.Join(out, "udone", "npm", "????????"))
+			require.NoError(t, err)
+			require.Len(t, dirs, 1)
+			dir := func(s string) string { return strings.ReplaceAll(s, "DIR", filepath.Base(dirs[0])) }
+			_, linked := readHashed(t, out, "src/style.css")
+			assert.Equal(t, dir(tt.linked), linked)
+			whole, err := os.ReadFile(filepath.Join(out, "src", "style.css"))
+			if tt.whole {
+				require.NoError(t, err)
+				assert.Equal(t, dir("/*! greet license */@font-face{font-family:g;src:url(../udone/npm/DIR/greet/1.0.0/font.woff2);font-display:"+tt.display+"}p{color:red}\n"), string(whole))
+			} else {
+				assert.ErrorIs(t, err, fs.ErrNotExist, "nothing names the sheet by its own name")
+			}
+			page, err := os.ReadFile(filepath.Join(out, "index.html"))
+			require.NoError(t, err)
+			faceSheets, err := filepath.Glob(filepath.Join(out, "src", "style.fonts.*.css"))
+			require.NoError(t, err)
+			if tt.faces == "" {
+				assert.Empty(t, faceSheets)
+				assert.Regexp(t, dir(tt.link)+"</html>$", string(page))
+				assert.NotContains(t, string(page), `rel="preload"`)
+				return
+			}
+			require.Len(t, faceSheets, 1)
+			name, faces := readHashed(t, out, "src/style.fonts.css")
+			assert.Equal(t, dir(tt.faces), faces)
+			assert.Regexp(t, strings.ReplaceAll(tt.link, "FACES", regexp.QuoteMeta(name)), string(page))
+			assert.Regexp(t, `<link rel="preload" as="style" href="\./`+regexp.QuoteMeta(name)+`">.*<script type="module" src="\./src/main\.`, string(page), "preloaded in the head, before the page's scripts")
 		})
 	}
 }
