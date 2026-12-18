@@ -111,6 +111,23 @@ func (s *sources) run(ctx context.Context, changed func(name string), polling fu
 		case <-due:
 		case <-poll.C:
 			periodic = true
+			// A notification ready as the timer fires is no change it missed:
+			// select picks either at random.
+			for ready := true; ready; {
+				select {
+				case e, ok := <-events:
+					if !ok {
+						events, ready = nil, false
+						continue
+					}
+					heard = true
+					if s.event(e) {
+						s.look(e.Name, changed)
+					}
+				default:
+					ready = false
+				}
+			}
 		}
 		due = nil
 		// A scan between notifications that finds a change found one they

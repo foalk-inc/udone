@@ -19,7 +19,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: write # the release
+      contents: read # publish makes the release
       id-token: write # the provenance signature
       attestations: write
     steps:
