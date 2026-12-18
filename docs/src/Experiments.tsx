@@ -118,7 +118,18 @@ export default function Experiments() {
         self-hosted), and records the commit and an{" "}
         <code>h1:</code> hash of the extracted files in <code>js.lock</code>; <code>dev</code>{" "}
         and <code>build</code> compile its TypeScript on unpack while <code>udone check</code>{" "}
-        reads its types from source. Running <code>udone check</code> in a package whose{" "}
+        reads its types from source.{" "}
+        <span data-since="0.6.0">
+          A private repository works with no setup in udone: with a <code>~/.netrc</code>{" "}
+          (<code>_netrc</code> on Windows, or the file <code>NETRC</code> names), its{" "}
+          <code>machine</code> entry for the host is sent over HTTPS (as in Go, a{" "}
+          <code>default</code> entry is not, since a dependency can name any host), and when the host still
+          answers 401, 403 or 404, udone asks your <code>git</code> instead, so its SSH keys,{" "}
+          <code>insteadOf</code> rules and credential helpers (Git Credential Manager, the
+          macOS Keychain, <code>gh auth</code>) reach it. That git never prompts, and udone
+          checks the files it fetches against the same <code>h1:</code> hash.
+        </span>{" "}
+        Running <code>udone check</code> in a package whose{" "}
         <code>package.json</code> declares <code>exports</code> also checks its exports,
         dependencies and ESM shape before tagging.
       </p>

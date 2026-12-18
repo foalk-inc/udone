@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,10 +23,17 @@ type TagRef struct {
 	CommitSHA string
 }
 
-// Source fetches tag advertisements and shallow packfiles over git smart HTTP.
+// Source fetches tag advertisements and shallow packfiles over git smart HTTP,
+// falling back to the user's git for private repositories that need its
+// credential helpers, SSH keys or URL rewrites.
 type Source struct {
 	hosts map[string]string // optional host -> base URL overrides for tests
 	http  *http.Client
+	netrc []netrcEntry
+	git   string // git executable for fallback; "" disables it
+
+	gitEnvOnce sync.Once
+	gitEnv     []string // environment for git, set on its first run
 }
 
 // NewSource returns a source that fetches over HTTP(S). hosts may override
@@ -34,7 +43,11 @@ func NewSource(hosts map[string]string, client *http.Client) *Source {
 	if client == nil {
 		client = &http.Client{Timeout: 2 * time.Minute}
 	}
-	return &Source{hosts: hosts, http: client}
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		gitPath = ""
+	}
+	return &Source{hosts: hosts, http: client, git: gitPath}
 }
 
 // RepoURL is spec's repository's git URL.
@@ -54,6 +67,7 @@ func (s *Source) Tags(ctx context.Context, gitURL string) (map[string]TagRef, er
 	if err != nil {
 		return nil, err
 	}
+	s.authorize(req)
 	body, err := s.do(req)
 	if err != nil {
 		return nil, err
@@ -62,8 +76,24 @@ func (s *Source) Tags(ctx context.Context, gitURL string) (map[string]TagRef, er
 }
 
 // FetchPack fetches a shallow (depth=1) packfile for wantSHA from gitURL via
-// git smart HTTP (POST /git-upload-pack).
+// git smart HTTP. If the host rejects the request with 401, 403 or 404, it
+// tries the user's git with the same repository URL and tag object.
 func (s *Source) FetchPack(ctx context.Context, gitURL, wantSHA string) ([]byte, error) {
+	pack, err := s.fetchPackHTTP(ctx, gitURL, wantSHA)
+	if err == nil {
+		return pack, nil
+	}
+	if s.git == "" || !isFallbackEligible(err) {
+		return nil, err
+	}
+	fallback, gitErr := s.fetchPackGit(ctx, gitURL, wantSHA)
+	if gitErr != nil {
+		return nil, errors.Join(err, fmt.Errorf("git fallback: %w", gitErr))
+	}
+	return fallback, nil
+}
+
+func (s *Source) fetchPackHTTP(ctx context.Context, gitURL, wantSHA string) ([]byte, error) {
 	var reqBody bytes.Buffer
 	writePktLine(&reqBody, "want "+wantSHA+" side-band-64k ofs-delta\n")
 	writePktLine(&reqBody, "deepen 1\n")
@@ -75,6 +105,7 @@ func (s *Source) FetchPack(ctx context.Context, gitURL, wantSHA string) ([]byte,
 	if err != nil {
 		return nil, err
 	}
+	s.authorize(req)
 	req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
 	req.Header.Set("Accept", "application/x-git-upload-pack-result")
 
@@ -104,7 +135,9 @@ func (e *httpStatusError) Error() string {
 }
 
 func isProbeMiss(err error) bool {
-	if errors.Is(err, errNotGitAdvertisement) {
+	var exitErr *exec.ExitError
+	if errors.Is(err, errNotGitAdvertisement) || errors.As(err, &exitErr) {
+		// A git that exits with an error could not list this path's tags.
 		return true
 	}
 	var statusErr *httpStatusError
@@ -118,8 +151,27 @@ func isProbeMiss(err error) bool {
 // down to <host>/<first-segment> when a package lives in a monorepo
 // subdirectory), returning its repository URL, relative subdirectory ("" for
 // a root package), and tag map. cache, when non-nil, is updated with each tag
-// map found, keyed by repository URL.
+// map found, keyed by repository URL. When no path answers over HTTP and one
+// was refused with 401, 403 or 404, the same paths are tried with the user's
+// git, whose credentials may reach a private repository.
 func (s *Source) Discover(ctx context.Context, spec Spec, cache map[string]map[string]TagRef) (repoURL, subdir string, tags map[string]TagRef, err error) {
+	repoURL, subdir, tags, refused, err := s.discover(ctx, spec, cache, s.Tags)
+	if err == nil || !refused || s.git == "" || ctx.Err() != nil {
+		return repoURL, subdir, tags, err
+	}
+	repoURL, subdir, tags, _, gitErr := s.discover(ctx, spec, cache, s.tagsGit)
+	if gitErr != nil {
+		return "", "", nil, errors.Join(err, fmt.Errorf("git fallback: %w", gitErr))
+	}
+	return repoURL, subdir, tags, nil
+}
+
+// discover probes spec's path prefixes with tagsOf, longest first. When every
+// probe misses, its error is the first probe's, and refused reports whether
+// any was answered with 401, 403 or 404.
+func (s *Source) discover(ctx context.Context, spec Spec, cache map[string]map[string]TagRef,
+	tagsOf func(context.Context, string) (map[string]TagRef, error),
+) (repoURL, subdir string, tags map[string]TagRef, refused bool, err error) {
 	parts := strings.Split(spec.Path, "/")
 	var firstErr error
 	probes := 0
@@ -129,23 +181,24 @@ func (s *Source) Discover(ctx context.Context, spec Spec, cache map[string]map[s
 		sub := strings.Join(parts[i:], "/")
 		url := s.RepoURL(Spec{Host: spec.Host, Path: repoPath})
 		if cache != nil && cache[url] != nil {
-			return url, sub, cache[url], nil
+			return url, sub, cache[url], false, nil
 		}
-		got, err := s.Tags(ctx, url)
+		got, err := tagsOf(ctx, url)
 		if err == nil {
 			if cache != nil {
 				cache[url] = got
 			}
-			return url, sub, got, nil
+			return url, sub, got, false, nil
 		}
 		if firstErr == nil {
 			firstErr = err
 		}
 		if ctx.Err() != nil || !isProbeMiss(err) {
-			return "", "", nil, err
+			return "", "", nil, false, err
 		}
+		refused = refused || isFallbackEligible(err)
 	}
-	return "", "", nil, firstErr
+	return "", "", nil, refused, firstErr
 }
 
 func (s *Source) do(req *http.Request) ([]byte, error) {

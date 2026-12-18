@@ -230,6 +230,9 @@ func (c *Client) fetchGit(ctx context.Context, cacheDir, dir string, p Package) 
 			src := c.git
 			if src == nil {
 				src = ghpkg.NewSource(nil, c.http)
+				if err := src.UseDefaultNetrc(); err != nil {
+					c.log.Warn("netrc", "err", err)
+				}
 			}
 			if pack, err = src.FetchPack(ctx, p.Git.Repo, wantSHA); err != nil {
 				return err
