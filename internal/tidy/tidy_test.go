@@ -1,7 +1,9 @@
 package tidy
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -271,7 +273,7 @@ func TestWithDependencies(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := withDependencies([]byte(tt.content), map[string]string{"b": ">=1 <2"})
+			got, err := withFields([]byte(tt.content), map[string]any{"dependencies": map[string]string{"b": ">=1 <2"}})
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, string(got))
@@ -449,6 +451,62 @@ func TestOutsideRanges(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tt.want, OutsideRanges([]localpkg.Package{client}, tt.packages, jsr))
+		})
+	}
+}
+
+// A style sheet that uses Tailwind turns the plugin on, after the ones
+// package.json names, and adds tailwindcss 4 to devDependencies, unless it is
+// declared.
+func TestTidy_Tailwind(t *testing.T) {
+	tests := map[string]struct {
+		content     string
+		wantOn      []string
+		wantAdded   []string
+		wantPlugins string
+		wantDev     map[string]string
+	}{
+		"neither": {
+			content: `{"udone":{"plugins":["react"]},"devDependencies":{"@types/react":"^19"}}`,
+			wantOn:  []string{"tailwind"}, wantAdded: []string{"tailwindcss@^4.1.0"},
+			wantPlugins: `["react","tailwind"]`, wantDev: map[string]string{"@types/react": "^19", "tailwindcss": "^4.1.0"},
+		},
+		"no udone field": {
+			content: `{"name":"app"}`,
+			wantOn:  []string{"tailwind"}, wantAdded: []string{"tailwindcss@^4.1.0"},
+			wantPlugins: `["tailwind"]`, wantDev: map[string]string{"tailwindcss": "^4.1.0"},
+		},
+		"declared already": {
+			content:     `{"udone":{"plugins":["tailwind"]},"devDependencies":{"tailwindcss":"^4.0.0"}}`,
+			wantPlugins: `["tailwind"]`, wantDev: map[string]string{"tailwindcss": "^4.0.0"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+			defer cancel()
+			registry := npmtest.Registry(t, map[string][]string{"tailwindcss": {"3.4.0", "4.0.0", "4.1.0"}, "@types/react": {"19.0.0"}}, nil)
+			app := apptest.App(t, map[string]string{
+				"src/main.ts":   `import "./style.css";`,
+				"src/style.css": `@import "tailwindcss";`,
+			})
+
+			got, err := Tidy(ctx, wasmtest.Helper(t), npmtest.Client(t, registry), app, []byte(tt.content), nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantOn, got.TurnedOn)
+			assert.Equal(t, tt.wantAdded, got.Added)
+			var m struct {
+				Udone struct {
+					Plugins json.RawMessage `json:"plugins"`
+				} `json:"udone"`
+				DevDependencies map[string]string `json:"devDependencies"`
+			}
+			require.NoError(t, json.Unmarshal(got.Manifest, &m))
+			var compact bytes.Buffer
+			require.NoError(t, json.Compact(&compact, m.Udone.Plugins))
+			assert.Equal(t, tt.wantPlugins, compact.String())
+			assert.Equal(t, tt.wantDev, m.DevDependencies)
 		})
 	}
 }

@@ -432,7 +432,8 @@ func newUsage() string {
 	for _, name := range scaffold.Templates() {
 		fmt.Fprintf(&b, "  %-8s %s\n", name, scaffold.Describe(name))
 	}
-	return strings.TrimSuffix(b.String(), "\n")
+	b.WriteString("\nTailwind: write @import \"tailwindcss\"; in src/style.css, then udone tidy.")
+	return b.String()
 }
 
 // otherTemplates names the templates but chosen, as "a, b or c".
@@ -628,14 +629,14 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			return err
 		}
 	}
-	var added, removed []string // what tidy changed in package.json
+	var added, removed, turnedOn []string // what tidy changed in package.json
 	if cfg.command == "tidy" {
 		result, err := tidy.Tidy(ctx, development, client, appDir, content, locked)
 		if err != nil {
 			return err
 		}
 		content, locked = result.Manifest, result.Lock
-		added, removed = result.Added, result.Removed
+		added, removed, turnedOn = result.Added, result.Removed, result.TurnedOn
 		if declared, err = npm.ParseManifest(content); err != nil {
 			return err
 		}
@@ -915,6 +916,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	}
 	for _, name := range removed {
 		fmt.Printf("removed %s\n", name)
+	}
+	for _, name := range turnedOn {
+		fmt.Printf("turned on the %s plugin\n", name)
 	}
 	if tools := declared.ViteTools(); len(tools) > 0 {
 		fmt.Printf("left out Vite's %s; remove them from package.json once done with Vite\n", strings.Join(tools, ", "))
