@@ -1,0 +1,315 @@
+// Package prerender is the prerender experiment of udone build: it opens
+// each page of the built app in a headless browser, where the app's own
+// router renders it, and writes what the page shows into its HTML, so that
+// the page shows before its scripts have run. The scripts then draw the page
+// again, in place of what was written: this is not hydration.
+//
+// The pages are found by following the app's links from /, and from the
+// paths the app lists.
+package prerender
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"mime"
+	"net"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/foalk-inc/udone/internal/browser"
+)
+
+// Options say what to prerender and with which browser.
+type Options struct {
+	OutDir string // the built app
+	// Paths are pages to render though no link may reach them, as "/404".
+	Paths []string
+	// RendersInPlace says that the app draws in place of what its element
+	// holds, as React and Preact do; else what was written is removed once
+	// the app adds to it.
+	RendersInPlace bool
+	Browser        browser.Options
+}
+
+// maxPages is how many pages Run renders at most.
+const maxPages = 500
+
+// How long a page has to render, and how long it must be still to count as
+// rendered.
+const (
+	pageTimeout = 15 * time.Second
+	pageQuiet   = 200 * time.Millisecond
+)
+
+// Report is what Run did.
+type Report struct {
+	Rendered int      // pages written rendered
+	Warnings []string // what the user should know: a page not rendered, say
+}
+
+// takeOverScript removes what was prerendered into an element once the app
+// adds to it what it draws, before the browser paints: Solid's render, for
+// one, adds to an element rather than draw in place of what it holds. It
+// runs before the app's own scripts.
+const takeOverScript = `for (const el of document.querySelectorAll("[data-udone-prerendered]")) {
+  el.removeAttribute("data-udone-prerendered");
+  const prerendered = [...el.childNodes];
+  const o = new MutationObserver((records) => {
+    if (!records.some((r) => [...r.addedNodes].some((n) => !prerendered.includes(n)))) return;
+    o.disconnect();
+    for (const n of prerendered) if (n.parentNode === el) n.remove();
+  });
+  o.observe(el, { childList: true });
+}
+`
+
+// Run renders the pages of the app built into o.OutDir and writes each into
+// its file. A page that does not render, or that a browser cannot be had
+// for, keeps the HTML of the build, with a warning: an error is only what
+// keeps Run from writing.
+func Run(ctx context.Context, o Options) (rep Report, err error) {
+	indexFile := filepath.Join(o.OutDir, "index.html")
+	content, err := os.ReadFile(indexFile)
+	if err != nil {
+		return rep, err
+	}
+	s, err := newShell(string(content))
+	if err != nil {
+		rep.Warnings = append(rep.Warnings, "prerender: "+err.Error())
+		return rep, nil
+	}
+	seeds := []string{"/"}
+	for _, p := range o.Paths {
+		page, ok := pagePath(p)
+		if !ok {
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("prerender: udone.prerender: %q is not the path of a page, as /404", p))
+			continue
+		}
+		seeds = append(seeds, page)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return rep, err
+	}
+	origin := "http://" + ln.Addr().String()
+	srv := &http.Server{Handler: site{dir: o.OutDir, shell: string(content)}, ReadHeaderTimeout: 10 * time.Second}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+	defer func() {
+		closed := srv.Close()
+		if served := <-served; !errors.Is(served, http.ErrServerClosed) {
+			closed = errors.Join(closed, served)
+		}
+		err = errors.Join(err, closed)
+	}()
+
+	b, err := browser.Launch(ctx, o.Browser)
+	if err != nil {
+		rep.Warnings = append(rep.Warnings, "prerender: no browser to render the pages in, so they are written as they were built: "+err.Error())
+		return rep, nil
+	}
+	results, crawlWarnings := crawl(ctx, seeds, maxPages, func(ctx context.Context, p string) (pageResult, error) {
+		return render(ctx, b, origin+p, s.mounts)
+	}, origin, o.OutDir)
+	// The pages are rendered: a browser that does not stop cleanly is worth
+	// a warning, not a failed build.
+	if err := b.Stop(); err != nil {
+		rep.Warnings = append(rep.Warnings, "prerender: the browser did not stop cleanly: "+err.Error())
+	}
+	if err := ctx.Err(); err != nil {
+		return rep, err
+	}
+	rep.Warnings = append(rep.Warnings, crawlWarnings...)
+	return rep, write(o, s, results, &rep)
+}
+
+// crawled is a page and how rendering it went.
+type crawled struct {
+	path   string
+	result pageResult
+	err    error
+}
+
+// crawl renders the pages at seeds, then those their links point at, and so
+// on, until there is no new one or max have been taken, a few at once. Each
+// page's links are followed as soon as it is rendered, so a slow page holds
+// up no other. A link to a file below dir that is not index.html is not a
+// page. The results are in the order of their paths.
+func crawl(ctx context.Context, seeds []string, maxPages int, renderPage func(context.Context, string) (pageResult, error), origin, dir string) ([]crawled, []string) {
+	seen := map[string]bool{}
+	var queue []string
+	taken := 0 // pages queued or rendered
+	cut := false
+	add := func(p string) {
+		if seen[p] {
+			return
+		}
+		seen[p] = true
+		if p != "/" && isFile(dir, p) {
+			return
+		}
+		if taken == maxPages {
+			cut = true
+			return
+		}
+		taken++
+		queue = append(queue, p)
+	}
+	for _, p := range seeds {
+		add(p)
+	}
+	workers := min(4, runtime.NumCPU())
+	done := make(chan crawled)
+	var results []crawled
+	for running := 0; running > 0 || (len(queue) > 0 && ctx.Err() == nil); {
+		for running < workers && len(queue) > 0 && ctx.Err() == nil {
+			p := queue[0]
+			queue = queue[1:]
+			running++
+			go func() {
+				r, err := renderPage(ctx, p)
+				done <- crawled{path: p, result: r, err: err}
+			}()
+		}
+		c := <-done
+		running--
+		results = append(results, c)
+		links := slices.Clone(c.result.links)
+		slices.Sort(links)
+		for _, href := range links {
+			if p, ok := pageLink(href, origin); ok {
+				add(p)
+			}
+		}
+	}
+	slices.SortFunc(results, func(a, b crawled) int { return strings.Compare(a.path, b.path) })
+	var warnings []string
+	if cut {
+		warnings = append(warnings, fmt.Sprintf("prerender: the app has more than %d pages; the first %d found were rendered", maxPages, maxPages))
+	}
+	return results, warnings
+}
+
+// isFile reports whether the page path p names a file below dir, not a
+// page of the app's.
+func isFile(dir, p string) bool {
+	file, _, err := outputFile(p)
+	if err != nil {
+		return false
+	}
+	file = strings.TrimSuffix(file, "/index.html")
+	info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(file)))
+	return err == nil && !info.IsDir()
+}
+
+// write writes each page that rendered into its file, and each that did not
+// as it was built, with a warning.
+func write(o Options, s shell, results []crawled, rep *Report) error {
+	takeOver := ""
+	if !o.RendersInPlace {
+		sum := sha256.Sum256([]byte(takeOverScript))
+		takeOver = "udone/prerender." + hex.EncodeToString(sum[:4]) + ".js"
+	}
+	for _, c := range results {
+		file, depth, err := outputFile(c.path)
+		if err != nil {
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("prerender: %s: %v", c.path, err))
+			continue
+		}
+		var r rendered
+		if c.err != nil {
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("prerender: %s was not rendered, so it is written as it was built: %v", c.path, c.err))
+			if c.path == "/" {
+				continue // as it was built
+			}
+		} else {
+			r = c.result.rendered
+			rep.Rendered++
+		}
+		target := filepath.Join(o.OutDir, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(target, []byte(s.write(depth, r, takeOver)), 0o644); err != nil {
+			return err
+		}
+	}
+	if takeOver == "" || rep.Rendered == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Join(o.OutDir, "udone"), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(o.OutDir, filepath.FromSlash(takeOver)), []byte(takeOverScript), 0o644)
+}
+
+// site serves the built app as a static host does that serves its
+// index.html for any page: a document that is not a file is the shell.
+// The output is not written to while it serves.
+type site struct {
+	dir   string
+	shell string
+}
+
+func (s site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p := path.Clean(r.URL.Path)
+	if page, ok := pagePath(p); ok && page == "/" {
+		p = page
+	}
+	if p != "/" {
+		name := filepath.Join(s.dir, filepath.FromSlash(strings.TrimPrefix(p, "/")))
+		info, err := os.Stat(name)
+		if err == nil && !info.IsDir() {
+			content, err := os.ReadFile(name)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", contentType(p))
+			http.ServeContent(w, r, "", info.ModTime(), bytes.NewReader(content))
+			return
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if r.Header.Get("Sec-Fetch-Dest") != "document" {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	// Its URLs from where the page will be written, as relative URLs from
+	// the page's own would name no file.
+	_, depth, err := outputFile(p)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	http.ServeContent(w, r, "", time.Time{}, strings.NewReader(relocate(s.shell, depth)))
+}
+
+// contentType is the type of the file at p, text/javascript for a script
+// whatever the system's table says (Windows' may say text/plain).
+func contentType(p string) string {
+	ext := path.Ext(p)
+	if ext == ".js" || ext == ".mjs" {
+		return "text/javascript; charset=utf-8"
+	}
+	if t := mime.TypeByExtension(ext); t != "" {
+		return t
+	}
+	return "application/octet-stream"
+}

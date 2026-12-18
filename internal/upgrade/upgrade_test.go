@@ -17,8 +17,8 @@ import (
 )
 
 // release serves files as a release's, and returns its URL.
-func release(t *testing.T, files map[string]string) string {
-	t.Helper()
+func release(tb testing.TB, files map[string]string) string {
+	tb.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, ok := files[r.URL.Path[1:]]
 		if !ok {
@@ -26,9 +26,9 @@ func release(t *testing.T, files map[string]string) string {
 			return
 		}
 		_, err := w.Write([]byte(body))
-		assert.NoError(t, err)
+		assert.NoError(tb, err)
 	}))
-	t.Cleanup(server.Close)
+	tb.Cleanup(server.Close)
 	return server.URL
 }
 
@@ -37,10 +37,10 @@ func sums(name, content string) string {
 }
 
 // installed writes content as the binary to upgrade.
-func installed(t *testing.T, content string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "udone")
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o755))
+func installed(tb testing.TB, content string) string {
+	tb.Helper()
+	path := filepath.Join(tb.TempDir(), "udone")
+	require.NoError(tb, os.WriteFile(path, []byte(content), 0o755))
 	return path
 }
 
@@ -57,7 +57,9 @@ func TestRun(t *testing.T) {
 	got, err := os.ReadFile(exe)
 	require.NoError(t, err)
 	assert.Equal(t, "new", string(got))
-	assert.NoFileExists(t, exe+".new")
+	leftover, err := filepath.Glob(exe + ".*.new")
+	require.NoError(t, err)
+	assert.Empty(t, leftover)
 }
 
 func TestRun_AlreadyThatBinary(t *testing.T) {
@@ -73,18 +75,28 @@ func TestRun_AlreadyThatBinary(t *testing.T) {
 	assert.False(t, replaced)
 }
 
-// What a previous upgrade left, on Windows, goes at the next.
-func TestRun_RemovesTheOldBinary(t *testing.T) {
+// What earlier upgrades moved aside, on Windows, goes at the next, as far as
+// it can: one still running cannot go, and stops nothing.
+func TestRun_RemovesTheOldBinaries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	exe := installed(t, "new")
-	require.NoError(t, os.WriteFile(exe+".old", []byte("old"), 0o755))
-	url := release(t, map[string]string{"SHA256SUMS": sums("udone-x", "new")})
+	exe := installed(t, "old")
+	require.NoError(t, os.WriteFile(exe+".old", []byte("0.5.0's name"), 0o755))
+	require.NoError(t, os.WriteFile(exe+".123.old", []byte("aside"), 0o755))
+	// A directory with a file in it cannot be removed, as a running program
+	// cannot on Windows.
+	require.NoError(t, os.MkdirAll(filepath.Join(exe+".7.old", "in"), 0o755))
+	require.NoError(t, os.WriteFile(exe+"ls.old", []byte("another binary's"), 0o755))
+	url := release(t, map[string]string{"SHA256SUMS": sums("udone-x", "new"), "udone-x": "new"})
 
-	_, err := upgrade.Run(ctx, upgrade.Options{Release: url, Asset: "udone-x", Executable: exe})
+	replaced, err := upgrade.Run(ctx, upgrade.Options{Release: url, Asset: "udone-x", Executable: exe})
 
 	require.NoError(t, err)
+	assert.True(t, replaced)
 	assert.NoFileExists(t, exe+".old")
+	assert.NoFileExists(t, exe+".123.old")
+	assert.DirExists(t, exe+".7.old")
+	assert.FileExists(t, exe+"ls.old")
 }
 
 func TestRun_Refused(t *testing.T) {
@@ -115,15 +127,17 @@ func TestRun_Refused(t *testing.T) {
 			got, err := os.ReadFile(exe)
 			require.NoError(t, err)
 			assert.Equal(t, "old", string(got))
-			assert.NoFileExists(t, exe+".new")
+			leftover, err := filepath.Glob(exe + ".*.new")
+			require.NoError(t, err)
+			assert.Empty(t, leftover)
 		})
 	}
 }
 
 func TestRelease(t *testing.T) {
-	assert.Equal(t, "https://github.com/foalk-inc/udone/releases/latest/download", upgrade.Release(""))
-	assert.Equal(t, "https://github.com/foalk-inc/udone/releases/download/v0.2.0", upgrade.Release("0.2.0"))
-	assert.Equal(t, "https://github.com/foalk-inc/udone/releases/download/v0.2.0", upgrade.Release("v0.2.0"))
+	assert.Equal(t, "https://github.com/udone-dev/udone/releases/latest/download", upgrade.Release(""))
+	assert.Equal(t, "https://github.com/udone-dev/udone/releases/download/v0.2.0", upgrade.Release("0.2.0"))
+	assert.Equal(t, "https://github.com/udone-dev/udone/releases/download/v0.2.0", upgrade.Release("v0.2.0"))
 }
 
 func TestDownload_Install(t *testing.T) {

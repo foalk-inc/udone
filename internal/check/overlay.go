@@ -12,30 +12,93 @@ import (
 )
 
 // overlay is the file system the compiler sees: the real one, but with the
-// app's node_modules served from the package tree, and with files that exist
-// only in memory. It writes nothing.
+// app's node_modules, and those of its local packages, served from the
+// package tree, and with files that exist only in memory. It writes nothing.
 type overlay struct {
 	vfs.FS
 	app, tree string
-	files     map[string]string // by path
+	// locals are the directories of the app's local packages, whose modules
+	// import packages as the app's do.
+	locals []string
+	// jsr maps the name a JSR package is imported by to that of its package
+	// in the tree, which node_modules has under both.
+	jsr   map[string]string
+	files map[string]string // by path
 }
 
 var _ vfs.FS = (*overlay)(nil)
 
 var errReadOnly = errors.New("udone check writes nothing")
 
-// real is the path that path stands for.
+// real is the path that path stands for: in the package tree, for a path in
+// the app's node_modules, or path itself. Without a package tree, the app's
+// node_modules is its own.
 func (o *overlay) real(path string) string {
-	prefix := o.app + "/node_modules"
-	if o.same(path, prefix) {
-		return o.tree
+	if o.tree == "" {
+		return path
 	}
-	if len(path) > len(prefix) && path[len(prefix)] == '/' && o.same(path[:len(prefix)], prefix) {
-		return o.tree + path[len(prefix):]
+	prefix := o.modules(path)
+	if prefix == "" {
+		return path
 	}
-	return path
+	rest, _ := o.within(path, prefix)
+	for name, inTree := range o.jsr {
+		if r, ok := o.within(strings.TrimPrefix(rest, "/"), name); ok {
+			return o.tree + "/" + inTree + r
+		}
+	}
+	return o.tree + rest
 }
 
+// modules is the node_modules of the app or a local package that path is,
+// or is in, or empty.
+func (o *overlay) modules(path string) string {
+	for _, root := range o.roots() {
+		if _, ok := o.within(path, root+"/node_modules"); ok {
+			return root + "/node_modules"
+		}
+	}
+	return ""
+}
+
+// roots are the app's directory and its local packages'.
+func (o *overlay) roots() []string {
+	return append([]string{o.app}, o.locals...)
+}
+
+// virtual is the path in the app's node_modules that path in the package
+// tree stands in for, the reverse of real, or path itself. A JSR package's
+// file is under the name the app imports it by.
+func (o *overlay) virtual(path string) string {
+	if o.tree == "" {
+		return path
+	}
+	rest, ok := o.within(path, o.tree)
+	if !ok {
+		return path
+	}
+	for name, inTree := range o.jsr {
+		if r, ok := o.within(strings.TrimPrefix(rest, "/"), inTree); ok {
+			return o.app + "/node_modules/" + name + r
+		}
+	}
+	return o.app + "/node_modules" + rest
+}
+
+// within is what follows dir in path, from its slash on, or empty for dir
+// itself, if path is dir or below it.
+func (o *overlay) within(path, dir string) (string, bool) {
+	if len(path) < len(dir) || !o.same(path[:len(dir)], dir) {
+		return "", false
+	}
+	if rest := path[len(dir):]; rest == "" || rest[0] == '/' {
+		return rest, true
+	}
+	return "", false
+}
+
+// same reports whether a and b name the same file, as the file system
+// compares names.
 func (o *overlay) same(a, b string) bool {
 	if o.UseCaseSensitiveFileNames() {
 		return a == b
@@ -43,6 +106,7 @@ func (o *overlay) same(a, b string) bool {
 	return strings.EqualFold(a, b)
 }
 
+// memory is the content of the file at path, if it is one in memory.
 func (o *overlay) memory(path string) (string, bool) {
 	for name, content := range o.files {
 		if o.same(name, path) {
@@ -87,9 +151,10 @@ func (o *overlay) GetAccessibleEntries(path string) vfs.Entries {
 				}
 			}
 		}
-		if o.tree != "" && o.FS.DirectoryExists(o.tree) && !slices.Contains(entries.Directories, "node_modules") {
-			entries.Directories = append(entries.Directories, "node_modules")
-		}
+	}
+	if slices.ContainsFunc(o.roots(), func(root string) bool { return o.same(path, root) }) &&
+		o.tree != "" && o.FS.DirectoryExists(o.tree) && !slices.Contains(entries.Directories, "node_modules") {
+		entries.Directories = append(entries.Directories, "node_modules")
 	}
 	return entries
 }
@@ -99,11 +164,10 @@ func (o *overlay) WalkDir(root string, walkFn vfs.WalkDirFunc) error {
 	if realRoot == root {
 		return o.FS.WalkDir(root, walkFn)
 	}
+	prefix := o.modules(root)
 	return o.FS.WalkDir(realRoot, func(p string, d vfs.DirEntry, err error) error {
-		if o.same(p, o.tree) {
-			p = o.app + "/node_modules"
-		} else if len(p) > len(o.tree) && p[len(o.tree)] == '/' && o.same(p[:len(o.tree)], o.tree) {
-			p = o.app + "/node_modules" + p[len(o.tree):]
+		if rest, ok := o.within(p, o.tree); ok {
+			p = prefix + rest
 		}
 		return walkFn(p, d, err)
 	})
@@ -121,7 +185,8 @@ func (m memoryFileInfo) ModTime() time.Time { return time.Time{} }
 func (m memoryFileInfo) IsDir() bool        { return false }
 func (m memoryFileInfo) Sys() any           { return nil }
 
-// Realpath leaves a path below the app's node_modules as it is. Were the app
+// Realpath leaves a path below the app's node_modules, or a local
+// package's, as it is. Were the app
 // to have a node_modules of its own, such as pnpm's of links, the real one
 // would lead out of the package tree.
 func (o *overlay) Realpath(path string) string {

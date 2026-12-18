@@ -76,7 +76,8 @@ var extension = regexp.MustCompile(`((?:from|import)\s*\(?\s*["']\.\.?/[^"'\n]*)
 
 // Every module of this repository's apps, compiled as dev compiles it, is
 // rewritten in place to what esbuild's rewrite prints: the same module, or,
-// where esbuild prints it anew, one that esbuild prints the same. Each is
+// where esbuild prints it anew, one that esbuild prints the same; only one
+// that imports an asset, which becomes code, is left to esbuild. Each is
 // also rewritten with its imports written without their extensions, which
 // these apps write.
 func TestRewrite_InPlaceAsEsbuild_Corpus(t *testing.T) {
@@ -112,7 +113,9 @@ func TestRewrite_InPlaceAsEsbuild_Corpus(t *testing.T) {
 					got, ok, err := rewriteInPlace(files, name, code, false)
 
 					if !ok {
-						return // Rewrite asks esbuild
+						refs, _ := scanImports(code)
+						assert.True(t, slices.ContainsFunc(refs, func(ref specifierRef) bool { return IsAsset(ref.path) }), "left to esbuild, but imports no asset")
+						return
 					}
 					inPlace++
 					if wantErr != nil {
@@ -134,5 +137,4 @@ func TestRewrite_InPlaceAsEsbuild_Corpus(t *testing.T) {
 	}
 	t.Logf("%d modules: %d rewritten in place, %d of them changed", modules, inPlace, changed)
 	assert.Greater(t, changed, 0, "a module whose imports change")
-	assert.Equal(t, modules, inPlace, "every module rewritten in place")
 }

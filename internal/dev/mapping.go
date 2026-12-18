@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/tailwind"
 )
@@ -228,6 +228,9 @@ func (m *mapping) style(specifier string) (file, integrity string, ok bool) {
 
 // sheet points the @imports of packages' sheets in css, the style sheet name
 // of app, plain or a compiled CSS module, at url of their files, as importmap.Map.Sheet does.
+// When url is the CDN's, such a package sheet loads from the CDN without
+// integrity, as a CSS @import has no way to carry it; build hosts the sheet
+// and checks it.
 func (m *mapping) sheet(app fs.FS, name string, css []byte, url func(file string) string) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -304,18 +307,20 @@ func covers(appDir string, made *importmap.Record, w *walked, name, code string)
 			return false
 		}
 	}
-	return present(appDir, w.files)
+	locals, err := localpkg.Read(appDir)
+	return err == nil && present(appDir, locals, w.files)
 }
 
-// present reports whether the files, relative to appDir, are all still
-// there, since the walk would fail at an import of one that is gone.
-func present(appDir string, files map[string]bool) bool {
+// present reports whether the files, named as compat.Name names them, are
+// all still there, since the walk would fail at an import of one that is
+// gone.
+func present(appDir string, locals []localpkg.Package, files map[string]bool) bool {
 	listed := map[string]map[string]bool{} // the names in each directory
 	for file := range files {
-		dir, base := path.Split(file)
+		dir, base := filepath.Split(compat.File(appDir, locals, file))
 		names, ok := listed[dir]
 		if !ok {
-			entries, err := os.ReadDir(filepath.Join(appDir, filepath.FromSlash(dir)))
+			entries, err := os.ReadDir(dir)
 			if err != nil {
 				return false
 			}
@@ -357,8 +362,8 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	var missing []string
 	for specifier := range app.Imports {
 		if _, ok := cur.Imports[specifier]; !ok {
-			if name := importmap.PackageName(specifier); !m.declared.Declares(name) && !importmap.Provided(m.declared.Udone.Plugins, specifier) {
-				return false, fmt.Errorf("%q: %s is not in package.json; run tidy and restart dev", specifier, name)
+			if _, ok := m.declared.DeclaredPackage(specifier); !ok && !importmap.Provided(m.declared.Udone.Plugins, specifier) {
+				return false, fmt.Errorf("%q: %s is not in package.json; run tidy and restart dev", specifier, importmap.PackageName(specifier))
 			}
 			missing = append(missing, specifier)
 		}
@@ -382,7 +387,7 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	if err := m.fetcher.Fetch(ctx, cacheDir, pkgDir, m.packages); err != nil {
 		return false, err
 	}
-	made, err := importmap.Make(ctx, m.c, m.production, m.appDir, pkgDir, m.packages, m.declared.Udone.Plugins)
+	made, err := importmap.Make(ctx, m.c, m.production, m.appDir, pkgDir, m.packages, m.declared.JSR(), m.declared.Udone.Plugins)
 	if err != nil {
 		return false, err
 	}

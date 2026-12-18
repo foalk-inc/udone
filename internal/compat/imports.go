@@ -29,6 +29,7 @@ import (
 	"sync/atomic"
 
 	"github.com/evanw/esbuild/pkg/api"
+	"github.com/foalk-inc/udone/internal/localpkg"
 )
 
 // HiddenAppPath reports whether a slash-separated path relative to the app
@@ -36,12 +37,16 @@ import (
 // udone and the tools before it, such as Vite and the package managers, read
 // to build the app.
 func HiddenAppPath(slashRel string) bool {
-	switch slashRel {
+	lower := strings.ToLower(slashRel)
+	switch lower {
 	case "package.json", "js.lock", "js.importmap.json", "tsconfig.json", "dist", "node_modules",
 		"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "deno.lock":
 		return true
 	}
-	if strings.HasPrefix(slashRel, "vite.config.") && !strings.Contains(slashRel, "/") {
+	if strings.HasPrefix(lower, "dist/") || strings.HasPrefix(lower, "node_modules/") {
+		return true
+	}
+	if strings.HasPrefix(lower, "vite.config.") && !strings.Contains(lower, "/") {
 		return true // vite.config.ts and the like
 	}
 	for _, part := range strings.Split(slashRel, "/") {
@@ -90,6 +95,9 @@ func IsTest(slashRel string) bool {
 // prints the module anew only where more than a specifier changes, as for
 // an asset, which becomes code. Either way the module means the same.
 func Rewrite(files *Resolver, file, code string, minify bool) (string, error) {
+	if files.localsErr != nil {
+		return "", files.localsErr
+	}
 	if rewritten, ok, err := rewriteInPlace(files, file, code, minify); ok {
 		return rewritten, err
 	}
@@ -110,7 +118,7 @@ func rewriteInPlace(files *Resolver, file, code string, minify bool) (rewritten 
 		return "", false, nil
 	}
 	appDir := files.appDir
-	dir := filepath.Dir(filepath.Join(appDir, filepath.FromSlash(file)))
+	dir := filepath.Dir(File(appDir, files.locals, file))
 	var out strings.Builder
 	last, changed, cssModules := 0, false, false
 	for _, ref := range refs {
@@ -125,7 +133,7 @@ func rewriteInPlace(files *Resolver, file, code string, minify bool) (rewritten 
 		if !known {
 			return "", false, nil
 		}
-		to, err := point(appDir, dir, args, ref.attributes, target, found)
+		to, err := point(files, file, args, ref.attributes, target, found)
 		if err != nil {
 			return "", true, err
 		}
@@ -165,37 +173,39 @@ type pointed struct {
 	cssModule bool   // a CSS module's
 }
 
-// point says what the import of args, from a module in dir, with
-// attributes or not, becomes, given what it resolves to: target, if found.
-// An import that a browser could not load is an error.
-func point(appDir, dir string, args api.OnResolveArgs, attributes bool, target string, found bool) (pointed, error) {
+// point says what the import of args, from the module named file, with
+// attributes or not, becomes, given what files resolves it to: target, if
+// found. An import that a browser could not load is an error.
+func point(files *Resolver, file string, args api.OnResolveArgs, attributes bool, target string, found bool) (pointed, error) {
+	appDir, locals := files.appDir, files.locals
+	_, local := localpkg.File(locals, file) // file is a local package's
 	asWritten := pointed{specifier: args.Path}
+	if local && FromRoot(args.Path) {
+		return asWritten, RootOfApp(args.Path)
+	}
 	if !found {
 		if args.Namespace == "file" && (args.Path == "." || args.Path == ".." || strings.HasPrefix(args.Path, "./") || strings.HasPrefix(args.Path, "../")) {
-			if _, err := os.Stat(filepath.Join(args.ResolveDir, filepath.FromSlash(args.Path))); err == nil {
+			joined := filepath.Join(args.ResolveDir, filepath.FromSlash(args.Path))
+			if local && moduleExists(joined) {
+				return asWritten, OutsidePackage(args.Path)
+			}
+			if outsideSrcFallback(appDir, joined) {
 				return asWritten, fmt.Errorf("imports %q, which is outside src: only what is under src is served", args.Path)
 			}
 		}
 		return asWritten, nil
 	}
-	rel, err := filepath.Rel(dir, target)
-	if err != nil {
-		return asWritten, err
-	}
-	inApp, err := filepath.Rel(appDir, target)
-	if err != nil {
-		return asWritten, err
-	}
-	if !strings.HasPrefix(filepath.ToSlash(inApp), "src/") {
+	// The URL of the target relative to the module's, as dev serves them
+	// both.
+	name, _ := Name(appDir, locals, target) // files gives only those
+	_, toLocal := localpkg.File(locals, name)
+	if !toLocal && !strings.HasPrefix(name, "src/") {
 		return asWritten, fmt.Errorf("imports %q, which is outside src: only what is under src is served", args.Path)
 	}
-	if IsTest(filepath.ToSlash(inApp)) {
+	if IsTest(name) && !IsTest(file) { // a test may import a helper named as one
 		return asWritten, fmt.Errorf("imports %q, which is a test: tests are not part of the app", args.Path)
 	}
-	specifier := filepath.ToSlash(rel)
-	if !strings.HasPrefix(specifier, "../") {
-		specifier = "./" + specifier
-	}
+	specifier := relativeURL(path.Dir(file), name)
 	switch ext := path.Ext(specifier); {
 	case IsAsset(specifier) && !attributes:
 		return pointed{specifier: specifier, asset: true}, nil
@@ -211,7 +221,7 @@ func point(appDir, dir string, args api.OnResolveArgs, attributes bool, target s
 // module anew.
 func rewriteBuild(files *Resolver, file, code string, minify bool) (string, error) {
 	appDir := files.appDir
-	dir := filepath.Dir(filepath.Join(appDir, filepath.FromSlash(file)))
+	dir := filepath.Dir(File(appDir, files.locals, file))
 	tsconfig := Tsconfig(appDir)
 	var changed atomic.Bool    // whether an import is rewritten
 	var cssModules atomic.Bool // whether a CSS module is imported
@@ -231,7 +241,7 @@ func rewriteBuild(files *Resolver, file, code string, minify bool) (string, erro
 					return api.OnResolveResult{}, nil
 				}
 				target, found := resolve(args)
-				to, err := point(appDir, dir, args, len(args.With) > 0, target, found)
+				to, err := point(files, file, args, len(args.With) > 0, target, found)
 				switch {
 				case err != nil:
 					return api.OnResolveResult{Path: args.Path, External: true}, err
@@ -270,6 +280,80 @@ func rewriteBuild(files *Resolver, file, code string, minify bool) (string, erro
 		}
 	}
 	return string(result.OutputFiles[0].Contents), nil
+}
+
+func outsideSrcFallback(appDir, joined string) bool {
+	realApp, err := filepath.EvalSymlinks(appDir)
+	if err != nil {
+		realApp = appDir
+	}
+	realInSrc := func(p string) bool {
+		realP, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			return false
+		}
+		rel, err := filepath.Rel(realApp, realP)
+		if err != nil || !filepath.IsLocal(rel) {
+			return false
+		}
+		slash := filepath.ToSlash(rel)
+		if slices.Contains(strings.Split(slash, "/"), "node_modules") {
+			return false
+		}
+		return slash == "src" || strings.HasPrefix(slash, "src/")
+	}
+	if info, err := os.Stat(joined); err == nil {
+		return !info.IsDir() || !realInSrc(joined)
+	}
+	for _, ext := range moduleExts {
+		if info, err := os.Stat(joined + ext); err == nil && !info.IsDir() && !realInSrc(joined+ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// moduleExists reports whether joined, or joined with one of moduleExts, is
+// a file.
+func moduleExists(joined string) bool {
+	for _, ext := range append([]string{""}, moduleExts...) {
+		if info, err := os.Stat(joined + ext); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// relativeURL is the URL of the file named target relative to the
+// directory dir, both as Name gives them.
+func relativeURL(dir, target string) string {
+	rel, err := filepath.Rel(filepath.FromSlash(dir), filepath.FromSlash(target))
+	if err != nil {
+		return target // both are relative to the app, so Rel does not fail
+	}
+	if rel = filepath.ToSlash(rel); !strings.HasPrefix(rel, "../") {
+		rel = "./" + rel
+	}
+	return rel
+}
+
+// FromRoot reports whether specifier starts at the app's root, as /src/x.ts
+// and @/x do.
+func FromRoot(specifier string) bool {
+	return strings.HasPrefix(specifier, "@/") || strings.HasPrefix(specifier, "/") && !strings.HasPrefix(specifier, "//")
+}
+
+// RootOfApp is the error of a local package's module that imports
+// specifier, which starts at the app's root: the package does not know the
+// app that imports it.
+func RootOfApp(specifier string) error {
+	return fmt.Errorf("imports %q, which starts at the app's root: a local package does not know the app that imports it, so it imports its own files relatively", specifier)
+}
+
+// OutsidePackage is the error of a local package's module that imports
+// specifier, a file outside the package.
+func OutsidePackage(specifier string) error {
+	return fmt.Errorf("imports %q, which is outside its package: a local package imports its own files, and other packages by their names", specifier)
 }
 
 // bare reports whether specifier names a package, as it does unless a

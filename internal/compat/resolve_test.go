@@ -188,3 +188,58 @@ func TestResolver_SelfReferencingOnlyByItsName(t *testing.T) {
 		assert.False(t, ok, "%s: %s", path, got)
 	}
 }
+
+// An app imports a local package by its name, or a subpath it exports, as
+// tsconfig.json's paths map them: a name the package's only starts is
+// another package's. A local package reaches only its own files, and other
+// local packages by their names.
+func TestResolver_LocalPackages(t *testing.T) {
+	app := localApp(t)
+	packages := filepath.Join(filepath.Dir(app), "packages")
+	tests := map[string]struct {
+		from string // the importing module's folder, as a path on disk
+		path string
+		want string // a path on disk, "" for none
+	}{
+		"by its name":                        {path: "@acme/client", want: filepath.Join(packages, "client", "mod.ts")},
+		"a subpath it exports":               {path: "@acme/client/http", want: filepath.Join(packages, "client", "http.ts")},
+		"a name it only starts":              {path: "@acme/clientele"},
+		"its own file":                       {from: filepath.Join(packages, "client"), path: "./state/a", want: filepath.Join(packages, "client", "state", "a.ts")},
+		"another local package, by its name": {from: filepath.Join(packages, "client"), path: "@acme/api", want: filepath.Join(packages, "api", "mod.ts")},
+		"another local package, by its path": {from: filepath.Join(packages, "client"), path: "../api/mod.ts"},
+		"the app's root":                     {from: filepath.Join(packages, "client"), path: "/src/main.tsx"},
+		"a file of the app":                  {from: filepath.Join(packages, "client"), path: "../../app/src/main.tsx"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if tt.from == "" {
+				tt.from = filepath.Join(app, "src")
+			}
+
+			got, ok, known := NewResolver(app).resolve(nil, api.OnResolveArgs{
+				Path: tt.path, ResolveDir: tt.from, Namespace: "file", Kind: api.ResolveJSImportStatement,
+			})
+
+			require.True(t, known, "left to esbuild")
+			if tt.want == "" {
+				assert.False(t, ok, got)
+				return
+			}
+			require.True(t, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// A name that starts with a local package's, but that the package does not
+// export, is left to esbuild, which may find it, as through a link in
+// node_modules.
+func TestResolver_LocalPackages_NotExported(t *testing.T) {
+	app := localApp(t)
+
+	_, _, known := NewResolver(app).resolve(nil, api.OnResolveArgs{
+		Path: "@acme/client/state/a", ResolveDir: filepath.Join(app, "src"), Namespace: "file", Kind: api.ResolveJSImportStatement,
+	})
+
+	assert.False(t, known)
+}

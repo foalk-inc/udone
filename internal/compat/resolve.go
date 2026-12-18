@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/evanw/esbuild/pkg/api"
+	"github.com/foalk-inc/udone/internal/localpkg"
 )
 
 // probe marks a resolution that Resolver asked esbuild for, so that the
@@ -38,19 +39,23 @@ var rewrittenExts = map[string][]string{
 	".cjs": {".cts"},
 }
 
-// Resolver finds the file of the app an import of the app's modules means:
-// one relative to the module, or one Paths maps, such as from the app's root
-// (/src/...) or from src (@/...), as TypeScript's "bundler" resolution does: the file as named,
-// then with each of the extensions, then the .ts that a .js stands for, then
-// a folder's index file. It reports false for a package, a URL, and what
-// resolves to nothing, or to a file outside the app or in node_modules.
+// Resolver finds the file of the app, or of one of its local packages, an
+// import of the app's modules means: one relative to the module, or one
+// Paths maps, such as from the app's root (/src/...), from src (@/...), or
+// by a local package's name, as TypeScript's "bundler" resolution does: the
+// file as named, then with each of the extensions, then the .ts that a .js
+// stands for, then a folder's index file. It reports false for a package of
+// npm, a URL, and what resolves to nothing, or to a file outside the app and
+// its local packages, or in node_modules. A local package reaches only its
+// own files, and other local packages by their names: any other file it
+// imports resolves to nothing.
 //
 // The name of a file must match its listing exactly, case included, as a
 // browser asks a host that tells cases apart.
 //
-// A link is the file it links to, which must be in the app, and so is a
-// file below a linked folder: Resolver returns where it really is, below
-// the app's directory, as esbuild does.
+// A link is the file it links to, which must be in the app (or the local
+// package), and so is a file below a linked folder: Resolver returns where
+// it really is, below the app's directory, as esbuild does.
 //
 // Resolver lists each folder once, and reads the kind of each entry from
 // the listing, without asking the file system about each one. A Resolver
@@ -61,8 +66,11 @@ var rewrittenExts = map[string][]string{
 // its "exports", and a folder with a package.json, which may name its main
 // file.
 type Resolver struct {
-	appDir, realApp string
-	paths           map[string][]string // Paths
+	appDir    string
+	paths     map[string][]string // Paths
+	locals    []localpkg.Package
+	localsErr error             // from reading locals: Rewrite's to report
+	roots     map[string]string // the real path of the app's folder, and of each local package's, by its path
 	// readDir is os.ReadDir.
 	readDir func(string) ([]fs.DirEntry, error)
 
@@ -89,15 +97,22 @@ type resolved struct {
 	ok   bool
 }
 
-// NewResolver makes a Resolver for the app at appDir.
+// NewResolver makes a Resolver for the app at appDir, which it names as
+// Real does.
 func NewResolver(appDir string) *Resolver {
-	appDir = filepath.Clean(appDir)
-	realApp, err := filepath.EvalSymlinks(appDir)
-	if err != nil {
-		realApp = appDir
+	appDir = Real(filepath.Clean(appDir))
+	locals, err := localpkg.Read(appDir) // none: Paths has none to resolve to
+	roots := map[string]string{appDir: appDir}
+	for _, p := range locals {
+		roots[p.Dir] = p.Dir
+	}
+	for dir := range roots {
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			roots[dir] = real
+		}
 	}
 	return &Resolver{
-		appDir: appDir, realApp: realApp, paths: Paths(appDir), readDir: os.ReadDir,
+		appDir: appDir, paths: Paths(appDir), locals: locals, localsErr: err, roots: roots, readDir: os.ReadDir,
 		dirs: map[string]*listing{}, reals: map[string]string{}, selves: map[string]selfName{}, asked: map[esbuildKey]resolved{},
 	}
 }
@@ -141,30 +156,49 @@ func (r *Resolver) resolve(b *api.PluginBuild, args api.OnResolveArgs) (file str
 			return "", false, true
 		}
 	}
-	if strings.HasPrefix(p, "#") || bare(p) && r.selfReferencing(args.ResolveDir, p) {
+	if strings.HasPrefix(p, "#") || bare(p) && (r.selfReferencing(args.ResolveDir, p) || r.localName(p)) {
 		return r.esbuild(b, args)
 	}
 	return "", false, true // a package, or a URL
 }
 
+// localName reports whether p, a bare specifier, starts with the name of a
+// local package: one that names no path the package exports, which esbuild
+// may still find, as through a link in node_modules.
+func (r *Resolver) localName(p string) bool {
+	return slices.ContainsFunc(r.locals, func(l localpkg.Package) bool {
+		return p == l.Name || strings.HasPrefix(p, l.Name+"/")
+	})
+}
+
 // match is where p leads through Paths, as tsconfig.json's paths: the
-// targets of the pattern that p starts with the part before * of. Each of
-// Paths' patterns is a prefix and *, and no prefix starts another, so at
-// most one matches.
+// targets of the pattern p is, if one without * is; or else of the pattern
+// with * whose part before the * is the longest that p starts with, and
+// whose part after it p ends with.
 func (r *Resolver) match(p string) ([]string, bool) {
-	for pattern, targets := range r.paths {
-		prefix, _, _ := strings.Cut(pattern, "*")
-		matched, ok := strings.CutPrefix(p, prefix)
-		if !ok {
+	best, matched, longest := "", "", -1
+	for pattern := range r.paths {
+		prefix, suffix, wild := strings.Cut(pattern, "*")
+		if !wild {
+			if p == pattern {
+				best, matched = pattern, ""
+				break
+			}
 			continue
 		}
-		found := make([]string, len(targets))
-		for i, target := range targets {
-			found[i] = filepath.Clean(filepath.FromSlash(strings.Replace(target, "*", matched, 1)))
+		if len(prefix) > longest && len(p) >= len(prefix)+len(suffix) && strings.HasPrefix(p, prefix) && strings.HasSuffix(p, suffix) {
+			best, matched, longest = pattern, p[len(prefix):len(p)-len(suffix)], len(prefix)
 		}
-		return found, true
 	}
-	return nil, false
+	targets, ok := r.paths[best]
+	if !ok {
+		return nil, false
+	}
+	found := make([]string, len(targets))
+	for i, target := range targets {
+		found[i] = filepath.Clean(filepath.FromSlash(strings.Replace(target, "*", matched, 1)))
+	}
+	return found, true
 }
 
 // load finds the file or folder base names, for the import of args.
@@ -175,7 +209,7 @@ func (r *Resolver) load(b *api.PluginBuild, args api.OnResolveArgs, base string)
 	folder := p == "." || p == ".." || strings.HasSuffix(p, "/") || strings.HasSuffix(p, "/.") || strings.HasSuffix(p, "/..")
 	if !folder {
 		if file, ok := r.loadFile(base); ok {
-			file, ok = r.inApp(file)
+			file, ok = r.own(args, file)
 			return file, ok, true
 		}
 	}
@@ -188,7 +222,7 @@ func (r *Resolver) load(b *api.PluginBuild, args api.OnResolveArgs, base string)
 	}
 	for _, ext := range extensionOrder {
 		if r.isFile(base, "index"+ext) {
-			file, ok = r.inApp(filepath.Join(base, "index"+ext))
+			file, ok = r.own(args, filepath.Join(base, "index"+ext))
 			return file, ok, true
 		}
 	}
@@ -252,10 +286,38 @@ func (r *Resolver) isFile(dir, name string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// inApp is file, where it really is, if that is in the app, not in
-// node_modules, and file's path does not leave the app either.
-func (r *Resolver) inApp(file string) (string, bool) {
-	rel, err := filepath.Rel(r.appDir, file)
+// own is file, where it really is, if the import of args may load it: see
+// reachable and within.
+func (r *Resolver) own(args api.OnResolveArgs, file string) (string, bool) {
+	if !reachable(r.locals, args, file) {
+		return "", false
+	}
+	root := r.appDir
+	if p, _, ok := localpkg.Holding(r.locals, file); ok {
+		root = p.Dir
+	}
+	return r.within(root, file)
+}
+
+// reachable reports whether the import of args may load file: an import
+// of the app may load any file of the app, and a local package's by that
+// package's name; one of a local package only its own files, and another
+// local package's by that package's name.
+func reachable(packages []localpkg.Package, args api.OnResolveArgs, file string) bool {
+	from, _, ok := localpkg.Holding(packages, args.ResolveDir)
+	if !ok {
+		_, _, toLocal := localpkg.Holding(packages, file)
+		return !toLocal || bare(args.Path)
+	}
+	to, _, ok := localpkg.Holding(packages, file)
+	return ok && (to.Name == from.Name || bare(args.Path))
+}
+
+// within is file, where it really is, if that is below root, the app's
+// folder or a local package's, not in node_modules, and file's path does
+// not leave root either.
+func (r *Resolver) within(root, file string) (string, bool) {
+	rel, err := filepath.Rel(root, file)
 	if err != nil || !filepath.IsLocal(rel) || inNodeModules(rel) {
 		return "", false
 	}
@@ -270,19 +332,19 @@ func (r *Resolver) inApp(file string) (string, bool) {
 	} else if realFile, err = filepath.EvalSymlinks(file); err != nil {
 		return "", false
 	}
-	realRel, err := filepath.Rel(r.realApp, realFile)
+	realRel, err := filepath.Rel(r.roots[root], realFile)
 	if err != nil || !filepath.IsLocal(realRel) || inNodeModules(realRel) {
 		return "", false
 	}
-	return filepath.Join(r.appDir, realRel), true
+	return filepath.Join(root, realRel), true
 }
 
-// realDir is where dir really is. A folder of the app that its parent's
-// listing has as a folder, not a link, is where its parent really is, so
-// that only links cost the file system a look.
+// realDir is where dir really is. A folder of the app, or of a local
+// package, that its parent's listing has as a folder, not a link, is where
+// its parent really is, so that only links cost the file system a look.
 func (r *Resolver) realDir(dir string) (string, error) {
-	if dir == r.appDir {
-		return r.realApp, nil
+	if real, ok := r.roots[dir]; ok {
+		return real, nil
 	}
 	r.mu.Lock()
 	real, ok := r.reals[dir]
@@ -292,7 +354,7 @@ func (r *Resolver) realDir(dir string) (string, error) {
 	}
 	parent, name := filepath.Dir(dir), filepath.Base(dir)
 	var err error
-	if rel, relErr := filepath.Rel(r.appDir, parent); relErr == nil && (rel == "." || filepath.IsLocal(rel)) && r.list(parent)[name].IsDir() {
+	if r.rooted(parent) && r.list(parent)[name].IsDir() {
 		real, err = r.realDir(parent)
 		real = filepath.Join(real, name)
 	} else {
@@ -305,6 +367,17 @@ func (r *Resolver) realDir(dir string) (string, error) {
 	r.reals[dir] = real
 	r.mu.Unlock()
 	return real, nil
+}
+
+// rooted reports whether dir is the app's folder or a local package's, or
+// below one.
+func (r *Resolver) rooted(dir string) bool {
+	for root := range r.roots {
+		if rel, err := filepath.Rel(root, dir); err == nil && (rel == "." || filepath.IsLocal(rel)) {
+			return true
+		}
+	}
+	return false
 }
 
 // selfReferencing reports whether specifier, a bare one, starts with the
@@ -373,7 +446,7 @@ func (r *Resolver) esbuild(b *api.PluginBuild, args api.OnResolveArgs) (file str
 		Kind: args.Kind, Importer: args.Importer, Namespace: args.Namespace, ResolveDir: args.ResolveDir, PluginData: probe{},
 	})
 	if len(found.Errors) == 0 && !found.External {
-		f.file, f.ok = r.inApp(found.Path)
+		f.file, f.ok = r.own(args, found.Path)
 	}
 	r.mu.Lock()
 	r.asked[k] = f

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -56,6 +57,24 @@ func TestSources_Run(t *testing.T) {
 			},
 			want: "index.html",
 		},
+		"edited env file": {
+			edit: func(tb testing.TB, src string) {
+				write(tb, filepath.Join(filepath.Dir(src), ".env"), "VITE_A=2")
+			},
+			want: ".env",
+		},
+		"new env file": {
+			edit: func(tb testing.TB, src string) {
+				write(tb, filepath.Join(filepath.Dir(src), ".env.development.local"), "VITE_A=3")
+			},
+			want: ".env.development.local",
+		},
+		"removed env file": {
+			edit: func(tb testing.TB, src string) {
+				require.NoError(tb, os.Remove(filepath.Join(filepath.Dir(src), ".env")))
+			},
+			want: ".env",
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -82,6 +101,7 @@ func TestSources_Run_IgnoredFiles(t *testing.T) {
 		// Files beside the page are not sources, whatever their extension.
 		write(t, filepath.Join(dir, "js.importmap.json"), "{}")
 		write(t, filepath.Join(dir, "config.js"), "export default {}")
+		write(t, filepath.Join(dir, ".env.production"), "VITE_A=4") // not read by dev
 		// Then one source, so that something is reported.
 		write(t, filepath.Join(src, "z.css"), "p {}")
 	})
@@ -104,23 +124,28 @@ func TestSources_Run_Polling(t *testing.T) {
 
 func TestSources_Run_Unreported(t *testing.T) {
 	tests := map[string]struct {
-		silent bool // the watches are accepted, but nothing is reported
-		want   bool
+		silent   bool // the watches are accepted, but nothing is reported
+		want     bool
+		interval time.Duration // between scans, from then on
 	}{
-		"notifications that arrive":       {silent: false, want: false},
-		"notifications that never arrive": {silent: true, want: true},
+		"notifications that arrive":       {silent: false, want: false, interval: pollSlow},
+		"notifications that never arrive": {silent: true, want: true, interval: pollFast},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			dir := testApp(t)
-			s := newSources(dir, os.DirFS(dir), slog.New(slog.DiscardHandler))
+			s := newSources(dir, nil, os.DirFS(dir), slog.New(slog.DiscardHandler))
 			require.NotNil(t, s.notify)
 			defer func() { assert.NoError(t, s.Close()) }()
 			if tt.silent {
-				// As on a network drive: still watched, as far as s knows.
-				for w := range s.watched {
-					require.NoError(t, s.notify.Remove(filepath.Join(dir, filepath.FromSlash(w))))
-				}
+				// As on a network drive: still watched, as far as s knows. A
+				// watcher with no watches, not Remove: on Windows, watching a
+				// directory makes the watch of the one above report it as
+				// written, and those reports still arrive after Remove.
+				require.NoError(t, s.notify.Close())
+				notify, err := fsnotify.NewWatcher()
+				require.NoError(t, err)
+				s.notify = notify
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
@@ -145,8 +170,11 @@ func TestSources_Run_Unreported(t *testing.T) {
 				got = true
 			case <-time.After(pollSlow + 500*time.Millisecond): // a scan came and went
 			}
+			cancel()
+			<-done
 
 			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.interval, s.interval())
 		})
 	}
 }
@@ -218,7 +246,7 @@ func testApp(tb testing.TB) string {
 	tb.Helper()
 	dir := tb.TempDir()
 	old := time.Now().Add(-time.Hour)
-	for _, name := range []string{"index.html", "src/a.css", "src/A.tsx", "src/deep/d.js"} {
+	for _, name := range []string{"index.html", ".env", "src/a.css", "src/A.tsx", "src/deep/d.js"} {
 		file := filepath.Join(dir, filepath.FromSlash(name))
 		require.NoError(tb, os.MkdirAll(filepath.Dir(file), 0o755))
 		write(tb, file, "old")
@@ -236,7 +264,7 @@ func write(tb testing.TB, file, content string) {
 // returns the first source reported and how long after the edit it was.
 func watchFor(tb testing.TB, dir string, edit func()) (string, time.Duration) {
 	tb.Helper()
-	s := newSources(dir, os.DirFS(dir), slog.New(slog.DiscardHandler))
+	s := newSources(dir, nil, os.DirFS(dir), slog.New(slog.DiscardHandler))
 	require.NotNil(tb, s.notify)
 	defer func() { assert.NoError(tb, s.Close()) }()
 	return runFor(tb, s, edit)
@@ -266,4 +294,65 @@ func runFor(tb testing.TB, s *sources, edit func()) (string, time.Duration) {
 		tb.Fatal("no change reported")
 		return "", 0
 	}
+}
+
+func TestSources_Run_Globbed(t *testing.T) {
+	tests := map[string]struct {
+		change func(t *testing.T, dir string)
+		want   string
+	}{
+		"a matched file changes": {
+			change: func(t *testing.T, dir string) {
+				write(t, filepath.Join(dir, "content", "posts", "a.md"), "# A, again\n")
+			},
+			want: "content/posts/a.md",
+		},
+		"a file comes that the glob matches": {
+			change: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "content", "posts", "b.md"), "# B\n") },
+			want:   "content/posts/b.md",
+		},
+		"a matched file goes": {
+			change: func(t *testing.T, dir string) {
+				require.NoError(t, os.Remove(filepath.Join(dir, "content", "posts", "a.md")))
+			},
+			want: "content/posts/a.md",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := testApp(t)
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, "content", "posts"), 0o755))
+			write(t, filepath.Join(dir, "content", "posts", "a.md"), "# A\n")
+			// Polling only, so that the test does not wait on notifications.
+			s := &sources{dir: dir, fsys: os.DirFS(dir), log: slog.New(slog.DiscardHandler), modified: map[string]stamp{}, watched: map[string]bool{},
+				globs: func() []string { return []string{"content/posts/*.md"} }}
+			s.scan(nil)
+
+			got, _ := runFor(t, s, func() { tt.change(t, dir) })
+
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestSources_ScanGlobs_Skips(t *testing.T) {
+	dir := testApp(t)
+	for _, d := range []string{"node_modules/pkg", ".git/objects", "dist", "docs"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, filepath.FromSlash(d)), 0o755))
+	}
+	write(t, filepath.Join(dir, "docs", "a.md"), "# A\n")
+	write(t, filepath.Join(dir, "node_modules", "pkg", "b.md"), "# B\n")
+	s := newSources(dir, nil, os.DirFS(dir), slog.New(slog.DiscardHandler))
+	defer func() { assert.NoError(t, s.Close()) }()
+	s.globs = func() []string { return []string{"**/*.md"} } // a walk from the app's root
+
+	s.scan(nil)
+
+	assert.True(t, s.watched["docs"], "a folder the glob may match is watched")
+	for _, d := range []string{"node_modules", "node_modules/pkg", ".git", "dist"} {
+		assert.False(t, s.watched[d], d+" is never matched, so never watched")
+	}
+	assert.Contains(t, s.modified, "docs/a.md")
+	assert.NotContains(t, s.modified, "node_modules/pkg/b.md")
+	assert.False(t, s.globDir("node_modules/pkg/c.md"), "a file coming under node_modules is not one a glob matches")
 }
