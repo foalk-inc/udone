@@ -6,10 +6,15 @@ import (
 	"log/slog"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/localpkg"
+	"github.com/foalk-inc/udone/internal/viteenv"
+	"github.com/foalk-inc/udone/internal/viteglob"
 	"github.com/fsnotify/fsnotify"
 )
 
@@ -18,25 +23,31 @@ const (
 	// it sees the rest of a save that the file named was looked at too early
 	// for, such as the write after a truncate.
 	settle = 5 * time.Millisecond
-	// pollFast is the interval when notifications cannot be had at all.
+	// pollFast is the interval when notifications cannot be had, or do not
+	// arrive.
 	pollFast = 100 * time.Millisecond
 	// pollSlow still scans with notifications, for file systems that accept
 	// a watch but never report (network drives, some container mounts).
 	pollSlow = time.Second
 )
 
-// sources follows the source files under src/ of an app, and its index.html,
-// which Tailwind reads for classes too. It keeps the modification time and
-// size of each, and the directories it has asked the system to watch.
+// sources follows the source files under src/ of an app, its index.html,
+// which Tailwind reads for classes too, the env files dev reads for the
+// vite-env plugin, and the source files of its local packages. It keeps the
+// modification time and size of each, and the directories it has asked the
+// system to watch.
 type sources struct {
-	dir  string // the app on disk, for the watches
-	fsys fs.FS  // the same app, for reading
-	log  *slog.Logger
+	dir    string             // the app on disk, for the watches
+	locals []localpkg.Package // its local packages, for the watches
+	fsys   fs.FS              // the same app, as appFS has it, for reading
+	log    *slog.Logger
 
 	modified map[string]stamp
 	notify   *fsnotify.Watcher // nil: polling only
 	watched  map[string]bool   // directories under watch, by slash name
+	globs    func() []string   // the patterns of the modules' import.meta.glob calls; nil for none
 	failed   bool              // a directory could not be watched in the last scan
+	silent   bool              // a scan found a change no notification reported
 	warned   bool
 	// onEvent, if not nil, is called with the slash name of what each
 	// notification names, source or not, and with "" when notifications
@@ -44,10 +55,11 @@ type sources struct {
 	onEvent func(name string)
 }
 
-// newSources records the sources of the app in dir as they are now, so that
-// run reports only what changes afterwards. The caller closes it.
-func newSources(dir string, fsys fs.FS, log *slog.Logger) *sources {
-	s := &sources{dir: dir, fsys: fsys, log: log, modified: map[string]stamp{}, watched: map[string]bool{}}
+// newSources records the sources of the app in dir, with its local packages,
+// as they are now, so that run reports only what changes afterwards. The
+// caller closes it.
+func newSources(dir string, locals []localpkg.Package, fsys fs.FS, log *slog.Logger) *sources {
+	s := &sources{dir: dir, locals: locals, fsys: fsys, log: log, modified: map[string]stamp{}, watched: map[string]bool{}}
 	notify, err := fsnotify.NewWatcher()
 	if err != nil {
 		log.Warn("watch: no file notifications, polling", "err", err)
@@ -116,6 +128,26 @@ func (s *sources) run(ctx context.Context, changed func(name string), polling fu
 		case <-due:
 		case <-poll.C:
 			periodic = true
+			// A notification ready as the timer fires is no change it missed:
+			// select picks either at random.
+			for ready := true; ready; {
+				select {
+				case e, ok := <-events:
+					if !ok {
+						events, ready = nil, false
+						continue
+					}
+					heard = true
+					if s.onEvent != nil {
+						s.onEvent(s.name(e.Name))
+					}
+					if s.event(e) {
+						s.look(e.Name, changed)
+					}
+				default:
+					ready = false
+				}
+			}
 		}
 		due = nil
 		// A scan between notifications that finds a change found one they
@@ -125,6 +157,9 @@ func (s *sources) run(ctx context.Context, changed func(name string), polling fu
 			missed = periodic && !heard
 			changed(name)
 		})
+		if missed {
+			s.silent = true // for good: they do not arrive here, as on WSL's /mnt/c
+		}
 		if missed || s.failed {
 			polling()
 		}
@@ -140,7 +175,7 @@ func (s *sources) notified() bool {
 }
 
 func (s *sources) interval() time.Duration {
-	if s.notify == nil || s.failed {
+	if s.notify == nil || s.failed || s.silent {
 		return pollFast
 	}
 	return pollSlow
@@ -157,28 +192,38 @@ func (s *sources) event(e fsnotify.Event) bool {
 				delete(s.watched, w)
 			}
 		}
-		if tracked(name) || name == "src" || strings.HasPrefix(name, "src/") {
+		if tracked(name) || s.globbed(name) || inSources(name) {
 			return true
 		}
 	}
 	// Create may be a new directory, whose files only a scan finds.
-	return tracked(name) || e.Has(fsnotify.Create) && (name == "src" || strings.HasPrefix(name, "src/"))
+	return tracked(name) || s.globbed(name) || e.Has(fsnotify.Create) && (inSources(name) || s.globDir(name))
 }
 
-// name is the slash name in the app of file, a path on disk.
+// inSources tells whether the file named name is src, or a local package's
+// directory, or below either.
+func inSources(name string) bool {
+	return name == "src" || strings.HasPrefix(name, "src/") || isLocal(name)
+}
+
+// name is the slash name in the app of file, a path on disk, as compat.Name
+// gives it, or empty if it has none.
 func (s *sources) name(file string) string {
-	rel, err := filepath.Rel(s.dir, file)
-	if err != nil {
-		return ""
-	}
-	return filepath.ToSlash(rel)
+	name, _ := compat.Name(s.dir, s.locals, file)
+	return name
 }
 
-// tracked tells whether the file named name is index.html or a source under
-// src. The app's directory is watched for index.html, so it reports the other
-// files there too, such as js.importmap.json, which dev writes itself.
+// tracked tells whether the file named name is index.html, an env file or a
+// source under src or of a local package. The app's directory is watched for those beside src, so
+// it reports the other files there too, such as js.importmap.json, which dev
+// writes itself.
 func tracked(name string) bool {
-	return name == "index.html" || strings.HasPrefix(name, "src/") && source(name)
+	return name == "index.html" || envFile(name) || (strings.HasPrefix(name, "src/") || isLocal(name)) && source(name)
+}
+
+// envFile tells whether name is one of the env files dev reads.
+func envFile(name string) bool {
+	return slices.Contains(viteenv.Files("development"), name)
 }
 
 // source tells whether a file is one the app is built from. Editors save
@@ -193,7 +238,7 @@ func source(name string) bool {
 // it may be half saved, truncated and not yet written.
 func (s *sources) look(file string, changed func(name string)) {
 	name := s.name(file)
-	if !tracked(name) {
+	if !tracked(name) && !s.globbed(name) {
 		return
 	}
 	info, err := fs.Stat(s.fsys, name)
@@ -225,20 +270,52 @@ func (s *sources) record(name string, info fs.FileInfo, changed func(name string
 }
 
 // scan walks src/, watches any directory not yet watched, and calls changed,
-// if not nil, for index.html and each source whose stamp differs from the last.
+// if not nil, for index.html, each env file and each source whose stamp
+// differs from the last, and for each env file and source that went.
 func (s *sources) scan(changed func(name string)) {
 	s.failed = false
 	s.watch(".")
 	if info, err := fs.Stat(s.fsys, "index.html"); err == nil && !info.IsDir() {
 		s.record("index.html", info, changed)
 	}
+	for _, name := range viteenv.Files("development") {
+		if info, err := fs.Stat(s.fsys, name); err == nil && !info.IsDir() {
+			s.record(name, info, changed)
+		} else if _, ok := s.modified[name]; ok {
+			delete(s.modified, name)
+			if changed != nil {
+				changed(name)
+			}
+		}
+	}
 	seen := map[string]bool{}
-	err := fs.WalkDir(s.fsys, "src", func(name string, entry fs.DirEntry, err error) error {
+	roots := []string{"src"}
+	for _, p := range s.locals {
+		roots = append(roots, localpkg.Prefix+p.Name)
+	}
+	for _, root := range roots {
+		s.walk(root, seen, changed)
+	}
+	s.scanGlobs(seen, changed)
+	for name := range s.modified {
+		if (inSources(name) || s.globbed(name)) && !seen[name] {
+			delete(s.modified, name)
+			if changed != nil {
+				changed(name)
+			}
+		}
+	}
+}
+
+// walk is scan of the sources below root, src or a local package's
+// directory: it adds the name of each to seen.
+func (s *sources) walk(root string, seen map[string]bool, changed func(name string)) {
+	err := fs.WalkDir(s.fsys, root, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			s.log.Debug("watch", "err", err)
 			return nil
 		}
-		if name != "src" && strings.HasPrefix(entry.Name(), ".") {
+		if name != root && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "node_modules") {
 			if entry.IsDir() {
 				return filepath.SkipDir
 			}
@@ -263,13 +340,63 @@ func (s *sources) scan(changed func(name string)) {
 	if err != nil {
 		s.log.Debug("watch", "err", err) // editors briefly rename files
 	}
-	for name := range s.modified {
-		if strings.HasPrefix(name, "src/") && !seen[name] {
-			delete(s.modified, name)
-			if changed != nil {
-				changed(name)
-			}
+}
+
+// globbed tells whether a module's import.meta.glob matches the file named name.
+func (s *sources) globbed(name string) bool {
+	return s.globs != nil && viteglob.Matches(s.globs(), name)
+}
+
+// globDir tells whether name is a directory where a glob's walk starts, or
+// below one, where files the glob matches may come.
+func (s *sources) globDir(name string) bool {
+	if s.globs == nil {
+		return false
+	}
+	for _, seg := range strings.Split(name, "/") {
+		if viteglob.Skipped(seg) {
+			return false
 		}
+	}
+	for _, d := range viteglob.Roots(s.globs()) {
+		if d == "." || name == d || strings.HasPrefix(name, d+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// scanGlobs records the files the modules' globs match, wherever they are in
+// the app, adds them to seen, and watches the directories their walks start in.
+func (s *sources) scanGlobs(seen map[string]bool, changed func(name string)) {
+	if s.globs == nil {
+		return
+	}
+	patterns := s.globs()
+	files, err := viteglob.Match(s.fsys, patterns)
+	if err != nil {
+		s.log.Debug("watch", "err", err)
+		return
+	}
+	for _, d := range viteglob.Roots(patterns) {
+		_ = fs.WalkDir(s.fsys, d, func(name string, entry fs.DirEntry, err error) error {
+			if err != nil || !entry.IsDir() {
+				return nil // not actionable: a directory that cannot be read has nothing to watch
+			}
+			if name != d && viteglob.Skipped(entry.Name()) {
+				return fs.SkipDir // as the globs never match there: no watches on node_modules or .git
+			}
+			s.watch(name)
+			return nil
+		})
+	}
+	for _, name := range files {
+		info, err := fs.Stat(s.fsys, name)
+		if err != nil {
+			continue
+		}
+		seen[name] = true
+		s.record(name, info, changed)
 	}
 }
 
@@ -277,7 +404,7 @@ func (s *sources) watch(name string) {
 	if s.notify == nil || s.watched[name] {
 		return
 	}
-	if err := s.notify.Add(filepath.Join(s.dir, filepath.FromSlash(name))); err != nil {
+	if err := s.notify.Add(compat.File(s.dir, s.locals, name)); err != nil {
 		if !s.warned {
 			s.log.Warn("watch: no file notifications here, polling", "dir", name, "err", err)
 		}

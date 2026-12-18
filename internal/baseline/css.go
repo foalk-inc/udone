@@ -58,7 +58,7 @@ func (d *Data) cssUses(file string, doc []byte, lines []int, start, end int, dec
 	for i := range toks {
 		toks[i].pos += start
 	}
-	p := cssParser{data: d, file: file, src: doc, lines: lines, toks: toks, tailwind: tailwind}
+	p := cssParser{data: d, file: file, src: doc, lines: lines, toks: toks, tailwind: tailwind, guarded: map[string]int{}}
 	p.block(!declarations, "")
 	return p.uses
 }
@@ -157,6 +157,9 @@ type cssParser struct {
 	// inStyle is whether what is read is in a style rule's block, where a
 	// rule is nested, & or not.
 	inStyle bool
+	// guarded counts, by key, the @supports around what is read that test
+	// it: a use of a key with a count is guarded.
+	guarded map[string]int
 }
 
 // tailwindAtRules are Tailwind 4's own. CSS has an @apply of its own too, a
@@ -227,8 +230,20 @@ func (p *cssParser) atRule() {
 		return
 	}
 	p.use(t, "css.at-rules."+name)
+	if p.inStyle && conditional[name] {
+		// In a style rule, as .a { @media (…) { … } }, it is nested: a
+		// browser without nesting drops it.
+		p.use(t, "css.selectors.nesting")
+	}
 	if name == "supports" {
+		tested := p.supported()
+		for _, key := range tested {
+			p.guarded[key]++
+		}
 		p.skipPrelude()
+		for _, key := range tested {
+			p.guarded[key]--
+		}
 		return
 	}
 	p.i++
@@ -286,6 +301,59 @@ func (p *cssParser) atRule() {
 		}
 		p.i++
 	}
+}
+
+// supported are the keys that the condition of the @supports at p.i tests,
+// such as css.properties.display and css.properties.display.grid for
+// (display: grid), or css.selectors.has for selector(:has(a)), but for
+// those it tests under not.
+func (p *cssParser) supported() []string {
+	end := p.i + 1
+	for end < len(p.toks) && p.toks[end].kind != tokLeftBrace && p.toks[end].kind != tokSemicolon {
+		end++
+	}
+	cond := p.toks[p.i+1 : end]
+	q := cssParser{data: p.data, file: p.file, src: p.src, lines: p.lines}
+	for i := 0; i < len(cond); i++ {
+		t := cond[i]
+		switch {
+		case t.kind == tokIdent && t.value == "not" && i+1 < len(cond):
+			i = closing(cond, i+1)
+		case t.kind == tokFunction && t.value == "selector":
+			close := closing(cond, i)
+			q.toks, q.i = cond[i+1:close], 0
+			q.rule()
+			i = close
+		case t.kind == tokOpen && i+2 < len(cond) && cond[i+1].kind == tokIdent && cond[i+2].kind == tokColon:
+			close := closing(cond, i)
+			q.toks, q.i = cond[i+1:close], 0
+			q.declaration("")
+			i = close
+		}
+	}
+	keys := make([]string, len(q.uses))
+	for i, u := range q.uses {
+		keys[i] = u.Key
+	}
+	return keys
+}
+
+// closing is the index in toks of what closes the group or function that
+// opens at toks[open], or the last index when nothing does.
+func closing(toks []token, open int) int {
+	depth := 0
+	for i := open; i < len(toks); i++ {
+		switch toks[i].kind {
+		case tokOpen, tokFunction:
+			depth++
+		case tokClose:
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return len(toks) - 1
 }
 
 // skipPrelude passes over an at-rule's prelude, then reads its block, if any,
@@ -499,7 +567,7 @@ func (p *cssParser) use(t token, key string) {
 		return
 	}
 	line, col := position(p.src, p.lines, t.pos)
-	p.uses = append(p.uses, Use{File: p.file, Line: line, Col: col, Status: s})
+	p.uses = append(p.uses, Use{File: p.file, Line: line, Col: col, Guarded: p.guarded[key] > 0, Status: s})
 }
 
 // position is the line and column of offset in src, whose lines start at

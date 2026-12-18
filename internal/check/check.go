@@ -8,7 +8,9 @@ package check
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -20,7 +22,9 @@ import (
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/tailwind"
+	"github.com/foalk-inc/udone/internal/testapi"
 	"github.com/foalk-inc/udone/internal/viteenv"
+	"github.com/foalk-inc/udone/internal/viteglob"
 
 	"github.com/foalk-inc/udone/internal/tsgo/ast"
 	"github.com/foalk-inc/udone/internal/tsgo/bundled"
@@ -30,7 +34,6 @@ import (
 	"github.com/foalk-inc/udone/internal/tsgo/locale"
 	"github.com/foalk-inc/udone/internal/tsgo/scanner"
 	"github.com/foalk-inc/udone/internal/tsgo/tsoptions"
-	"github.com/foalk-inc/udone/internal/tsgo/vfs"
 	"github.com/foalk-inc/udone/internal/tsgo/vfs/osvfs"
 )
 
@@ -43,6 +46,12 @@ type Config struct {
 	// or empty for none.
 	JSXImportSource string
 	Plugins         []string // the app's, which may load one package in place of another
+	// Locals are the directories of the app's local packages, absolute with
+	// slashes: their modules import packages from PkgDir too.
+	Locals []string
+	// JSR maps the name the app imports each JSR package by, such as
+	// @qumo/moq, to the name of its package in PkgDir, @jsr/qumo__moq.
+	JSR map[string]string
 	// Features, when not nil, is what Check looks up the features of the web
 	// platform the app uses in.
 	Features *baseline.Data
@@ -57,9 +66,11 @@ type Result struct {
 	// knows, in order.
 	Uses []baseline.Use
 	// Needs are the features the app needs though its source does not use
-	// them: import maps, and what Tailwind's output uses with the tailwind
-	// plugin. They count for the browsers the app runs in, not against its
-	// baseline: what udone and Tailwind need is not the app's to change.
+	// them: import maps, what Tailwind's output uses with the tailwind
+	// plugin, and JSON modules when a CommonJS package requires a .json
+	// file. They count for the browsers the app runs in, not against its
+	// baseline: what udone, Tailwind and packages need is not the app's to
+	// change.
 	Needs []baseline.Use
 }
 
@@ -122,6 +133,18 @@ func needs(c Config) ([]baseline.Use, error) {
 		}
 		uses = append(uses, tw...)
 	}
+	// Not tidied yet, the app has no record, and no CommonJS file to require JSON.
+	made, err := importmap.Read(filepath.Join(c.AppDir, "js.importmap.json"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	if made.RequiresJSON() {
+		modules, err := c.Features.Needs("the commonjs plugin", importmap.JSONModules)
+		if err != nil {
+			return nil, err
+		}
+		uses = append(uses, modules...)
+	}
 	return uses, nil
 }
 
@@ -129,11 +152,11 @@ func needs(c Config) ([]baseline.Use, error) {
 // or nil when the app has no source in src, which leaves nothing to check.
 func newProgram(c Config) (*compiler.Program, []string, error) {
 	app := filepath.ToSlash(c.AppDir)
-	fs, err := appFS(c, app, configName)
+	o, err := appOverlay(c, app, configName, []string{"src", envTypesName})
 	if err != nil {
 		return nil, nil, err
 	}
-	host := compiler.NewCachedFSCompilerHost(app, fs, bundled.LibPath(), nil, nil, nil)
+	host := compiler.NewCachedFSCompilerHost(app, bundled.WrapFS(o), bundled.LibPath(), nil, nil, nil)
 	config, diags := tsoptions.GetParsedCommandLineOfConfigFile(app+"/"+configName, nil, nil, host, nil)
 	diags = slices.DeleteFunc(diags, func(d *ast.Diagnostic) bool {
 		return d.Code() == diagnostics.No_inputs_were_found_in_config_file_0_Specified_include_paths_were_1_and_exclude_paths_were_2.Code()
@@ -149,27 +172,31 @@ func newProgram(c Config) (*compiler.Program, []string, error) {
 	return compiler.NewProgram(compiler.ProgramOptions{Config: config, Host: host}), nil, nil
 }
 
-// appFS is the file system the compiler sees the app at app through, with
-// udone's tsconfig.json for it at config, in the app.
-func appFS(c Config, app, config string) (vfs.FS, error) {
-	tsconfig, err := tsconfigFor(c, app)
+// appOverlay is the file system the compiler sees the app at app through,
+// with udone's tsconfig.json for it at config, in the app, which includes
+// include. Wrapped in bundled.WrapFS, it also holds TypeScript's own libs.
+func appOverlay(c Config, app, config string, include []string) (*overlay, error) {
+	tsconfig, err := tsconfigFor(c, app, include)
 	if err != nil {
 		return nil, err
 	}
-	return bundled.WrapFS(&overlay{
-		FS:   osvfs.FS(),
-		app:  app,
-		tree: filepath.ToSlash(c.PkgDir),
+	return &overlay{
+		FS:     osvfs.FS(),
+		app:    app,
+		tree:   filepath.ToSlash(c.PkgDir),
+		locals: c.Locals,
+		jsr:    c.JSR,
 		files: map[string]string{
 			app + "/" + config:       tsconfig,
 			app + "/" + envTypesName: envTypes(c.Plugins),
 		},
-	}), nil
+	}, nil
 }
 
 func envTypes(plugins []string) string {
 	var b strings.Builder
 	b.WriteString("declare module \"*.css\";\n")
+	b.WriteString(testapi.Types) // what tests import to run under udone test
 	for _, ext := range compat.AssetExts {
 		b.WriteString("declare module \"*" + ext + "\" { const url: string; export default url; }\n")
 	}
@@ -177,20 +204,27 @@ func envTypes(plugins []string) string {
 		b.WriteString("interface ImportMetaEnv {\n\treadonly MODE: string;\n\treadonly DEV: boolean;\n\treadonly PROD: boolean;\n\treadonly SSR: boolean;\n\treadonly BASE_URL: string;\n\treadonly [key: string]: any;\n}\n")
 		b.WriteString("interface ImportMeta {\n\treadonly env: ImportMetaEnv;\n}\n")
 	}
+	if slices.Contains(plugins, viteglob.Plugin) {
+		// A file's text or URL is a string; a module is what the call says it is.
+		b.WriteString("interface ImportMeta {\n" +
+			"\tglob(pattern: string | readonly string[], options: { eager: true; query: \"?raw\" | \"?url\"; import: \"default\" }): Record<string, string>;\n" +
+			"\tglob<T = unknown>(pattern: string | readonly string[], options: { eager: true; query?: \"?raw\" | \"?url\"; import?: string }): Record<string, T>;\n}\n")
+	}
 	return b.String()
 }
 
-// tsconfigFor is the tsconfig.json for the app at app, as udone compiles it.
-func tsconfigFor(c Config, app string) (string, error) {
+// tsconfigFor is the tsconfig.json for the app at app, as udone compiles it,
+// which includes include.
+func tsconfigFor(c Config, app string, include []string) (string, error) {
 	options := compilerOptions(c.JSXImportSource)
-	// An import that starts with / starts at the app's root, as dev and
-	// build take it.
-	paths := map[string][]string{"/*": {filepath.ToSlash(app) + "/*"}}
+	// The app's imports lead where dev and build take them.
+	paths := compat.Paths(app)
+	maps.Copy(paths, gitPackagePaths(c.AppDir, c.PkgDir, app))
 	if slices.Contains(c.Plugins, importmap.PreactCompatPlugin) {
 		maps.Copy(paths, compatPaths(c, app))
 	}
 	options["paths"] = paths
-	content, err := json.Marshal(map[string]any{"compilerOptions": options, "include": []string{"src", envTypesName}})
+	content, err := json.Marshal(map[string]any{"compilerOptions": options, "include": include})
 	return string(content), err
 }
 
@@ -241,9 +275,13 @@ func preactExports(pkgDir string) map[string]string {
 	return types
 }
 
-// typesOf is the types file of an export's target: its "types" condition,
-// or that of the condition it would be imported with.
+// typesOf is the types file of an export's target: a plain string, its
+// "types" condition, or that of the condition it would be imported with.
 func typesOf(target json.RawMessage) string {
+	var plain string
+	if json.Unmarshal(target, &plain) == nil {
+		return plain
+	}
 	var conditions map[string]json.RawMessage
 	if json.Unmarshal(target, &conditions) != nil {
 		return ""
@@ -265,6 +303,80 @@ func typesOf(target json.RawMessage) string {
 	return ""
 }
 
+// gitPackagePaths maps git packages declared in AppDir/package.json with a
+// "git:" specifier and their exported subpaths to their type files under
+// node_modules, because TypeScript otherwise treats slashes in the package name
+// as subpaths of the first segment.
+func gitPackagePaths(appDir, pkgDir, app string) map[string][]string {
+	if appDir == "" || pkgDir == "" {
+		return nil
+	}
+	manifestBytes, err := os.ReadFile(filepath.Join(appDir, "package.json"))
+	if err != nil {
+		return nil
+	}
+	var manifest struct {
+		Dependencies    map[string]string `json:"dependencies"`
+		DevDependencies map[string]string `json:"devDependencies"`
+	}
+	if json.Unmarshal(manifestBytes, &manifest) != nil {
+		return nil
+	}
+	paths := map[string][]string{}
+	for _, deps := range []map[string]string{manifest.Dependencies, manifest.DevDependencies} {
+		for name, declared := range deps {
+			if !strings.HasPrefix(declared, "git:") {
+				continue
+			}
+			content, err := os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(name), "package.json"))
+			if err != nil {
+				continue
+			}
+			addGitExportPaths(paths, app, name, content)
+		}
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	return paths
+}
+
+func addGitExportPaths(paths map[string][]string, app, relPkg string, content []byte) {
+	var manifest struct {
+		Exports json.RawMessage `json:"exports"`
+	}
+	if json.Unmarshal(content, &manifest) != nil || len(manifest.Exports) == 0 {
+		return
+	}
+	add := func(entry, target string) {
+		clean := strings.TrimPrefix(target, "./")
+		if clean == "" || !filepath.IsLocal(filepath.FromSlash(strings.ReplaceAll(clean, "*", "x"))) {
+			return
+		}
+		spec := relPkg
+		if sub, ok := strings.CutPrefix(entry, "./"); ok {
+			spec = relPkg + "/" + sub
+		} else if entry != "." {
+			return
+		}
+		paths[spec] = []string{app + "/node_modules/" + relPkg + "/" + clean}
+	}
+	var single string
+	if json.Unmarshal(manifest.Exports, &single) == nil {
+		add(".", single)
+		return
+	}
+	var bySubpath map[string]json.RawMessage
+	if json.Unmarshal(manifest.Exports, &bySubpath) != nil {
+		return
+	}
+	for entry, raw := range bySubpath {
+		if t := typesOf(raw); t != "" {
+			add(entry, t)
+		}
+	}
+}
+
 // format writes diagnostics one a line, leaving out those of the packages,
 // which the app cannot fix.
 func format(app string, diags []*ast.Diagnostic) []string {
@@ -277,7 +389,13 @@ func format(app string, diags []*ast.Diagnostic) []string {
 			continue
 		}
 		name := relAppPath(app, d.File().FileName())
-		if name == "node_modules" || strings.HasPrefix(name, "node_modules/") {
+		if name == d.File().FileName() {
+			// A local package's, beside the app.
+			if rel, err := filepath.Rel(filepath.FromSlash(app), filepath.FromSlash(name)); err == nil {
+				name = filepath.ToSlash(rel)
+			}
+		}
+		if name == "node_modules" || strings.HasPrefix(name, "node_modules/") || strings.Contains(name, "/node_modules/") {
 			continue
 		}
 		line, character := scanner.GetECMALineAndUTF16CharacterOfPosition(d.File(), d.Pos())
@@ -286,11 +404,18 @@ func format(app string, diags []*ast.Diagnostic) []string {
 	return lines
 }
 
+// relAppPath is file's path in app, or file if it is not in app.
 func relAppPath(app, file string) string {
+	return relPath(app, file, runtime.GOOS == "windows" || runtime.GOOS == "darwin")
+}
+
+// relPath is relAppPath on a system whose paths fold case or not, so that
+// every system's answer can be tested on any.
+func relPath(app, file string, foldCase bool) string {
 	if rel, ok := strings.CutPrefix(file, app+"/"); ok {
 		return rel
 	}
-	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && len(file) > len(app) && file[len(app)] == '/' && strings.EqualFold(file[:len(app)], app) {
+	if foldCase && len(file) > len(app) && file[len(app)] == '/' && strings.EqualFold(file[:len(app)], app) {
 		return file[len(app)+1:]
 	}
 	return file

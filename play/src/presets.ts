@@ -21,11 +21,12 @@ const appHTML = (title: string) => `<!doctype html>
 const reactPkg = `{
   "private": true,
   "udone": {
-    "plugins": ["commonjs", "react"]
+    "plugins": ["commonjs", "react", "react-refresh"]
   },
   "dependencies": {
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "react-refresh": "^0.19.0"
   }
 }
 `;

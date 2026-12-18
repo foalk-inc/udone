@@ -32,6 +32,9 @@ func (d *Data) Hover(s Status) string {
 	default:
 		b.WriteString("Limited availability: not in every browser of Baseline\n\n")
 	}
+	if finish(s.Key) {
+		b.WriteString("A finish: it counts neither toward the browsers that run the app nor against -baseline.\n\n")
+	}
 	var names, separators, versions []string
 	for _, browser := range d.Browsers {
 		v, ok := s.Support[browser.ID]

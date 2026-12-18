@@ -52,7 +52,7 @@ type envStats struct {
 }
 
 func (e *envStats) Stat(name string) (fs.FileInfo, error) {
-	if slices.Contains(envFiles[:], name) {
+	if slices.Contains(viteenv.Files("development"), name) {
 		e.n.Add(1)
 	}
 	return fs.Stat(e.FS, name)
@@ -89,7 +89,8 @@ func TestServer_Env_WithoutPlugin(t *testing.T) {
 func TestServer_Env_Watched(t *testing.T) {
 	app := envApp(t)
 	files := &envStats{FS: os.DirFS(app)}
-	s := &server{dir: app, app: files, plugins: []string{viteenv.Plugin}, log: slog.New(slog.DiscardHandler), checks: make(chan struct{}, 1)}
+	log := slog.New(slog.DiscardHandler)
+	s := &server{dir: app, app: files, plugins: []string{viteenv.Plugin}, log: log, checks: make(chan struct{}, 1), clients: &hub{log: log}}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {

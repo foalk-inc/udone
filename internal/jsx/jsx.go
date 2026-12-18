@@ -48,6 +48,7 @@ func (c Compiler) options(name string) api.TransformOptions {
 	options := api.TransformOptions{
 		Loader: Loader(name), Format: api.FormatDefault, Sourcefile: name,
 		MinifyWhitespace: c.Production, MinifyIdentifiers: c.Production, MinifySyntax: c.Production,
+		Supported: lowered(),
 	}
 	if c.ImportSource != "" {
 		options.JSX = api.JSXAutomatic
@@ -91,12 +92,20 @@ func (c Compiler) Bundle(options *api.BuildOptions) bool {
 	if c.Refresh && !c.Production {
 		return false
 	}
+	options.Supported = lowered()
 	if c.ImportSource != "" {
 		options.JSX = api.JSXAutomatic
 		options.JSXImportSource = c.ImportSource
 		options.JSXDev = !c.Production
 	}
 	return true
+}
+
+// lowered are the features that Compile compiles away. esbuild's default
+// target, esnext, keeps decorators as written, as Lit's @customElement, and no
+// browser runs them yet.
+func lowered() map[string]bool {
+	return map[string]bool{"decorators": false}
 }
 
 // Loader is the esbuild loader of the file named name: .ts has no JSX and

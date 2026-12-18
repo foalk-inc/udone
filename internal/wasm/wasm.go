@@ -14,7 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
+	goruntime "runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -25,6 +25,7 @@ import (
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/experimental"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 )
 
@@ -90,7 +91,7 @@ func New(ctx context.Context, binary []byte, cacheDir string, log *slog.Logger) 
 	sum := sha256.Sum256(binary)
 	return &Helper{
 		ctx: ctx, binary: binary, cacheDir: cacheDir, log: log, id: hex.EncodeToString(sum[:]),
-		slots: make(chan struct{}, min(runtime.GOMAXPROCS(0), maxInstances)),
+		slots: make(chan struct{}, min(goruntime.GOMAXPROCS(0), maxInstances)),
 	}
 }
 
@@ -104,33 +105,45 @@ func (h *Helper) load() error {
 }
 
 func (h *Helper) compileModule() error {
-	config := wazero.NewRuntimeConfig()
-	var cache wazero.CompilationCache
-	if h.cacheDir != "" {
-		var err error
-		cache, err = wazero.NewCompilationCacheWithDir(h.cacheDir)
-		if err != nil {
-			return fmt.Errorf("wasm cache: %w", err)
-		}
-		config = config.WithCompilationCache(cache)
-	}
-	runtime := wazero.NewRuntimeWithConfig(h.ctx, config)
 	start := time.Now()
+	if h.cacheDir != "" {
+		runtime, cache, module, err := h.compileCached()
+		if err == nil {
+			h.log.Debug("wasm loaded", "took", time.Since(start).Round(time.Millisecond))
+			h.runtime, h.cache, h.module = runtime, cache, module
+			// not actionable: without it, only a cache with another module's marker falls back to the interpreter
+			_ = os.WriteFile(h.cachedMark(), nil, 0o644)
+			return nil
+		}
+		// The cache is only a cache: a load does not fail because it cannot
+		// be read or written. On Windows, writing it fails while another
+		// process writes or reads the same entry, since a file that is open
+		// cannot be replaced.
+		h.log.Debug("wasm cache not used", "error", err)
+	}
+	runtime := wazero.NewRuntimeWithConfig(h.ctx, wazero.NewRuntimeConfig())
 	module, err := compile(h.ctx, runtime, h.binary)
 	if err != nil {
-		var cerr error
-		if cache != nil {
-			cerr = cache.Close(h.ctx)
-		}
-		return errors.Join(fmt.Errorf("compile wasm: %w", err), runtime.Close(h.ctx), cerr)
+		return errors.Join(fmt.Errorf("compile wasm: %w", err), runtime.Close(h.ctx))
 	}
 	h.log.Debug("wasm loaded", "took", time.Since(start).Round(time.Millisecond))
-	h.runtime, h.cache, h.module = runtime, cache, module
-	if cache != nil {
-		// not actionable: without it, a quick Resolve uses the interpreter
-		_ = os.WriteFile(h.cachedMark(), nil, 0o644)
-	}
+	h.runtime, h.module = runtime, module
 	return nil
+}
+
+// compileCached compiles the module with its machine code cached in
+// cacheDir, reading it from there when it is cached already.
+func (h *Helper) compileCached() (wazero.Runtime, wazero.CompilationCache, wazero.CompiledModule, error) {
+	cache, err := wazero.NewCompilationCacheWithDir(h.cacheDir)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	runtime := wazero.NewRuntimeWithConfig(h.ctx, wazero.NewRuntimeConfig().WithCompilationCache(cache))
+	module, err := compile(h.ctx, runtime, h.binary)
+	if err != nil {
+		return nil, nil, nil, errors.Join(err, runtime.Close(h.ctx), cache.Close(h.ctx))
+	}
+	return runtime, cache, module, nil
 }
 
 // cachedMark is the file that says the machine code of the module is in the
@@ -140,13 +153,67 @@ func (h *Helper) cachedMark() string {
 }
 
 // machineCodeCached tells whether the machine code of the module has been
-// cached, and so loads soon.
+// cached for this wazero version and platform, and so loads soon.
+//
+// A cache directory without any .cached marker (for example, a copied cache
+// directory) still counts as cached when wazero's directory already holds a
+// compiled entry; loading it then writes this module's marker. A marker for
+// another module ID without this module's marker means this binary has not
+// been compiled yet.
 func (h *Helper) machineCodeCached() bool {
-	if h.cacheDir == "" {
+	if h.cacheDir == "" || !h.hasWazeroCacheEntry() {
 		return false
 	}
-	_, err := os.Stat(h.cachedMark())
-	return err == nil
+	entries, err := os.ReadDir(h.cacheDir)
+	if err != nil {
+		return false
+	}
+	want := h.id + ".cached"
+	hasOther := false
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".cached") {
+			continue
+		}
+		if e.Name() == want {
+			return true
+		}
+		hasOther = true
+	}
+	return !hasOther
+}
+
+// wazeroCacheDir is the version- and platform-specific directory wazero writes
+// compiled modules into.
+func (h *Helper) wazeroCacheDir() string {
+	ver := "dev"
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, dep := range info.Deps {
+			if dep.Path == "github.com/tetratelabs/wazero" && dep.Version != "" && dep.Version != "(devel)" {
+				ver = dep.Version
+				break
+			}
+		}
+	}
+	return filepath.Join(h.cacheDir, "wazero-"+ver+"-"+goruntime.GOARCH+"-"+goruntime.GOOS)
+}
+
+// hasWazeroCacheEntry reports whether wazero's compilation cache directory
+// holds at least one completed cache file (a 64-character hex filename,
+// ignoring in-progress .tmp files).
+func (h *Helper) hasWazeroCacheEntry() bool {
+	entries, err := os.ReadDir(h.wazeroCacheDir())
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() || len(e.Name()) != sha256.Size*2 {
+			continue
+		}
+		if _, err := hex.DecodeString(e.Name()); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // loadQuick readies the module for the interpreter, once.
@@ -229,7 +296,9 @@ func compile(ctx context.Context, runtime wazero.Runtime, binary []byte) (wazero
 	if _, err := wasi_snapshot_preview1.Instantiate(ctx, runtime); err != nil {
 		return nil, err
 	}
-	return runtime.CompileModule(ctx, binary)
+	// wazero lowers each function on its own, so the machine code is made on
+	// every CPU; the interpreter takes no notice.
+	return runtime.CompileModule(experimental.WithCompilationWorkers(ctx, goruntime.GOMAXPROCS(0)), binary)
 }
 
 // Close waits for the compiles in flight, stops the compile instances and
@@ -277,6 +346,9 @@ func (h *Helper) Close(ctx context.Context) error {
 // code is cached. A request with packuments parses them, which the
 // interpreter does many times slower.
 func (h *Helper) Resolve(ctx context.Context, request []byte, quick bool) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err // before the module is compiled, which takes seconds
+	}
 	var runtime wazero.Runtime
 	var module wazero.CompiledModule
 	if quick && !h.machineCodeCached() {
@@ -518,6 +590,9 @@ func (h *Helper) compileSource(ctx context.Context, name string, source []byte, 
 	}
 	if !utf8.Valid(source) {
 		return "", fmt.Errorf("%s: invalid UTF-8", name)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err // before the module is compiled, which takes seconds
 	}
 	if err := h.load(); err != nil {
 		return "", err

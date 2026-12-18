@@ -32,6 +32,7 @@ const cssModuleNamespace = "udone-css-module"
 // one it has in css. What the sheet imports or refers to stays as written,
 // for the browser to load beside it.
 func CSSModule(appDir, rel string, minify bool) (css, classes string, err error) {
+	appDir = Real(appDir)
 	file := filepath.Join(appDir, filepath.FromSlash(rel))
 	sum := sha256.Sum256([]byte(rel))
 	// esbuild names a class after the file it is in, without .module.css.

@@ -2,3 +2,7 @@
 /cmd/udone/embed/*.wasm
 /play/src/wasm/*.wasm
 /play/src/wasm/wasm_exec.js
+/udone
+/udone.exe
+/udonels
+/udonels.exe

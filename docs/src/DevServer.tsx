@@ -11,53 +11,89 @@ const hot = `if (import.meta.hot) {
   import.meta.hot.invalidate(); // fall back to a full reload
 }`;
 
+const proxyConfig = `{
+  "udone": {
+    "proxy": {
+      "/api": "http://127.0.0.1:8080",
+      "/ws": "$DEV_WS_BASE"
+    }
+  }
+}`;
+
 export default function DevServer() {
   return (
     <>
       <h2>Serving</h2>
       <ul>
         <li>
-          <code>index.html</code> is served with the import map inserted at{" "}
-          <code>&lt;!-- importmap --&gt;</code>, followed by the HMR client.
+          <code>index.html</code> gets the import map at <code>&lt;!-- importmap --&gt;</code>.
         </li>
         <li>
-          <code>.tsx</code>, <code>.ts</code> and <code>.jsx</code> modules under <code>src</code>{" "}
-          are compiled on request. Every import names its file with the extension, such as{" "}
-          <code>./Counter.tsx</code>; one without is an error, in dev and in{" "}
-          <code>build</code>. A plain <code>.js</code> and the other files under{" "}
-          <code>src</code> are served as they are.
+          Modules under <code>src</code> are compiled on request, one file each; nothing is
+          bundled.
         </li>
-        <li>Nothing is bundled. The browser loads each module as its own file.</li>
+        <li data-since="0.5.0">
+          Other files are served only if <code>build</code> would write them (see{" "}
+          <a href="/commands">What goes into the output</a>); the rest is a 404 that says why, so
+          what works in dev works built. Dotfiles, <code>package.json</code>, lock files and{" "}
+          <code>vite.config.*</code> are never served.
+        </li>
+        <li>
+          Packages come from the cache when it holds them, otherwise from the CDN. Either way the
+          browser checks each file against its hash.
+        </li>
       </ul>
-
-      <h2>Packages: cache or CDN</h2>
-      <p>
-        With <code>-cache</code> holding the locked packages, they are served locally; otherwise
-        the browser loads them from the CDN. Either way, each file is checked against its hash.
-      </p>
       <CodeBlock code={urls} label="Package URLs" />
 
-      <h2>HMR</h2>
-      <p>
-        Solid's refresh transform from the official compiler keeps the state of components you
-        did not edit. The component you edited runs again, so its own signals start from their
-        initial values. Preact has no refresh transform yet, so an edit to its components reloads
-        the page, as it does for React by default.
+      <h2 data-since="0.5.0">Proxy to a backend</h2>
+      <p data-since="0.5.0">
+        <code>udone.proxy</code> sends requests whose path starts with a prefix to a backend, as
+        Vite's <code>server.proxy</code> does, so the backend needs no CORS in development.
       </p>
-      <p>
-        With the <a href="/plugins">react-refresh plugin</a>, an edit to a React component keeps
-        the state of the components on the page, as React Fast Refresh does with Vite.
-      </p>
-      <ul>
-        <li>A changed module that accepts updates is imported again in place.</li>
-        <li>A changed style sheet is swapped without a reload.</li>
+      <div data-since="0.5.0">
+        <CodeBlock code={proxyConfig} label="package.json" />
+      </div>
+      <ul data-since="0.5.0">
         <li>
-          When a change cannot be applied in place, or the import map changed, the page reloads.
+          Path and query are kept. The longest prefix wins; <code>/api</code> also matches{" "}
+          <code>/apix</code>.
         </li>
-        <li>A module that does not compile shows its error over the page until it is fixed.</li>
+        <li>
+          Any method and WebSocket upgrades pass. The backend gets its own <code>Host</code>, and
+          the page's in <code>X-Forwarded-Host</code>.
+        </li>
+        <li>
+          A target is an <code>http</code> or <code>https</code> origin with no path, or{" "}
+          <code>"$NAME"</code>, an environment variable; while it is unset, the prefix is not
+          proxied.
+        </li>
+        <li>
+          Vite's form, <code>{'{"target": "…", "changeOrigin": true}'}</code>, works too; other
+          Vite options such as <code>rewrite</code> are an error.
+        </li>
+        <li data-since="0.6.0">
+          <code>"changeOrigin": false</code> passes the page's <code>Host</code> to the backend.
+        </li>
+        <li>
+          A prefix may not cover <code>/src/</code> or <code>/@udone/</code>. A backend that does
+          not answer gives a 502. <code>build</code> ignores the proxy.
+        </li>
+      </ul>
+
+      <h2>HMR</h2>
+      <ul>
+        <li>
+          Solid: components you did not edit keep their state; the edited one starts over.
+        </li>
+        <li>
+          React: with the <a href="/plugins">react-refresh plugin</a>, components keep their
+          state, as with Vite. Without it, and for Preact, an edit reloads the page.
+        </li>
+        <li>A style sheet is swapped without a reload.</li>
+        <li>A module that does not compile shows its error over the page.</li>
       </ul>
       <p>
-        Modules can use <code>import.meta.hot</code>, the part of the API that{" "}
+        Modules can use the part of <code>import.meta.hot</code> that{" "}
         <code>solid-js/refresh</code> needs:
       </p>
       <CodeBlock code={hot} label="import.meta.hot" />
@@ -65,9 +101,9 @@ export default function DevServer() {
       <KnownLimits>
         <ul>
           <li>
-            Files are watched by polling every 100 ms, and only <code>.tsx</code>,{" "}
-            <code>.ts</code>, <code>.jsx</code>, <code>.js</code> and <code>.css</code> under{" "}
-            <code>src</code>. Only components are swapped in place; an edit to other modules
+            Only <code>.tsx</code>, <code>.ts</code>, <code>.jsx</code>, <code>.js</code>,{" "}
+            <code>.mjs</code> and <code>.css</code> under <code>src</code>, and{" "}
+            <code>index.html</code>, are watched. An edit to a module that is not a component
             reloads the page.
           </li>
           <li>The page does not reconnect after the server stops.</li>

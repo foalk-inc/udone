@@ -25,14 +25,20 @@ func udonelsName() string {
 	return "udonels"
 }
 
-// besideUdone is where udonels goes: beside this udone, symlinks resolved as
-// upgrade resolves them, so that an editor finds it on the PATH too.
-func besideUdone() (string, error) {
+// executable is this udone's file, symlinks resolved: what upgrade replaces.
+func executable() (string, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	if self, err = filepath.EvalSymlinks(self); err != nil {
+	return filepath.EvalSymlinks(self)
+}
+
+// besideUdone is where udonels goes: beside this udone's file, which upgrade
+// replaces too, so that an editor finds it on the PATH as well.
+func besideUdone() (string, error) {
+	self, err := executable()
+	if err != nil {
 		return "", err
 	}
 	return filepath.Join(filepath.Dir(self), udonelsName()), nil

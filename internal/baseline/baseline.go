@@ -212,14 +212,18 @@ func (d *Data) Lookup(key string) (Status, bool) {
 // for "api.Document.startViewTransition", "ResizeObserver()" for its
 // constructor, "api.ResizeObserver.ResizeObserver", "display: grid" for
 // "css.properties.display.grid", "color-mix()" for
-// "css.types.color.color-mix", or <script type="importmap"> for
-// "html.elements.script.type.importmap".
+// "css.types.color.color-mix", <script type="importmap"> for
+// "html.elements.script.type.importmap", or with { type: "json" } for
+// "javascript.statements.import.import_attributes.type_json".
 func Name(key string) string {
 	switch {
 	case strings.HasPrefix(key, "css."):
 		return cssName(key)
 	case strings.HasPrefix(key, "html."):
 		return htmlName(key)
+	}
+	if typ, ok := strings.CutPrefix(key, "javascript.statements.import.import_attributes.type_"); ok {
+		return `with { type: "` + typ + `" }`
 	}
 	name := strings.TrimPrefix(strings.TrimPrefix(key, "api."), "javascript.builtins.")
 	if owner, member, ok := strings.Cut(name, "."); ok && owner == member {
@@ -415,6 +419,12 @@ type Use struct {
 	// By is what needs the feature when no file uses it, such as "the
 	// tailwind plugin", in place of File, Line and Col.
 	By string
+	// Guarded reports whether the app tests that the browser has the
+	// feature before it uses it, as inside @supports (display: grid) or
+	// if (document.startViewTransition): a browser without it skips the
+	// use, so it counts neither toward the browsers that run the app nor
+	// against a Baseline.
+	Guarded bool
 	Status
 }
 
@@ -445,7 +455,7 @@ func (d *Data) Needs(by string, keys ...string) ([]Use, error) {
 func (d *Data) Violations(t Target, uses []Use) []string {
 	var lines []string
 	for _, u := range uses {
-		if t.Allows(u.Status) {
+		if t.Allows(u.Status) || u.Guarded || finish(u.Key) {
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("%s: %s is %s, beyond the baseline of %s: %s",
@@ -469,6 +479,48 @@ func (d *Data) support(s Status) string {
 	return strings.Join(parts, ", ")
 }
 
+// finishes are the keys of CSS and HTML that only finish how a page looks,
+// feels or loads, with what they hold, such as cursor's keywords or
+// loading="lazy": a browser that does not know one skips it, and lays the
+// page out and runs it as before.
+var finishes = map[string]bool{
+	"css.properties.accent-color":              true,
+	"css.properties.caret-color":               true,
+	"css.properties.caret-shape":               true,
+	"css.properties.cursor":                    true,
+	"css.properties.hyphenate-character":       true,
+	"css.properties.hyphens":                   true,
+	"css.properties.outline":                   true, // dated by its rounded corners
+	"css.properties.scroll-behavior":           true,
+	"css.properties.scrollbar-color":           true,
+	"css.properties.scrollbar-width":           true,
+	"css.properties.text-decoration-thickness": true,
+	"css.properties.text-rendering":            true,
+	"css.properties.text-underline-offset":     true,
+	"css.properties.text-wrap-style":           true,
+	"css.properties.text-wrap.balance":         true,
+	"css.properties.text-wrap.pretty":          true,
+	"css.properties.text-wrap.stable":          true,
+	"html.elements.iframe.loading":             true,
+	"html.elements.img.loading":                true,
+}
+
+// finish reports whether key, or a key it is under, is one of finishes, so
+// that it counts neither toward the browsers that run the app nor against a
+// Baseline.
+func finish(key string) bool {
+	for {
+		if finishes[key] {
+			return true
+		}
+		i := strings.LastIndexByte(key, '.')
+		if i < 0 {
+			return false
+		}
+		key = key[:i]
+	}
+}
+
 // Requirement is the earliest version of a browser that supports every
 // feature an app uses.
 type Requirement struct {
@@ -485,6 +537,9 @@ func (d *Data) Requirements(uses []Use) ([]Requirement, error) {
 		r := Requirement{Browser: b}
 		var newest []int
 		for i, u := range uses {
+			if u.Guarded || finish(u.Key) {
+				continue
+			}
 			v, ok := u.Support[b.ID]
 			if !ok {
 				r.Version, r.By = "", &uses[i]
