@@ -182,6 +182,11 @@ func rewriteImports(code, dir string) string {
 	})
 }
 
+// extensionless is what a relative import with no extension may name, in
+// the order TypeScript's bundler resolution tries it: the TypeScript Prepare
+// compiles first.
+var extensionless = []string{".ts", ".tsx", "/index.ts", "/index.tsx", ".js", "/index.js"}
+
 func compiledSpecifier(spec, dir string) string {
 	if out, ok := compiledName(spec); ok {
 		return out
@@ -189,15 +194,11 @@ func compiledSpecifier(spec, dir string) string {
 	if path.Ext(spec) != "" {
 		return spec // .js, .json, .css: as they are
 	}
-	// Without an extension, as TypeScript's bundler resolution allows.
-	for _, try := range []string{".ts", ".tsx", "/index.ts", "/index.tsx"} {
+	for _, try := range extensionless {
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(spec+try))); err == nil {
-			out, _ := compiledName(spec + try)
-			return out
-		}
-	}
-	for _, try := range []string{".js", "/index.js"} {
-		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(spec+try))); err == nil {
+			if out, ok := compiledName(spec + try); ok {
+				return out
+			}
 			return spec + try
 		}
 	}
