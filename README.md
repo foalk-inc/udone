@@ -26,7 +26,7 @@ The installer puts the binary from the [latest release](https://github.com/udone
 ## Quick start
 
 ```sh
-udone new my-app        # -template react (default), preact or solid
+udone new my-app        # -template react (default), preact, solid, lit or vanilla
 cd my-app
 udone dev               # http://127.0.0.1:5199/, edits apply as you save
 udone build             # static files in dist/
@@ -41,6 +41,7 @@ udone check             # type errors; -baseline widely also reports newer web f
 - Try it in the browser: [play.udone.dev](https://play.udone.dev)
 - Roadmap: [udone.dev/milestones](https://udone.dev/milestones)
 - Who uses udone: [ADOPTERS.md](ADOPTERS.md)
+- Chat and questions: [Discord](https://discord.gg/Wzc9tfnwZ6). Bugs go in issues, and decisions are made in Discussions.
 
 ## Contributing
 

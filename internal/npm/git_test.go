@@ -41,7 +41,7 @@ const gitLock = `{
 func TestClient_Resolve_GitFrozen(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	client := NewClient("", &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
+	client := NewClient(Registries{}, &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
 
 	packages, lock, err := client.Resolve(ctx, []string{"github.com/acme/greet@git:v1.0.0"}, []byte(gitLock), true)
 
@@ -66,7 +66,7 @@ func TestClient_Resolve_GitFrozenMismatch(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			client := NewClient("", &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
+			client := NewClient(Registries{}, &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
 
 			_, _, err := client.Resolve(ctx, tt.reqs, []byte(gitLock), true)
 
@@ -80,7 +80,7 @@ func TestClient_Resolve_GitFrozenMismatch(t *testing.T) {
 func TestClient_Resolve_GitNotEnabled(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	client := NewClient("", &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
+	client := NewClient(Registries{}, &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
 
 	_, _, err := client.Resolve(ctx, []string{"github.com/acme/greet@git:v1.0.0"}, nil, false)
 
@@ -113,7 +113,7 @@ func TestClient_Resolve_GitFrozenWithStaleNPM(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	errAsked := errors.New("asked the resolver")
-	client := NewClient("", &fakeResolver{err: errAsked}, 0, "", slog.New(slog.DiscardHandler))
+	client := NewClient(Registries{}, &fakeResolver{err: errAsked}, 0, "", slog.New(slog.DiscardHandler))
 
 	_, _, err := client.Resolve(ctx, []string{"github.com/acme/greet@git:v1.0.0"}, []byte(staleLock), true)
 
@@ -206,7 +206,7 @@ func TestClient_Resolve_GitRejectsAliasAndNameMismatch(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			client := NewClient("", &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
+			client := NewClient(Registries{}, &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
 			client.EnableGit(ghpkg.NewSource(map[string]string{"github.com": srv.URL}, srv.Client()))
 
 			_, _, err := client.Resolve(ctx, []string{tt.req}, nil, false)
@@ -219,7 +219,7 @@ func TestClient_Resolve_GitRejectsAliasAndNameMismatch(t *testing.T) {
 func TestClient_Fetch_PathConflict(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	client := NewClient("", &fakeResolver{}, 0, "", slog.New(slog.DiscardHandler))
+	client := NewClient(Registries{}, &fakeResolver{}, 0, "", slog.New(slog.DiscardHandler))
 	tree := t.TempDir() + "/tree"
 
 	err := client.Fetch(ctx, t.TempDir(), tree, []Package{

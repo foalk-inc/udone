@@ -125,6 +125,26 @@ func TestCheck_FromRoot(t *testing.T) {
 	}
 }
 
+// The app imports a JSR package by its own name, and its types import another
+// by the name JSR's registry gives it.
+func TestCheck_JSR(t *testing.T) {
+	tree := apptest.App(t, map[string]string{
+		"@jsr/x__kit/package.json": `{"name":"@jsr/x__kit","type":"module","exports":{".":{"types":"./mod.d.ts","default":"./mod.js"}}}`,
+		"@jsr/x__kit/mod.d.ts":     `export { type Value } from "@jsr/x__dep"; export declare function add(a: number, b: number): number;`,
+		"@jsr/x__dep/package.json": `{"name":"@jsr/x__dep","types":"./mod.d.ts"}`,
+		"@jsr/x__dep/mod.d.ts":     `export type Value = { n: number };`,
+	})
+	app := apptest.App(t, map[string]string{
+		"src/main.ts": `import { add, type Value } from "@x/kit"; const v: Value = { n: String(add(1, 2)) }; console.log(v);`,
+	})
+
+	got, err := check.Check(t.Context(), check.Config{AppDir: app, PkgDir: tree, JSR: map[string]string{"@x/kit": "@jsr/x__kit"}})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"src/main.ts:1:62: Type 'string' is not assignable to type 'number'."}, got.Errors,
+		"the types come from the package in the tree")
+}
+
 func TestCheck_Sources(t *testing.T) {
 	tree := apptest.App(t, map[string]string{
 		"tsk/package.json": `{"name":"tsk","exports":"./index.ts"}`,

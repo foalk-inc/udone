@@ -23,13 +23,13 @@ export interface FootprintReport {
 }
 
 export const footprint: FootprintReport = {
-  "date": "2026-12-17",
-  "commit": "bb6e334",
+  "date": "2026-12-18",
+  "commit": "204cae0",
   "machine": "linux/amd64, 4 cpus",
   "tools": [
     {
       "name": "udone",
-      "toolBytes": 28629428,
+      "toolBytes": 29138111,
       "packages": 7,
       "installFiles": 99,
       "installBytes": 9734081,
@@ -55,24 +55,24 @@ export const footprint: FootprintReport = {
   "replicas": [
     {
       "replica": 1,
-      "run": 50125610896,
+      "run": 50217813345,
       "attempt": 1,
-      "runner": "GitHub Actions 1000001282",
-      "cpu": "AMD EPYC 7763 64-Core Processor"
+      "runner": "GitHub Actions 1000001758",
+      "cpu": "AMD EPYC 9V45 96-Core Processor"
     },
     {
       "replica": 2,
-      "run": 50125610896,
+      "run": 50217813345,
       "attempt": 1,
-      "runner": "GitHub Actions 1000001283",
-      "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz"
+      "runner": "GitHub Actions 1000001759",
+      "cpu": "AMD EPYC 7763 64-Core Processor"
     },
     {
       "replica": 3,
-      "run": 50125610896,
+      "run": 50217813345,
       "attempt": 1,
-      "runner": "GitHub Actions 1000001284",
-      "cpu": "AMD EPYC 9V74 80-Core Processor"
+      "runner": "GitHub Actions 1000001757",
+      "cpu": "AMD EPYC 9V45 96-Core Processor"
     }
   ]
 };

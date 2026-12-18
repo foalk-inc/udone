@@ -29,6 +29,15 @@ const record = `{
   }
 }`;
 
+const jsrExample = `// package.json
+"@qumo/moq": "jsr:^0.31.0"
+
+// src/main.ts
+import { connect } from "@qumo/moq";
+
+// js.importmap.json
+"@qumo/moq": "@jsr/qumo__moq@0.31.0/src/mod.js"`;
+
 const tidyExample = `// src/main.tsx gains two imports
 import { serialize } from "seroval"; // already in js.lock, through Solid
 import { nanoid } from "nanoid";     // not in js.lock
@@ -124,6 +133,33 @@ export default function PackageManagement() {
       </p>
       <CodeBlock code={tidyExample} label="Example" />
 
+      <h2 data-since="0.6.0">JSR packages</h2>
+      <p data-since="0.6.0">
+        A package published to <a href="https://jsr.io">JSR</a> is declared with <code>jsr:</code>{" "}
+        before its range, the way pnpm and Deno write it, and imported by its own name. It comes
+        from JSR's npm registry, <code>npm.jsr.io</code>, which publishes{" "}
+        <code>@scope/name</code> as <code>@jsr/scope__name</code>, built to JavaScript with its
+        types, with an integrity like any npm package's. A JSR package that depends on another
+        imports it by that <code>@jsr/</code> name, and on npm packages as usual.
+      </p>
+      <CodeBlock code={jsrExample} label="A JSR package" />
+      <p data-since="0.6.0">
+        <code>npx jsr add</code>, JSR's instructions for npm, writes the same package as npm's
+        alias, <code>"@qumo/moq": "npm:@jsr/qumo__moq@^0.31.0"</code>, and udone reads that too, under
+        the package's own name; <code>tidy</code> keeps it as written. Any other <code>npm:</code>
+        {" "}
+        alias is an error: udone has none.
+      </p>
+      <p data-since="0.6.0">
+        <code>js.lock</code> records the tarball of each JSR package, so it says where the package
+        came from, and takes back no tarball from anywhere else. <code>-min-age</code> and{" "}
+        <code>-offline</code> work as for npm. CDNs such as jsDelivr do not have JSR's packages, so
+        when the lock holds one, <code>dev</code> serves every package from the cache;{" "}
+        <code>build</code> hosts them as it hosts all packages. <code>tidy</code>{" "}
+        never adds a JSR package by itself: a name the npm registry does not have is an error that
+        says how to declare it.
+      </p>
+
       <h2>Importing while dev runs</h2>
       <p>
         When the app imports something that <code>js.importmap.json</code>{" "}
@@ -159,6 +195,12 @@ export default function PackageManagement() {
           </li>
           <li>One version per package name.</li>
           <li>The default npm registry only, without authentication.</li>
+          <li data-since="0.6.0">
+            JSR packages only as <code>"@scope/name": "jsr:range"</code> or{" "}
+            <code>"@scope/name": "npm:@jsr/scope__name@range"</code>, under their own name, and only
+            when no package depends on an npm package of that name: the page has one import of a name
+            for all its modules. No other <code>npm:</code> aliases.
+          </li>
           <li>
             After a change to <code>package.json</code>, run <code>tidy</code> and restart{" "}
             <code>dev</code>.

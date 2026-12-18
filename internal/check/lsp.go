@@ -36,6 +36,18 @@ func Serve(ctx context.Context, c Config, in io.Reader, out, logs io.Writer) err
 	if err != nil {
 		return err
 	}
+	var remap *uriRemap
+	if tree := filepath.ToSlash(c.PkgDir); tree != "" {
+		remap = &uriRemap{app: app, tree: tree, foldCase: !fs.UseCaseSensitiveFileNames()}
+	}
+	var inReader = lsp.ToReader(in)
+	if remap != nil {
+		inReader = &remapReader{r: lsproto.NewBaseReader(in), remap: remap}
+	}
+	var outWriter = out
+	if remap != nil {
+		outWriter = &remapWriter{w: out, remap: remap}
+	}
 	docs := &documents{
 		app:      app,
 		features: c.Features,
@@ -46,8 +58,8 @@ func Serve(ctx context.Context, c Config, in io.Reader, out, logs io.Writer) err
 		text: map[lsproto.DocumentUri]string{},
 	}
 	s := lsp.NewServer(&lsp.ServerOptions{
-		In:                 lsp.ToReader(in),
-		Out:                lsp.ToWriter(out),
+		In:                 inReader,
+		Out:                lsp.ToWriter(outWriter),
 		Err:                logs,
 		Cwd:                app,
 		FS:                 fs,

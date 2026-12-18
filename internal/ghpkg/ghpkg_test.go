@@ -661,6 +661,6 @@ func TestResolvePackEntries_RefDeltaDepthLimit(t *testing.T) {
 	}
 	entries = append(entries, rawPackEntry{typ: objBlob, data: []byte("a")})
 
-	_, err := resolvePackEntries(entries, map[int64]int{}, 1024)
+	_, err := resolvePackEntries(entries, map[int64]int{}, packLimits{file: 1024, unpacked: 1 << 20})
 	assert.ErrorContains(t, err, "delta depth exceeds")
 }
