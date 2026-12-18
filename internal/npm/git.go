@@ -162,20 +162,17 @@ func (c *Client) lockGit(ctx context.Context, name, text string, tags map[string
 	if err != nil {
 		return gitEntry{}, err
 	}
-	tag, ref, version, pack, err := c.pickReleased(ctx, spec, repo, subdir, repoTags)
+	picked, err := c.pickReleased(ctx, spec, repo, subdir, repoTags)
 	if err != nil {
 		return gitEntry{}, err
 	}
-	sum, manifest, err := ghpkg.Hash(pack, ref.RefSHA, ref.CommitSHA, subdir)
-	if err != nil {
-		return gitEntry{}, fmt.Errorf("%s: %w", spec.CanonicalName(), err)
-	}
+	tag, ref, version, sum := picked.tag, picked.ref, picked.version, picked.sum
 	var m struct {
 		Name         string            `json:"name"`
 		Version      string            `json:"version"`
 		Dependencies map[string]string `json:"dependencies"`
 	}
-	if err := json.Unmarshal(manifest, &m); err != nil {
+	if err := json.Unmarshal(picked.manifest, &m); err != nil {
 		return gitEntry{}, fmt.Errorf("%s: package.json: %w", spec.CanonicalName(), err)
 	}
 	if m.Name != name {
@@ -184,7 +181,7 @@ func (c *Client) lockGit(ctx context.Context, name, text string, tags map[string
 	if m.Version != "" && m.Version != version {
 		c.log.Warn("package.json's version is not the tag's; the tag is the version", "package", spec.CanonicalName(), "version", m.Version, "tag", tag)
 	}
-	c.keepArchive(sum, pack)
+	c.keepArchive(sum, picked.pack)
 	entryRef := ""
 	if ref.RefSHA != ref.CommitSHA {
 		entryRef = ref.RefSHA
@@ -199,35 +196,44 @@ func (c *Client) lockGit(ctx context.Context, name, text string, tags map[string
 // passes over before it gives up.
 const maxYoungTags = 4
 
+// pickedTag is the tag pickReleased picked, with its pack and what Hash
+// read of it.
+type pickedTag struct {
+	tag, version string
+	ref          ghpkg.TagRef
+	pack         []byte
+	sum          string
+	manifest     []byte
+}
+
 // pickReleased picks the tag spec asks for among tags, as Spec.Pick does,
-// but for tags made less than minAge ago, and fetches its pack. A tag's age
-// is only known from its pack, so each one too new costs a fetch.
-func (c *Client) pickReleased(ctx context.Context, spec ghpkg.Spec, repo, subdir string, tags map[string]ghpkg.TagRef) (tag string, ref ghpkg.TagRef, version string, pack []byte, err error) {
+// but for tags made less than minAge ago, and fetches and hashes its pack.
+// A tag's age is only known from its pack, so each one too new costs a
+// fetch.
+func (c *Client) pickReleased(ctx context.Context, spec ghpkg.Spec, repo, subdir string, tags map[string]ghpkg.TagRef) (pickedTag, error) {
 	var young []string
 	for {
-		tag, ref, version, err = spec.Pick(tags, subdir)
+		tag, ref, version, err := spec.Pick(tags, subdir)
 		if err != nil {
 			if len(young) > 0 {
-				return "", ghpkg.TagRef{}, "", nil, fmt.Errorf("%w, but for %s, made less than -min-age %s ago; run with -min-age 0 to take them", err, strings.Join(young, ", "), c.minAge)
+				return pickedTag{}, fmt.Errorf("%w, but for %s, made less than -min-age %s ago; run with -min-age 0 to take them", err, strings.Join(young, ", "), c.minAge)
 			}
-			return "", ghpkg.TagRef{}, "", nil, err
+			return pickedTag{}, err
 		}
-		if pack, err = c.git.FetchPack(ctx, repo, ref.RefSHA); err != nil {
-			return "", ghpkg.TagRef{}, "", nil, err
-		}
-		if c.minAge <= 0 {
-			return tag, ref, version, pack, nil
-		}
-		made, err := ghpkg.Released(pack, ref.RefSHA)
+		pack, err := c.git.FetchPack(ctx, repo, ref.RefSHA)
 		if err != nil {
-			return "", ghpkg.TagRef{}, "", nil, fmt.Errorf("%s: %w", spec.CanonicalName(), err)
+			return pickedTag{}, err
 		}
-		if time.Since(made) >= c.minAge {
-			return tag, ref, version, pack, nil
+		sum, manifest, made, err := ghpkg.Hash(pack, ref.RefSHA, ref.CommitSHA, subdir)
+		if err != nil {
+			return pickedTag{}, fmt.Errorf("%s: %w", spec.CanonicalName(), err)
+		}
+		if c.minAge <= 0 || time.Since(made) >= c.minAge {
+			return pickedTag{tag: tag, version: version, ref: ref, pack: pack, sum: sum, manifest: manifest}, nil
 		}
 		young = append(young, tag)
 		if spec.Tag != "" || len(young) == maxYoungTags {
-			return "", ghpkg.TagRef{}, "", nil, fmt.Errorf("%s: %s made less than -min-age %s ago; run with -min-age 0 to take them", spec.CanonicalName(), strings.Join(young, ", "), c.minAge)
+			return pickedTag{}, fmt.Errorf("%s: %s made less than -min-age %s ago; run with -min-age 0 to take them", spec.CanonicalName(), strings.Join(young, ", "), c.minAge)
 		}
 		if len(young) == 1 {
 			tags = maps.Clone(tags) // the caller's map lists the repository's tags for others too
@@ -269,14 +275,10 @@ func (c *Client) fetchGit(ctx context.Context, cacheDir, dir string, p Package) 
 		if pack, err = os.ReadFile(file); err == nil {
 			cached = true
 		} else {
-			src := c.git
-			if src == nil {
-				src = ghpkg.NewSource(nil, c.http)
-				if err := src.UseDefaultNetrc(); err != nil {
-					c.log.Warn("netrc", "err", err)
-				}
+			if c.git == nil {
+				return fmt.Errorf("%s: this client fetches nothing from git hosts: EnableGit gives it a source", p.ID)
 			}
-			if pack, err = src.FetchPack(ctx, p.Git.Repo, wantSHA); err != nil {
+			if pack, err = c.git.FetchPack(ctx, p.Git.Repo, wantSHA); err != nil {
 				return err
 			}
 		}
