@@ -83,10 +83,15 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	if err != nil {
 		return nil, nil, err
 	}
-	// The packages are minified meanwhile: they need nothing of the bundle,
-	// which leaves cores idle. Their errors come after the bundle's, as
-	// they would if they were minified after it. A return before then stops
-	// them, and waits for them to stop.
+	// The packages are minified and joined meanwhile, and what they take of
+	// each other read: they need nothing of the bundle, which leaves cores
+	// idle. Their errors come after the bundle's, as they would if they
+	// were minified after it. A return before then stops them, and waits for
+	// them to stop.
+	page, err := os.ReadFile(filepath.Join(appDir, "index.html"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, err
+	}
 	hostCtx, cancelHost := context.WithCancel(ctx)
 	var hosted *hostedPackages
 	var hostErr error
@@ -94,7 +99,7 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	defer minifying.Wait()
 	defer cancelHost()
 	minifying.Go(func() {
-		hosted, hostErr = hostPackages(hostCtx, pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
+		hosted, hostErr = hostPackages(hostCtx, pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production, page)
 	})
 	// The bundle finds the packages the app imports, which spares a walk of
 	// the app's modules to check the record, but for when it cannot tell, or
@@ -118,6 +123,14 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	minifying.Wait()
 	if hostErr != nil {
 		return nil, nil, hostErr
+	}
+	// The packages are shaken with what the app's scripts take of them.
+	var appScripts [][]byte
+	for _, name := range slices.Sorted(maps.Keys(scripts.files)) {
+		appScripts = append(appScripts, []byte(scripts.files[name]))
+	}
+	if err := hosted.shake(appScripts); err != nil {
+		return nil, nil, err
 	}
 	// Only a build that got this far replaces the last one.
 	if err := clearOut(givenApp, givenOut); err != nil {

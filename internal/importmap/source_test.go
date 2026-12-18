@@ -56,6 +56,20 @@ func TestEntries(t *testing.T) {
 	}
 }
 
+func TestInlineModules(t *testing.T) {
+	page := `<script type="module" src="/src/main.tsx"></script>
+<script type=module>import "a";</script>
+<script TYPE="Module">import "b";</script>
+<script>import "classic";</script>
+<!-- <script type="module">import "commented";</script> -->
+<script type="module"></script>`
+
+	got := importmap.InlineModules([]byte(page))
+
+	assert.Equal(t, []string{`import "a";`, `import "b";`}, got,
+		"module scripts with code and no src, their attributes as a browser reads them")
+}
+
 func TestEntries_NoPage(t *testing.T) {
 	_, err := importmap.Entries(t.TempDir())
 

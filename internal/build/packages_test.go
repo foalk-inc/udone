@@ -181,7 +181,7 @@ func TestJoinESModules(t *testing.T) {
 				made.Integrity[file] = ""
 			}
 
-			removed, err := joinESModules(t.Context(), codes, made)
+			removed, err := joinESModules(t.Context(), codes, made, nil)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, removed)
@@ -242,7 +242,7 @@ func TestJoinESModules_Barrel(t *testing.T) {
 				made.Integrity[file] = ""
 			}
 
-			removed, err := joinESModules(t.Context(), files, made)
+			removed, err := joinESModules(t.Context(), files, made, nil)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, removed)
@@ -253,6 +253,91 @@ func TestJoinESModules_Barrel(t *testing.T) {
 			assert.Equal(t, tt.names, made.Imports)
 		})
 	}
+}
+
+// The wrapper of a package that declares its side effects is joined once,
+// shaken, after the map names its joined files no more: it still finds them.
+func TestJoinESModules_ShakenBarrel(t *testing.T) {
+	codes := map[string]string{
+		"icons@1.0.0/a.js":    `import{make}from"./make.js";export default make("a");`,
+		"icons@1.0.0/b.js":    `import{make}from"./make.js";export default make("b");`,
+		"icons@1.0.0/make.js": `export const make=n=>n+"-mark";`,
+	}
+	files := map[string][]byte{}
+	made := &importmap.Map{
+		Imports:   map[string]string{"icons": "icons@1.0.0/index.js", "udone:icons/a.js": "icons@1.0.0/a.js"},
+		Integrity: map[string]string{},
+		Barrels:   map[string]importmap.Barrel{"icons": {Names: []string{"A"}, Module: `export{default as A}from"udone:icons/a.js";`}},
+	}
+	for file, code := range codes {
+		files[file] = []byte(code)
+		made.Integrity[file] = ""
+	}
+	sh := &shaker{effects: sideEffects{"icons@1.0.0": {all: true}}}
+	removed, err := joinESModules(t.Context(), files, made, sh)
+	require.NoError(t, err)
+
+	_, err = sh.run([][]byte{[]byte(`import{A}from"icons";console.log(A);`)})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"icons@1.0.0/a.js", "icons@1.0.0/make.js"}, removed)
+	assert.Contains(t, made.Barrels["icons"].Module, `"a"`)
+	assert.Contains(t, made.Barrels["icons"].Module, `-mark`)
+	assert.NotContains(t, made.Barrels["icons"].Module, "udone:", "it imports no file by a specifier")
+}
+
+// hostPackages minifies the files at once, and fails as it would one at a
+// time: with the error of the first file, in the files' order, that has one.
+func TestHostPackages_FirstError(t *testing.T) {
+	tree := t.TempDir()
+	made := &importmap.Map{Imports: map[string]string{}, Integrity: map[string]string{}}
+	for _, name := range []string{"a", "b", "c", "d"} {
+		code := []byte("export const " + name + " = 1;")
+		require.NoError(t, os.MkdirAll(filepath.Join(tree, name), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(tree, name, "index.js"), code, 0o644))
+		made.Imports[name] = name + "@1.0.0/index.js"
+		made.Integrity[name+"@1.0.0/index.js"] = importmap.Integrity(code)
+	}
+	made.Integrity["b@1.0.0/index.js"] = "sha384-other"
+	made.Integrity["d@1.0.0/index.js"] = "sha384-other"
+
+	_, err := hostPackages(t.Context(), tree, minifier{}, made, nil)
+
+	assert.EqualError(t, err, "b@1.0.0/index.js in the cache does not match js.importmap.json; delete "+tree+" and build again")
+}
+
+// A module that no shaken module imports any more is no file of the
+// output: the record neither preloads, maps, redirects nor hashes it.
+func TestHostedPackages_Shake_Dropped(t *testing.T) {
+	codes := map[string]string{
+		"a.js":      `import{x}from"./shared.js";export const a="a-mark";export const a2=()=>x;`,
+		"b.js":      `import{x}from"./shared.js";export const b=()=>x,b2="b2-mark";`,
+		"shared.js": `export const x="x-mark";`,
+	}
+	tree := t.TempDir()
+	made := &importmap.Map{
+		Imports:   map[string]string{"p/a": "p@1.0.0/a.js", "p/b": "p@1.0.0/b.js"},
+		Integrity: map[string]string{},
+		Redirects: map[string]string{"p@1.0.0/shared": "p@1.0.0/shared.js"},
+		Preload:   []string{"p@1.0.0/a.js", "p@1.0.0/b.js", "p@1.0.0/shared.js"},
+	}
+	require.NoError(t, os.MkdirAll(filepath.Join(tree, "p"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(tree, "p", "package.json"), []byte(`{"name":"p","sideEffects":false}`), 0o644))
+	for name, code := range codes {
+		require.NoError(t, os.WriteFile(filepath.Join(tree, "p", name), []byte(code), 0o644))
+		made.Integrity["p@1.0.0/"+name] = importmap.Integrity([]byte(code))
+	}
+	hosted, err := hostPackages(t.Context(), tree, minifier{}, made, nil)
+	require.NoError(t, err)
+
+	err = hosted.shake([][]byte{[]byte(`import{a}from"p/a";import{b2}from"p/b";console.log(a,b2);`)})
+
+	require.NoError(t, err)
+	assert.NotContains(t, hosted.codes, "p/1.0.0/shared.js")
+	assert.NotContains(t, hosted.made.Integrity, "p/1.0.0/shared.js")
+	assert.Equal(t, []string{"p/1.0.0/a.js", "p/1.0.0/b.js"}, hosted.made.Preload)
+	assert.Empty(t, hosted.made.Redirects)
+	assert.Equal(t, map[string]string{"p/a": "p/1.0.0/a.js", "p/b": "p/1.0.0/b.js"}, hosted.made.Imports)
 }
 
 func TestPackageDir(t *testing.T) {
@@ -392,7 +477,7 @@ func TestHostPackages_Canceled(t *testing.T) {
 		Integrity: map[string]string{"a@1.0.0/index.js": "sha384-x"},
 	}
 
-	_, err := hostPackages(ctx, t.TempDir(), minifier{}, made)
+	_, err := hostPackages(ctx, t.TempDir(), minifier{}, made, nil)
 
 	assert.ErrorIs(t, err, context.Canceled)
 }
@@ -409,7 +494,7 @@ func TestJoinESModules_Canceled(t *testing.T) {
 		Integrity: map[string]string{"a@1.0.0/index.js": "", "a@1.0.0/x.js": ""},
 	}
 
-	_, err := joinESModules(ctx, codes, made)
+	_, err := joinESModules(ctx, codes, made, nil)
 
 	assert.ErrorIs(t, err, context.Canceled)
 }

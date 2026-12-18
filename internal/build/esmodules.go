@@ -54,7 +54,11 @@ type esImport struct {
 // more than that. So does every file of a package that loads files by a
 // pattern, as import(`./locale/${name}.js`) does: the files it may load are
 // not known, and each must stay at its own URL.
-func joinESModules(ctx context.Context, codes map[string][]byte, made *importmap.Map) ([]string, error) {
+//
+// With a shaker, the modules of packages that declare their side effects
+// are left for its run to write, which shakes them to hold only what the
+// modules that import them take: see shaker.run.
+func joinESModules(ctx context.Context, codes map[string][]byte, made *importmap.Map, shake *shaker) ([]string, error) {
 	var files []string
 	for file := range codes {
 		if _, commonJS := made.Requires[file]; !commonJS && isScript(file) {
@@ -90,6 +94,9 @@ func joinESModules(ctx context.Context, codes map[string][]byte, made *importmap
 			own[target] = true
 		}
 	}
+	// What loads a file by other than a static relative import of its own
+	// package: it is written even if no module imports it once shaken.
+	pinned := maps.Clone(own)
 	edges := make(map[string][]string, len(files))
 	for _, file := range files {
 		edges[file] = nil
@@ -101,7 +108,7 @@ func joinESModules(ctx context.Context, codes map[string][]byte, made *importmap
 			case imp.target == "":
 				own[file] = true // the import stays as written, relative to the file
 			case imp.dynamic, packageDir(imp.target) != packageDir(file):
-				own[imp.target] = true
+				own[imp.target], pinned[imp.target] = true, true
 			case isES[imp.target]:
 				edges[file] = append(edges[file], imp.target)
 			}
@@ -111,7 +118,7 @@ func joinESModules(ctx context.Context, codes map[string][]byte, made *importmap
 	for specifier, b := range made.Barrels {
 		module := importmap.BarrelPath(specifier) // no package file, which has a version
 		wrappers[module] = specifier
-		own[module] = true
+		own[module], pinned[module] = true, true
 		edges[module] = nil
 		for _, imported := range b.Files() {
 			if target := made.Imports[imported]; isES[target] {
@@ -137,34 +144,89 @@ func joinESModules(ctx context.Context, codes map[string][]byte, made *importmap
 		}
 		modules = groupFiles(edges, own)
 	}
+	published, recorded := maps.Clone(codes), maps.Clone(made.Barrels)
+	var shaken map[string]*shakeable
+	if shake != nil {
+		// A package that loads files by a pattern may load any of them
+		// whole, which no importer's code says: none of its modules is
+		// shaken.
+		declared := maps.Clone(shake.effects)
+		for dir := range patterned {
+			delete(declared, dir)
+		}
+		shaken = shakeables(modules, wrappers, isES, codes, published, recorded, made, declared)
+	}
+	// The modules that join files, but for those a shaker writes: they are
+	// joined only once, shaken or not. Each ES module is bundled apart from
+	// the others, at once; the wrappers one at a time, for each adds to the
+	// map.
+	type join struct {
+		module string
+		code   []byte
+		err    error
+	}
+	var joins []*join
 	var removed []string
 	for _, module := range slices.Sorted(maps.Keys(modules)) {
 		joined := modules[module]
 		if len(joined) == 0 {
 			continue
 		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if specifier, ok := wrappers[module]; ok {
-			b := made.Barrels[specifier]
-			code, err := wrapperModule(b, joined, codes, made)
-			if err != nil {
-				return nil, err
-			}
-			b.Module = string(code)
-			made.Barrels[specifier] = b
-		} else {
-			code, err := esModule(module, joined, codes, made)
-			if err != nil {
-				return nil, err
-			}
-			codes[module] = code
-		}
 		for _, f := range joined {
 			delete(codes, f)
 		}
 		removed = append(removed, joined...)
+		if shaken[module] == nil {
+			joins = append(joins, &join{module: module})
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for _, j := range joins {
+			if specifier, ok := wrappers[j.module]; ok {
+				b := made.Barrels[specifier]
+				j.code, j.err = wrapperModule(specifier, b, wrapperFiles(b, made), modules[j.module], published, made, nil)
+			}
+		}
+	})
+	for _, j := range joins {
+		if _, ok := wrappers[j.module]; !ok {
+			wg.Go(func() { j.code, j.err = esModule(j.module, modules[j.module], published, made, nil) })
+		}
+	}
+	wg.Wait()
+	for _, j := range joins {
+		if j.err != nil {
+			return nil, j.err
+		}
+		if specifier, ok := wrappers[j.module]; ok {
+			b := made.Barrels[specifier]
+			b.Module = string(j.code)
+			made.Barrels[specifier] = b
+		} else {
+			codes[j.module] = j.code
+		}
+	}
+	if shake != nil {
+		shake.made, shake.published = made, published
+		err := shake.prepare(shaken, pinned, imports, func() map[string][]byte {
+			written := map[string][]byte{}
+			for file, code := range codes {
+				if isScript(file) {
+					written[file] = code
+				}
+			}
+			for module, specifier := range wrappers {
+				written[module] = []byte(made.Barrels[specifier].Module)
+			}
+			return written
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 	slices.Sort(removed)
 	// Only a wrapper imported a joined file by a specifier, and holds it now.
@@ -288,25 +350,33 @@ func esImports(files []string, codes map[string][]byte, made *importmap.Map) (ma
 	return imports, patterned, nil
 }
 
+// wrapperFiles maps the specifiers by which the wrapper b imports files of
+// the record to those files.
+func wrapperFiles(b importmap.Barrel, made *importmap.Map) map[string]string {
+	files := map[string]string{}
+	for _, specifier := range b.Files() {
+		files[specifier] = made.Imports[specifier]
+	}
+	return files
+}
+
 // esModule bundles the ES module file module with the files joined to it,
 // from their code in codes. It leaves every other import as it is, but for
 // one of a file of the record, which it makes relative to the module.
-func esModule(module string, joined []string, codes map[string][]byte, made *importmap.Map) ([]byte, error) {
-	return joinModule(module, codes[module], nil, joined, codes, made, func(target string) (string, error) {
+func esModule(module string, joined []string, codes map[string][]byte, made *importmap.Map, sh *shape) ([]byte, error) {
+	return joinModule(module, codes[module], nil, joined, codes, made, sh, func(target string) (string, error) {
 		return relativeURL(path.Dir(hostedPath(module)), hostedPath(target)), nil
 	})
 }
 
 // wrapperModule bundles the wrapper b with the files joined to it, from their
-// code in codes. The wrapper is not below the package files, so it imports
-// any other file of the record by a specifier, which it adds to the map.
-func wrapperModule(b importmap.Barrel, joined []string, codes map[string][]byte, made *importmap.Map) ([]byte, error) {
-	files := map[string]string{}
-	for _, specifier := range b.Files() {
-		files[specifier] = made.Imports[specifier]
-	}
+// code in codes; files are the files it imports, by specifier, as
+// wrapperFiles gives them before the map names the joined ones no more. The
+// wrapper is not below the package files, so it imports any other file of
+// the record by a specifier, which it adds to the map.
+func wrapperModule(specifier string, b importmap.Barrel, files map[string]string, joined []string, codes map[string][]byte, made *importmap.Map, sh *shape) ([]byte, error) {
 	var mu sync.Mutex
-	return joinModule("wrapper", []byte(b.Module), files, joined, codes, made, func(target string) (string, error) {
+	return joinModule(importmap.BarrelPath(specifier), []byte(b.Module), files, joined, codes, made, sh, func(target string) (string, error) {
 		specifier, err := importmap.FileSpecifier(target)
 		if err != nil {
 			return "", err
@@ -322,14 +392,27 @@ func wrapperModule(b importmap.Barrel, joined []string, codes map[string][]byte,
 // their code in codes. files maps the specifiers by which the module imports
 // files of the record, besides relative ones. It leaves every other import
 // as it is, but for one of a file of the record, which outside names.
-// The code has no legal comments: minify took them out.
-func joinModule(module string, code []byte, files map[string]string, joined []string, codes map[string][]byte, made *importmap.Map, outside func(target string) (string, error)) ([]byte, error) {
+// The code has no legal comments: minify took them out. With a shape, the
+// module exports only what the shape's entry does, and esbuild leaves out
+// the code that needs none of it, and the files of the record the shape
+// says are free of side effects whose exports it does not use.
+func joinModule(module string, code []byte, files map[string]string, joined []string, codes map[string][]byte, made *importmap.Map, sh *shape, outside func(target string) (string, error)) ([]byte, error) {
 	member := map[string]bool{module: true}
 	for _, f := range joined {
 		member[f] = true
 	}
+	entry := module
+	if sh != nil {
+		entry = shakeNamespace + ":" + shakeEntry
+	}
+	marked := func(target string) api.SideEffects {
+		if sh != nil && sh.free(target) {
+			return api.SideEffectsFalse
+		}
+		return api.SideEffectsTrue
+	}
 	result := api.Build(api.BuildOptions{
-		EntryPoints:       []string{module},
+		EntryPoints:       []string{entry},
 		Bundle:            true,
 		Write:             false,
 		Format:            api.FormatESModule,
@@ -341,21 +424,38 @@ func joinModule(module string, code []byte, files map[string]string, joined []st
 		LogLevel:          api.LogLevelSilent,
 		Plugins: []api.Plugin{{Name: "udone-join", Setup: func(b api.PluginBuild) {
 			b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-				if args.Kind == api.ResolveEntryPoint {
+				switch {
+				case args.Kind == api.ResolveEntryPoint && sh != nil:
+					return api.OnResolveResult{Path: shakeEntry, Namespace: shakeNamespace}, nil
+				case args.Kind == api.ResolveEntryPoint:
 					return api.OnResolveResult{Path: args.Path, Namespace: packageNamespace}, nil
+				case args.Namespace == shakeNamespace && strings.HasPrefix(args.Path, namespacePrefix):
+					return api.OnResolveResult{Path: args.Path, Namespace: shakeNamespace}, nil
 				}
-				target, ok := relativeFile(made, args.Importer, args.Path)
+				// The shape names the module and the files of the record as
+				// they are.
+				target, ok := args.Path, args.Namespace == shakeNamespace
+				if !ok {
+					target, ok = relativeFile(made, args.Importer, args.Path)
+				}
 				if !ok && args.Importer == module {
 					target, ok = files[args.Path]
 				}
 				switch {
 				case ok && member[target] && args.Kind != api.ResolveJSDynamicImport:
-					return api.OnResolveResult{Path: target, Namespace: packageNamespace}, nil
+					return api.OnResolveResult{Path: target, Namespace: packageNamespace, SideEffects: marked(target)}, nil
 				case ok:
 					name, err := outside(target)
-					return api.OnResolveResult{Path: name, External: true}, err
+					return api.OnResolveResult{Path: name, External: true, SideEffects: marked(target)}, err
 				}
 				return api.OnResolveResult{Path: args.Path, External: true}, nil
+			})
+			b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: shakeNamespace}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
+				contents := sh.entry
+				if name, ok := strings.CutPrefix(args.Path, namespacePrefix); ok {
+					contents = sh.namespaces[name]
+				}
+				return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS}, nil
 			})
 			b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: packageNamespace}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 				contents := string(codes[args.Path])

@@ -13,22 +13,25 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/files"
 	"github.com/foalk-inc/udone/internal/importmap"
 )
 
-// hostPackages minifies every package file of made, for hostedPackages.write
-// to write below udone/npm/<hash>/ in the output, as hostedPath lays them
-// out, so that the page loads its packages from its own origin. Each
-// file is read from the unpacked tree in pkgDir and must have the hash the
-// record gives it, the hash of the file as published; the map it returns
-// holds the hashes of the files as written instead.
+// hostPackages minifies every package file of made, for hostedPackages.shake
+// to finish and hostedPackages.write to write below udone/npm/<hash>/ in
+// the output, as hostedPath lays them out, so that the page loads its
+// packages from its own origin. Each file is read from the unpacked tree in
+// pkgDir and must have the hash the record gives it, the hash of the file
+// as published; the map shake leaves holds the hashes of the files as
+// written instead.
 //
 // hash is of every file written, so the directory's URL changes whenever a
 // file does, and a host can keep them all for good, like the app's scripts.
@@ -44,43 +47,87 @@ import (
 // joinESModules, so that the page requests a file per package entry rather
 // than per package file.
 //
+// The modules of packages that declare their side effects in package.json
+// hold only what the modules that import them take, the app's scripts among
+// them: hostPackages needs nothing of the app, and reads the rest, and shake
+// reads the app's scripts and shakes them. See shaker. What each kept is
+// written as shakeReportPath, below udone. page is index.html, whose inline
+// module scripts must import none of them.
+//
 // Minifying takes out what esbuild calls legal comments, such as React's
 // @license header, which licenses gathers by package for one file of the
 // output, so that the page does not download them. Files that are not
 // JavaScript are copied as they are.
-func hostPackages(ctx context.Context, pkgDir string, m minifier, made *importmap.Map) (*hostedPackages, error) {
+func hostPackages(ctx context.Context, pkgDir string, m minifier, made *importmap.Map, page []byte) (*hostedPackages, error) {
 	files := slices.Sorted(maps.Keys(made.Integrity))
+	effects, err := readSideEffects(pkgDir, files)
+	if err != nil {
+		return nil, err
+	}
+	// Each file is read and minified apart, at once; the first error, in
+	// the files' order, is the one returned.
+	type minified struct {
+		code     []byte
+		legal    []string
+		commonJS bool
+		err      error
+	}
+	results := make([]minified, len(files))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for i, file := range files {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			r := &results[i]
+			if r.err = ctx.Err(); r.err != nil {
+				return
+			}
+			treePath, err := importmap.TreePath(file)
+			if err != nil {
+				r.err = fmt.Errorf("package file %s: %w", file, err)
+				return
+			}
+			source, err := os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(treePath)))
+			if err != nil {
+				r.err = fmt.Errorf("package file %s: %w", file, err)
+				return
+			}
+			if importmap.Integrity(source) != made.Integrity[file] {
+				r.err = fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and build again", file, pkgDir)
+				return
+			}
+			_, commonJS := made.Requires[file]
+			if !commonJS || !isScript(file) {
+				// A file of a package that declares its side effects keeps its
+				// whitespace, and with it the comments that mark a call free of
+				// side effects, /* @__PURE__ */, which esbuild drops with the
+				// whitespace: shaking leaves out what they mark, and minifies
+				// the module fully when it writes it.
+				r.code, r.legal, r.err = m.transform(file, source, api.FormatESModule, !effects.declared(file))
+				return
+			}
+			// Minified first on its own, where process.env.NODE_ENV is
+			// replaced: in the function commonJSModule puts it in, process is
+			// a parameter.
+			r.commonJS = true
+			r.code, r.legal, r.err = m.minify(file, source, api.FormatCommonJS)
+		})
+	}
+	wg.Wait()
 	codes := make(map[string][]byte, len(files))
 	bodies := map[string][]byte{}  // each CommonJS file's code, minified
 	legal := map[string][]string{} // the legal comments of each package, by packageDir
-	for _, file := range files {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	for i, file := range files {
+		switch r := results[i]; {
+		case r.err != nil:
+			return nil, r.err
+		case r.commonJS:
+			bodies[file] = r.code
+		default:
+			codes[file] = r.code
 		}
-		treePath, err := importmap.TreePath(file)
-		if err != nil {
-			return nil, fmt.Errorf("package file %s: %w", file, err)
-		}
-		source, err := os.ReadFile(filepath.Join(pkgDir, filepath.FromSlash(treePath)))
-		if err != nil {
-			return nil, fmt.Errorf("package file %s: %w", file, err)
-		}
-		if importmap.Integrity(source) != made.Integrity[file] {
-			return nil, fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and build again", file, pkgDir)
-		}
-		_, commonJS := made.Requires[file]
-		var comments []string
-		if !commonJS || !isScript(file) {
-			if codes[file], comments, err = m.minify(file, source, api.FormatESModule); err != nil {
-				return nil, err
-			}
-		} else if bodies[file], comments, err = m.minify(file, source, api.FormatCommonJS); err != nil {
-			// Minified first on its own, where process.env.NODE_ENV is
-			// replaced: in the function commonJSModule puts it in, process
-			// is a parameter.
-			return nil, err
-		}
-		legal[packageDir(file)] = append(legal[packageDir(file)], comments...)
+		legal[packageDir(file)] = append(legal[packageDir(file)], results[i].legal...)
 	}
 	hosted := withoutForwarders(made, bodies)
 	required := requiredFiles(hosted)
@@ -101,10 +148,46 @@ func hostPackages(ctx context.Context, pkgDir string, m minifier, made *importma
 		}
 	}
 	hosted.Barrels = maps.Clone(hosted.Barrels) // joinESModules writes files into wrappers
-	removed, err := joinESModules(ctx, codes, hosted)
+	if err := checkInlineImports(page, hosted, effects); err != nil {
+		return nil, err
+	}
+	shake := &shaker{effects: effects}
+	removed, err := joinESModules(ctx, codes, hosted, shake)
 	if err != nil {
 		return nil, err
 	}
+	return &hostedPackages{made: hosted, codes: codes, licenses: licenses(legal), removed: removed, shaker: shake}, nil
+}
+
+// hostedPackages is what hostPackages made.
+type hostedPackages struct {
+	// dir holds the package files, relative to the output, with a trailing
+	// slash, once shaken.
+	dir string
+	// made is the record of the files as written.
+	made *importmap.Map
+	// codes are the files to write below dir, by their path there.
+	codes map[string][]byte
+
+	// licenses is what licensesFile holds, if anything.
+	licenses []byte
+
+	removed []string // the files written into others' modules
+	shaker  *shaker
+}
+
+// shake shakes the modules of h with what app, the app's scripts, takes of
+// them, and finishes the record and dir with the files as they are then.
+func (h *hostedPackages) shake(app [][]byte) error {
+	hosted, codes := h.made, h.codes
+	dropped, err := h.shaker.run(app)
+	if err != nil {
+		return err
+	}
+	removed := append(h.removed, dropped...)
+	// A wrapper may have imported a dropped module by a specifier before it
+	// was shaken.
+	maps.DeleteFunc(hosted.Imports, func(_, file string) bool { return slices.Contains(dropped, file) })
 	for _, f := range removed {
 		delete(hosted.Integrity, f)
 	}
@@ -128,14 +211,11 @@ func hostPackages(ctx context.Context, pkgDir string, m minifier, made *importma
 		whole.Write(fmt.Appendf(nil, "%s\x00%d\x00", file, len(codes[file])))
 		whole.Write(codes[file])
 	}
-	dir := udone + "/npm/" + hex.EncodeToString(whole.Sum(nil)[:4]) + "/"
+	h.dir = udone + "/npm/" + hex.EncodeToString(whole.Sum(nil)[:4]) + "/"
 	for file, code := range codes {
 		hosted.Integrity[file] = integrity(code)
 	}
-	if err := hostFiles(hosted, codes); err != nil {
-		return nil, err
-	}
-	return &hostedPackages{dir: dir, made: hosted, codes: codes, licenses: licenses(legal)}, nil
+	return hostFiles(hosted, codes)
 }
 
 // licensesFile is where the output holds the legal comments of the
@@ -261,22 +341,12 @@ func hostFiles(made *importmap.Map, codes map[string][]byte) error {
 	return nil
 }
 
-// hostedPackages is what hostPackages made.
-type hostedPackages struct {
-	// dir holds the package files, relative to the output, with a trailing
-	// slash.
-	dir string
-	// made is the record of the files as written.
-	made *importmap.Map
-	// codes are the files to write below dir, by their path there.
-	codes map[string][]byte
-	// licenses is what licensesFile holds, if anything.
-	licenses []byte
-}
-
-// write writes the package files of h into outDir, and licensesFile if
-// they have legal comments.
+// write writes the package files of h into outDir, what shaking kept, and
+// licensesFile if they have legal comments.
 func (h *hostedPackages) write(outDir string) error {
+	if err := writeShakeReport(outDir, h.shaker.decided); err != nil {
+		return err
+	}
 	for file, code := range h.codes {
 		if err := writeFile(outDir, h.dir+file, string(code)); err != nil {
 			return err
@@ -519,13 +589,19 @@ type minifier struct {
 }
 
 func (m minifier) minify(file string, source []byte, format api.Format) (code []byte, legal []string, err error) {
+	return m.transform(file, source, format, true)
+}
+
+// transform minifies source, as minify does, but for its whitespace unless
+// whitespace is set.
+func (m minifier) transform(file string, source []byte, format api.Format, whitespace bool) (code []byte, legal []string, err error) {
 	if !isScript(file) {
 		return source, nil, nil
 	}
 	options := api.TransformOptions{
 		Loader: api.LoaderJS, Format: format, Sourcefile: file,
 		Charset:          api.CharsetUTF8,
-		MinifyWhitespace: true, MinifyIdentifiers: true, MinifySyntax: true,
+		MinifyWhitespace: whitespace, MinifyIdentifiers: true, MinifySyntax: true,
 		LegalComments: api.LegalCommentsExternal,
 		Define:        map[string]string{"process.env.NODE_ENV": `"production"`},
 		LogLevel:      api.LogLevelSilent,

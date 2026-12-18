@@ -72,7 +72,7 @@ func slow(pkgDir string, packages []npm.Package, app *App, fromPackages map[stri
 			continue
 		}
 		// Only a barrel could have loaded in part.
-		output, _, err := reexports(pkgDir, packages, inTree, "export * from "+quote(inTree)+";", conditions, define)
+		output, _, err := reexports(pkgDir, packages, inTree, "export * from "+Quote(inTree)+";", conditions, define)
 		if err != nil {
 			return nil, err
 		}
