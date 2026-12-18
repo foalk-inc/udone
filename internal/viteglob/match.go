@@ -138,14 +138,16 @@ func braces(p string) []string {
 	return out
 }
 
-// Watched lists, sorted, the app files that the patterns match, as Module
-// gives them, and the directories their walks start in, which dev watches
-// for files that come and go.
-func Watched(app fs.FS, patterns []string) (files, dirs []string, err error) {
-	files, err = match(app, patterns, nil)
-	if err != nil {
-		return nil, nil, err
-	}
+// Match lists, sorted, the app files that the patterns match, as Module
+// gives them.
+func Match(app fs.FS, patterns []string) ([]string, error) {
+	return match(app, patterns, nil)
+}
+
+// Roots are the directories, sorted, where the patterns' walks start, which
+// dev watches for files that come and go.
+func Roots(patterns []string) []string {
+	var dirs []string
 	for _, p := range patterns {
 		for _, e := range braces(p) {
 			if root := staticRoot(e); !slices.Contains(dirs, root) {
@@ -154,7 +156,7 @@ func Watched(app fs.FS, patterns []string) (files, dirs []string, err error) {
 		}
 	}
 	slices.Sort(dirs)
-	return files, dirs, nil
+	return dirs
 }
 
 // Matches reports whether one of patterns, as Module gives them, matches the

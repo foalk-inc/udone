@@ -75,10 +75,9 @@ func (g Glob) Module(app fs.FS, file, code string) (string, []string, error) {
 
 // options are the second argument of a call, as Vite takes them.
 type options struct {
-	eager  bool
-	query  string // "", "?raw" or "?url"
-	name   string // the export to take; empty for the whole module
-	hasImp bool
+	eager bool
+	query string // "", "?raw" or "?url"
+	name  string // the export to take; empty for the whole module
 }
 
 // expand is the object a call with args gives, the imports it needs (named
@@ -92,7 +91,7 @@ func expand(app fs.FS, file string, args parsed, first int) (string, []string, [
 		return "", nil, nil, fmt.Errorf("udone takes { eager: true } only for now, which loads every file with the module; write it in the call")
 	}
 	var include, exclude []string
-	var keyed []string // the patterns as written, for the keys
+	relative := false // keys are relative to the module when its first pattern is
 	for _, p := range args.patterns {
 		negate := strings.HasPrefix(p, "!")
 		rel, err := resolve(file, strings.TrimPrefix(p, "!"))
@@ -102,15 +101,16 @@ func expand(app fs.FS, file string, args parsed, first int) (string, []string, [
 		if negate {
 			exclude = append(exclude, rel)
 		} else {
+			if include == nil {
+				relative = strings.HasPrefix(p, ".")
+			}
 			include = append(include, rel)
-			keyed = append(keyed, p)
 		}
 	}
 	files, err := match(app, include, exclude)
 	if err != nil {
 		return "", nil, nil, err
 	}
-	relative := len(keyed) > 0 && strings.HasPrefix(keyed[0], ".")
 	dir := path.Dir(file)
 	var entries, imports []string
 	for i, f := range files {
@@ -141,11 +141,11 @@ func expand(app fs.FS, file string, args parsed, first int) (string, []string, [
 			}
 			imports = append(imports, "import * as "+ns+" from "+strconv.Quote(spec)+attrs+";")
 			value = ns
-			if o.hasImp {
+			if o.name != "" {
 				value = ns + "[" + strconv.Quote(o.name) + "]"
 			}
 		}
-		if o.query != "" && !o.hasImp {
+		if o.query != "" && o.name == "" {
 			value = "{ default: " + value + " }"
 		} else if o.query != "" && o.name != "default" {
 			return "", nil, nil, fmt.Errorf("a %s file has only a default export, not %q", o.query, o.name)
@@ -165,13 +165,10 @@ func readOptions(raw map[string]any) (options, error) {
 				return o, fmt.Errorf("eager is true or false")
 			}
 			o.eager = b
-		case "query", "as":
+		case "query":
 			s, ok := v.(string)
 			if !ok {
-				return o, fmt.Errorf("%s is a string", k)
-			}
-			if k == "as" { // Vite's older form: as: "raw"
-				s = "?" + s
+				return o, fmt.Errorf("query is a string")
 			}
 			if s != "?raw" && s != "?url" {
 				return o, fmt.Errorf("udone takes the queries ?raw and ?url, not %q", s)
@@ -182,7 +179,7 @@ func readOptions(raw map[string]any) (options, error) {
 			if !ok || s == "" {
 				return o, fmt.Errorf("import names an export, such as \"default\"")
 			}
-			o.name, o.hasImp = s, true
+			o.name = s
 		default:
 			return o, fmt.Errorf("udone takes eager, query and import, not %s", k)
 		}

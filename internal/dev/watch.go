@@ -313,11 +313,7 @@ func (s *sources) globDir(name string) bool {
 	if s.globs == nil {
 		return false
 	}
-	_, dirs, err := viteglob.Watched(s.fsys, s.globs())
-	if err != nil {
-		return false
-	}
-	for _, d := range dirs {
+	for _, d := range viteglob.Roots(s.globs()) {
 		if d == "." || name == d || strings.HasPrefix(name, d+"/") {
 			return true
 		}
@@ -331,12 +327,13 @@ func (s *sources) scanGlobs(seen map[string]bool, changed func(name string)) {
 	if s.globs == nil {
 		return
 	}
-	files, dirs, err := viteglob.Watched(s.fsys, s.globs())
+	patterns := s.globs()
+	files, err := viteglob.Match(s.fsys, patterns)
 	if err != nil {
 		s.log.Debug("watch", "err", err)
 		return
 	}
-	for _, d := range dirs {
+	for _, d := range viteglob.Roots(patterns) {
 		_ = fs.WalkDir(s.fsys, d, func(name string, entry fs.DirEntry, err error) error {
 			if err == nil && entry.IsDir() {
 				s.watch(name)
