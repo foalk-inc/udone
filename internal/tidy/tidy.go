@@ -20,7 +20,6 @@ import (
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
-	"github.com/foalk-inc/udone/internal/tsgo/semver"
 )
 
 type compiler interface {
@@ -231,11 +230,7 @@ func OutsideRanges(locals []localpkg.Package, packages []npm.Package, jsr map[st
 			if !ok {
 				continue
 			}
-			want, ok := semver.TryParseVersionRange(declared)
-			if !ok {
-				continue
-			}
-			if v, err := semver.TryParseVersion(resolved); err == nil && !want.Test(&v) {
+			if in, ok := npm.InRange(declared, resolved); ok && !in {
 				outside = append(outside, fmt.Sprintf("%s gives %s %q, but the app has %s %s, which its modules get too",
 					filepath.ToSlash(filepath.Join(p.Dir, "package.json")), name, p.Ranges[name], name, resolved))
 			}
