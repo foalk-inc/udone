@@ -28,6 +28,40 @@ var compiledFilter = `\.(` + strings.ReplaceAll(strings.Join(compiledExts, "|"),
 // built as a .js file.
 func Compiled(ext string) bool { return slices.Contains(compiledExts, ext) }
 
+// InlineModules are the code of the module scripts page, the app's
+// index.html, holds itself, with no src, read as PageEntries reads the page.
+func InlineModules(page []byte) []string {
+	var modules []string
+	// A copy: the lexer writes into what it reads.
+	l := html.NewLexer(parse.NewInputBytes(bytes.Clone(page)))
+	var tag, kind string
+	var src, inline bool
+	for {
+		tt, data := l.Next()
+		switch tt {
+		case html.ErrorToken:
+			return modules
+		case html.StartTagToken:
+			tag, kind, src = strings.ToLower(string(l.Text())), "", false
+		case html.AttributeToken:
+			switch strings.ToLower(string(l.AttrKey())) {
+			case "src":
+				src = true
+			case "type":
+				kind = strings.ToLower(strings.TrimSpace(compat.AttrValue(l.AttrVal())))
+			}
+		case html.StartTagCloseToken:
+			inline = tag == "script" && kind == "module" && !src
+			continue
+		case html.TextToken:
+			if inline {
+				modules = append(modules, string(data))
+			}
+		}
+		inline = false
+	}
+}
+
 // Entries lists the modules index.html loads itself: the src of its module
 // scripts (PageEntries), on disk. The app's imports are followed
 // from them.

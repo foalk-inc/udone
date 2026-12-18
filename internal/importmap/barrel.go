@@ -40,10 +40,10 @@ const barrelNamespace = "barrel"
 // exports under the same words.
 const barrelFile = "udone:"
 
-// wholeModule, among the names imported from a specifier, means the app uses
+// WholeModule, among the names imported from a specifier, means the app uses
 // the module as a whole, as with import * as or import(): no wrapper can
-// cover that.
-const wholeModule = "*"
+// cover that. ClauseBindings binds the name of an import * as to it.
+const WholeModule = "*"
 
 var (
 	// namespaceGetters matches esbuild's call that gives the entry's
@@ -121,10 +121,10 @@ func (r *Map) Stale(app *App) []string {
 // itself rather than re-export it from a file of its own package: then the
 // package loads as it is, and own lists, sorted, the names the entry defines.
 func barrel(pkgDir string, packages []npm.Package, specifier string, names []string, conditions []string, define map[string]string) (b *Barrel, entry string, own []string, err error) {
-	if len(names) == 0 || slices.Contains(names, wholeModule) {
+	if len(names) == 0 || slices.Contains(names, WholeModule) {
 		return nil, "", nil, nil
 	}
-	output, entry, err := reexports(pkgDir, packages, specifier, "export { "+strings.Join(names, ", ")+" } from "+quote(specifier)+";", conditions, define)
+	output, entry, err := reexports(pkgDir, packages, specifier, "export { "+strings.Join(names, ", ")+" } from "+Quote(specifier)+";", conditions, define)
 	if err != nil || output == "" {
 		return nil, "", nil, err
 	}
@@ -215,7 +215,7 @@ func reexports(pkgDir string, packages []npm.Package, specifier, source string, 
 
 // origin is where esbuild's output takes a name it exports from: a package
 // file, as the specifier by which a wrapper imports it, and the name the file
-// exports, or wholeModule for its namespace. The file is "" for a name the
+// exports, or WholeModule for its namespace. The file is "" for a name the
 // entry defines itself, as code of its own or through export * from, which
 // esbuild cannot follow into a file it leaves unbundled, and for a name the
 // entry's code uses, such as by Menu.Item = MenuItem: the wrapper would skip
@@ -233,7 +233,7 @@ func exportsOf(output string) map[string]origin {
 		if json.Unmarshal([]byte(m[2]), &file) != nil || !strings.HasPrefix(file, barrelFile) || strings.Contains(m[1], `"`) {
 			continue
 		}
-		for local, name := range clauseBindings(m[1]) {
+		for local, name := range ClauseBindings(m[1]) {
 			bound[local] = origin{file, name}
 		}
 	}
@@ -258,11 +258,7 @@ func exportsOf(output string) map[string]origin {
 			used[o.file] = true
 		}
 	}
-	for item := range strings.SplitSeq(output[last[2]:last[3]], ",") {
-		local, exported, renamed := strings.Cut(strings.TrimSpace(item), " as ")
-		if !renamed {
-			exported = local
-		}
+	for exported, local := range exportList(output[last[2]:last[3]]) {
 		if o := bound[local]; !used[o.file] {
 			exports[exported] = o
 		} else {
@@ -270,6 +266,32 @@ func exportsOf(output string) map[string]origin {
 		}
 	}
 	return exports
+}
+
+// ExportedNames maps each name the export that ends esbuild's output, as
+// export{a,b as c}, exports to its local name: here a to a, and c to b.
+func ExportedNames(output string) map[string]string {
+	last := lastExport.FindStringSubmatch(output)
+	if last == nil {
+		return map[string]string{}
+	}
+	return exportList(last[1])
+}
+
+// exportList maps each name a list of exports, as a,b as c, exports to its
+// local name.
+func exportList(list string) map[string]string {
+	names := map[string]string{}
+	for item := range strings.SplitSeq(list, ",") {
+		local, exported, renamed := strings.Cut(strings.TrimSpace(item), " as ")
+		if !renamed {
+			exported = local
+		}
+		if local = strings.TrimSpace(local); local != "" {
+			names[strings.TrimSpace(exported)] = local
+		}
+	}
+	return names
 }
 
 // wrapper is the module that re-exports what esbuild's output for an entry
@@ -285,8 +307,8 @@ func wrapper(output string) (module string, own []string) {
 		switch o := exports[exported]; {
 		case o.file == "":
 			own = append(own, exported)
-		case o.name == wholeModule:
-			lines = append(lines, "export*as "+exported+" from"+quote(o.file)+";")
+		case o.name == WholeModule:
+			lines = append(lines, "export*as "+exported+" from"+Quote(o.file)+";")
 		default:
 			byFile[o.file] = append(byFile[o.file], o.name+" as "+exported)
 		}
@@ -295,7 +317,7 @@ func wrapper(output string) (module string, own []string) {
 		return "", own
 	}
 	for _, file := range slices.Sorted(maps.Keys(byFile)) {
-		lines = append(lines, "export{"+strings.Join(byFile[file], ",")+"}from"+quote(file)+";")
+		lines = append(lines, "export{"+strings.Join(byFile[file], ",")+"}from"+Quote(file)+";")
 	}
 	return strings.Join(lines, "\n"), nil
 }
@@ -311,16 +333,17 @@ func fromFiles(output string) bool {
 	return false
 }
 
-// clauseBindings are the local names an import clause, such as X,{a as b}
+// ClauseBindings are the local names an import clause, such as X,{a as b}
 // or *as ns, binds, each to the name it imports: here default, a and
-// wholeModule.
-func clauseBindings(clause string) map[string]string {
+// WholeModule. A clause may span lines, as esbuild writes a long one when it
+// does not minify.
+func ClauseBindings(clause string) map[string]string {
 	bindings := map[string]string{}
 	before, list, braces := strings.Cut(clause, "{")
 	for part := range strings.SplitSeq(before, ",") {
 		part = strings.TrimSpace(part)
 		if ns, ok := strings.CutPrefix(part, "*"); ok {
-			bindings[strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ns), "as"))] = wholeModule
+			bindings[strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ns), "as"))] = WholeModule
 		} else if part != "" {
 			bindings[part] = "default"
 		}
@@ -331,7 +354,7 @@ func clauseBindings(clause string) map[string]string {
 			if !renamed {
 				local = name
 			}
-			if local = strings.TrimSpace(local); local != "" {
+			if name, local = strings.TrimSpace(name), strings.TrimSpace(local); local != "" {
 				bindings[local] = name
 			}
 		}
@@ -339,8 +362,8 @@ func clauseBindings(clause string) map[string]string {
 	return bindings
 }
 
-// quote is s as a JavaScript string literal.
-func quote(s string) string {
+// Quote is s as a JavaScript string literal.
+func Quote(s string) string {
 	b, _ := json.Marshal(s) // not actionable: a string always marshals
 	return string(b)
 }
@@ -374,7 +397,7 @@ func importedNames(outputs []api.OutputFile, meta metafile, specifiers map[strin
 	for _, file := range slices.Sorted(maps.Keys(meta.Inputs)) {
 		inputs[file] = true
 		for _, specifier := range meta.loads(file, specifiers) {
-			names[specifier] = append(names[specifier], wholeModule)
+			names[specifier] = append(names[specifier], WholeModule)
 			if whole[specifier] == "" {
 				whole[specifier] = file
 			}
@@ -395,7 +418,7 @@ func importedNames(outputs []api.OutputFile, meta metafile, specifiers map[strin
 			file, code := string(output.Contents[header[2]:header[3]]), output.Contents[header[1]:end]
 			for specifier, used := range readNames(code, specifiers) {
 				names[specifier] = append(names[specifier], used...)
-				if slices.Contains(used, wholeModule) && whole[specifier] == "" {
+				if slices.Contains(used, WholeModule) && whole[specifier] == "" {
 					whole[specifier] = file
 				}
 				if namedIn[specifier] == nil {
@@ -430,7 +453,7 @@ func OutputNames(code []byte, metafileJSON string, specifiers map[string]bool) (
 	names := readNames(code, specifiers)
 	for input := range meta.Inputs {
 		for _, specifier := range meta.loads(input, specifiers) {
-			names[specifier] = append(names[specifier], wholeModule)
+			names[specifier] = append(names[specifier], WholeModule)
 		}
 	}
 	for specifier := range names {
@@ -467,7 +490,7 @@ func readNames(code []byte, specifiers map[string]bool) map[string][]string {
 	}
 	for specifier := range specifiers {
 		if loads[specifier] > read[specifier] {
-			names[specifier] = append(names[specifier], wholeModule)
+			names[specifier] = append(names[specifier], WholeModule)
 		}
 	}
 	return names
@@ -490,7 +513,7 @@ func (m metafile) loads(file string, specifiers map[string]bool) []string {
 // module whole.
 func clauseNames(clause string) []string {
 	if strings.Contains(clause, `"`) {
-		return []string{wholeModule}
+		return []string{WholeModule}
 	}
-	return slices.Collect(maps.Values(clauseBindings(clause)))
+	return slices.Collect(maps.Values(ClauseBindings(clause)))
 }
