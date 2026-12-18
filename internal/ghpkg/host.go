@@ -28,7 +28,7 @@ type TagRef struct {
 type Source struct {
 	hosts map[string]string // optional host -> base URL overrides for tests
 	http  *http.Client
-	netrc *netrc
+	netrc []netrcEntry
 	git   string // git executable for fallback; "" disables it
 }
 

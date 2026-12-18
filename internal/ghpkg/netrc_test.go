@@ -15,72 +15,49 @@ import (
 )
 
 func TestParseNetrc(t *testing.T) {
-	data := []byte(`
-# comment
-machine Example.COM
-  login "a b"
-  password p\ ass
-machine other login u password p
-macdef init
-  machine ignored
-  login nope
-
-machine third
-  account acct
-  login t
-  password secret
-default login fallback password dpass
-machine after-default login x password y
-`)
-	n, err := parseNetrc(data)
-	require.NoError(t, err)
-
 	tests := map[string]struct {
-		host            string
-		login, password string
-		ok              bool
+		input    string
+		expected []netrcEntry
 	}{
-		"lowercase machine lookup": {host: "example.com", login: "a b", password: "p ass", ok: true},
-		"plain machine":            {host: "other", login: "u", password: "p", ok: true},
-		"account token ignored":    {host: "third", login: "t", password: "secret", ok: true},
-		"macdef body skipped":      {host: "ignored"},
-		"default not used":         {host: "unknown.test"},
-		"machine after default":    {host: "after-default"},
+		"one line": {
+			input:    "machine a.test login u password p\n",
+			expected: []netrcEntry{{machine: "a.test", login: "u", password: "p"}},
+		},
+		"tokens across lines and CRLF": {
+			input:    "machine a.test\r\n  login u\r\n  password p\r\n",
+			expected: []netrcEntry{{machine: "a.test", login: "u", password: "p"}},
+		},
+		"account ignored": {
+			input:    "machine a.test account x login u password p\n",
+			expected: []netrcEntry{{machine: "a.test", login: "u", password: "p"}},
+		},
+		"entry without password left out": {
+			input:    "machine a.test login u\nmachine b.test login v password q\n",
+			expected: []netrcEntry{{machine: "b.test", login: "v", password: "q"}},
+		},
+		"macdef body skipped": {
+			input: "macdef init\nmachine evil.test login x password y\n\n" +
+				"machine a.test login u password p\n",
+			expected: []netrcEntry{{machine: "a.test", login: "u", password: "p"}},
+		},
+		"default and what follows ignored": {
+			input: "machine a.test login u password p\ndefault login d password dp\n" +
+				"machine b.test login v password q\n",
+			expected: []netrcEntry{{machine: "a.test", login: "u", password: "p"}},
+		},
+		"empty": {input: ""},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			login, password, ok := n.credentials(tt.host)
-			assert.Equal(t, tt.ok, ok)
-			assert.Equal(t, tt.login, login)
-			assert.Equal(t, tt.password, password)
+			assert.Equal(t, tt.expected, parseNetrc(tt.input))
 		})
 	}
 }
 
-func TestParseNetrc_Errors(t *testing.T) {
-	tests := map[string]struct {
-		input   string
-		wantErr string
-	}{
-		"missing machine name":     {input: "machine", wantErr: `"machine" without a name`},
-		"login before machine":     {input: "login u", wantErr: `"login" before machine`},
-		"missing login value":      {input: "machine x login", wantErr: `"login" without a value`},
-		"missing macdef name":      {input: "macdef", wantErr: `"macdef" without a name`},
-		"unexpected token":         {input: "machine x bogus", wantErr: `unexpected token "bogus"`},
-		"unterminated quoted name": {input: `machine "x`, wantErr: "unterminated quoted string"},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			_, err := parseNetrc([]byte(tt.input))
-			assert.ErrorContains(t, err, tt.wantErr)
-		})
-	}
-}
-
-func TestSource_UseNetrc_MissingFile(t *testing.T) {
+func TestSource_useNetrc_MissingFile(t *testing.T) {
 	src := NewSource(nil, nil)
 
-	err := src.UseNetrc(filepath.Join(t.TempDir(), "missing"))
+	err := src.useNetrc(filepath.Join(t.TempDir(), "missing"))
 
 	require.NoError(t, err)
 	assert.Nil(t, src.netrc)
@@ -94,13 +71,10 @@ func TestSource_UseDefaultNetrc(t *testing.T) {
 
 	require.NoError(t, src.UseDefaultNetrc())
 
-	login, password, ok := src.netrc.credentials("example.test")
-	assert.True(t, ok)
-	assert.Equal(t, "u", login)
-	assert.Equal(t, "p", password)
+	assert.Equal(t, []netrcEntry{{machine: "example.test", login: "u", password: "p"}}, src.netrc)
 }
 
-func TestSource_UseNetrc_HTTPBasicAuth(t *testing.T) {
+func TestSource_useNetrc_HTTPBasicAuth(t *testing.T) {
 	sha := strings.Repeat("a", 40)
 	var gotAuth string
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -125,7 +99,7 @@ func TestSource_UseNetrc_HTTPBasicAuth(t *testing.T) {
 	netrcPath := filepath.Join(t.TempDir(), "netrc")
 	require.NoError(t, os.WriteFile(netrcPath, []byte("machine 127.0.0.1 login user password secret\n"), 0o600))
 	src := NewSource(map[string]string{"github.com": srv.URL}, srv.Client())
-	require.NoError(t, src.UseNetrc(netrcPath))
+	require.NoError(t, src.useNetrc(netrcPath))
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -141,7 +115,7 @@ func TestSource_UseNetrc_HTTPBasicAuth(t *testing.T) {
 	assert.NotEmpty(t, gotAuth)
 }
 
-func TestSource_UseNetrc_WrongHostNotSent(t *testing.T) {
+func TestSource_useNetrc_WrongHostNotSent(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Empty(t, r.Header.Get("Authorization"))
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -152,7 +126,7 @@ func TestSource_UseNetrc_WrongHostNotSent(t *testing.T) {
 	require.NoError(t, os.WriteFile(netrcPath, []byte("machine github.com login user password secret\n"), 0o600))
 	src := NewSource(map[string]string{"github.com": srv.URL}, srv.Client())
 	src.git = "" // keep this an HTTP-only check
-	require.NoError(t, src.UseNetrc(netrcPath))
+	require.NoError(t, src.useNetrc(netrcPath))
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -163,7 +137,7 @@ func TestSource_UseNetrc_WrongHostNotSent(t *testing.T) {
 	assert.ErrorContains(t, err, "401")
 }
 
-func TestSource_UseNetrc_NotSentOverHTTP(t *testing.T) {
+func TestSource_useNetrc_NotSentOverHTTP(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Empty(t, r.Header.Get("Authorization"))
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -174,7 +148,7 @@ func TestSource_UseNetrc_NotSentOverHTTP(t *testing.T) {
 	require.NoError(t, os.WriteFile(netrcPath, []byte("machine 127.0.0.1 login user password secret\n"), 0o600))
 	src := NewSource(map[string]string{"github.com": srv.URL}, srv.Client())
 	src.git = "" // keep this an HTTP-only check
-	require.NoError(t, src.UseNetrc(netrcPath))
+	require.NoError(t, src.useNetrc(netrcPath))
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

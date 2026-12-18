@@ -20,8 +20,6 @@ const (
 	maxGitStderr = 64 << 10
 )
 
-var errNoGit = errors.New("git not found")
-
 // isFallbackEligible reports whether err is an HTTP response that may succeed
 // through the user's git credentials or URL rewrites.
 func isFallbackEligible(err error) bool {
@@ -41,8 +39,8 @@ func isFallbackEligible(err error) bool {
 // remotes configured with insteadOf. Git runs in an empty directory so no
 // repository-local config or hooks are read.
 func (s *Source) tagsGit(ctx context.Context, gitURL string) (tags map[string]TagRef, err error) {
-	if s.git == "" {
-		return nil, errNoGit
+	if err := validateGitRepoURL(gitURL); err != nil {
+		return nil, err
 	}
 	dir, err := os.MkdirTemp("", "udone-git-")
 	if err != nil {
@@ -50,9 +48,6 @@ func (s *Source) tagsGit(ctx context.Context, gitURL string) (tags map[string]Ta
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
 
-	if err := validateGitRepoURL(gitURL); err != nil {
-		return nil, err
-	}
 	out, err := s.runGit(ctx, dir, maxGitRefs, "ls-remote", "--tags", "--", gitURL)
 	if err != nil {
 		return nil, err
@@ -93,9 +88,6 @@ func parseGitTags(out []byte) map[string]TagRef {
 // fetchPackGit fetches a shallow packfile with the user's git and returns its
 // bytes for the same Hash/Unpack verification as the HTTP path.
 func (s *Source) fetchPackGit(ctx context.Context, gitURL, wantSHA string) (pack []byte, err error) {
-	if s.git == "" {
-		return nil, errNoGit
-	}
 	if err := validateGitRepoURL(gitURL); err != nil {
 		return nil, err
 	}
