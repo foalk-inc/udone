@@ -2,6 +2,7 @@ package check_test
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"testing"
 
@@ -62,15 +63,26 @@ export declare namespace Util {
 }
 
 func TestDoc(t *testing.T) {
-	tree := apptest.App(t, kitDocs)
+	files := map[string]string{
+		"@jsr/qumo__moq/package.json": `{"name":"@jsr/qumo__moq","type":"module","exports":{".":{"types":"./mod.d.ts","default":"./mod.js"}}}`,
+		"@jsr/qumo__moq/mod.d.ts":     "/** A track. */\nexport declare const track: string;\n",
+	}
+	maps.Copy(files, kitDocs)
+	tree := apptest.App(t, files)
 	app := apptest.App(t, map[string]string{})
-	cfg := check.Config{AppDir: app, PkgDir: tree}
+	cfg := check.Config{AppDir: app, PkgDir: tree, JSR: map[string]string{"@qumo/moq": "@jsr/qumo__moq"}}
 	header := fmt.Sprintf("kit (%s)\n\n", filepath.ToSlash(filepath.Join(tree, "kit", "index.d.ts")))
 	tests := map[string]struct {
+		pkg    string
 		symbol string
 		want   string
 	}{
+		"a JSR package": {
+			pkg:  "@qumo/moq",
+			want: fmt.Sprintf("@qumo/moq (%s)\n\nconst track: string\n  A track.\n", filepath.ToSlash(filepath.Join(tree, "@jsr", "qumo__moq", "mod.d.ts"))),
+		},
 		"a package": {
+			pkg: "kit",
 			want: header + `class Box<T>
   A class.
 
@@ -103,6 +115,7 @@ const pi: 3.14
 `,
 		},
 		"a function": {
+			pkg:    "kit",
 			symbol: "add",
 			want: `function add(a: number, b: number): number
   Adds two numbers.
@@ -112,29 +125,34 @@ const pi: 3.14
 `,
 		},
 		"a generic function": {
+			pkg:    "kit",
 			symbol: "id",
 			want: `function id<T>(x: T): T
   Identity.
 `,
 		},
 		"a type": {
+			pkg:    "kit",
 			symbol: "Value",
 			want: `type Value = { n: number; label?: string; }
   A value.
 `,
 		},
 		"a generic type": {
+			pkg:    "kit",
 			symbol: "Pair",
 			want: `type Pair<T> = [T, T]
   A generic pair.
 `,
 		},
 		"a renamed export": {
+			pkg:    "kit",
 			symbol: "Renamed",
 			want: `type Renamed = { n: number; }
 `,
 		},
 		"a class": {
+			pkg:    "kit",
 			symbol: "Box",
 			want: `class Box<T>
   A class.
@@ -149,12 +167,14 @@ const pi: 3.14
 `,
 		},
 		"a member": {
+			pkg:    "kit",
 			symbol: "Box.get",
 			want: `get(x: number): T
   gets
 `,
 		},
 		"an interface": {
+			pkg:    "kit",
 			symbol: "Shape",
 			want: `interface Shape
   A shape.
@@ -164,6 +184,7 @@ const pi: 3.14
 `,
 		},
 		"an enum": {
+			pkg:    "kit",
 			symbol: "Color",
 			want: `enum Color
   A colour.
@@ -173,6 +194,7 @@ const pi: 3.14
 `,
 		},
 		"a namespace": {
+			pkg:    "kit",
 			symbol: "Util",
 			want: `namespace Util
   function hi(): void
@@ -182,7 +204,7 @@ const pi: 3.14
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := check.Doc(t.Context(), cfg, "kit", tt.symbol)
+			got, err := check.Doc(t.Context(), cfg, tt.pkg, tt.symbol)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)

@@ -16,7 +16,6 @@ import (
 	"github.com/foalk-inc/udone/internal/tsgo/ls"
 	"github.com/foalk-inc/udone/internal/tsgo/scanner"
 	"github.com/foalk-inc/udone/internal/tsgo/tsoptions"
-	"github.com/foalk-inc/udone/internal/tsgo/vfs/osvfs"
 )
 
 const (
@@ -33,7 +32,7 @@ func Doc(ctx context.Context, c Config, pkg, symbol string) (string, error) {
 	if pkg == "" {
 		return "", errors.New("doc: no package named")
 	}
-	program, src, imp, err := docProgram(c, pkg)
+	program, o, src, imp, err := docProgram(c, pkg)
 	if err != nil {
 		return "", err
 	}
@@ -46,14 +45,9 @@ func Doc(ctx context.Context, c Config, pkg, symbol string) (string, error) {
 	mod = ch.ResolveExternalModuleSymbol(mod)
 	exports := ch.GetExportsOfModule(mod)
 	d := &docWriter{
-		c:   ch,
-		loc: src.AsNode(),
-	}
-	d.pkgFile = packageFile(mod, src)
-	if tree := filepath.ToSlash(c.PkgDir); tree != "" {
-		if rest, ok := strings.CutPrefix(d.pkgFile, filepath.ToSlash(c.AppDir)+"/node_modules/"); ok {
-			d.pkgFile = tree + "/" + rest
-		}
+		c:       ch,
+		loc:     src.AsNode(),
+		pkgFile: o.real(packageFile(mod, src)),
 	}
 	if symbol == "" {
 		d.header(pkg)
@@ -121,47 +115,36 @@ func (d *docWriter) findMember(sym *ast.Symbol, name string) (*ast.Symbol, bool)
 }
 
 // docProgram is the program with a file that imports pkg, so that the
-// compiler resolves it as the app's packages and the checker holds its
-// types. The app's own source need not exist or type-check for the docs.
-func docProgram(c Config, pkg string) (*compiler.Program, *ast.SourceFile, *ast.ImportDeclaration, error) {
+// compiler resolves it as the app's packages, as check does, and the checker
+// holds its types; and the overlay it sees the app through. The app's own
+// source need not exist or type-check for the docs.
+func docProgram(c Config, pkg string) (*compiler.Program, *overlay, *ast.SourceFile, *ast.ImportDeclaration, error) {
 	app := filepath.ToSlash(c.AppDir)
-	options := compilerOptions(c.JSXImportSource)
-	content, err := json.Marshal(map[string]any{
-		"compilerOptions": options,
-		"include":         []string{docFileName},
-	})
+	o, err := appOverlay(c, app, docConfigName, []string{docFileName})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	specifier, err := json.Marshal(pkg)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	file := app + "/" + docFileName
-	fs := bundled.WrapFS(&overlay{
-		FS:   osvfs.FS(),
-		app:  app,
-		tree: filepath.ToSlash(c.PkgDir),
-		files: map[string]string{
-			app + "/" + docConfigName: string(content),
-			file:                      "import * as _doc from " + string(specifier) + ";\n",
-		},
-	})
-	host := compiler.NewCachedFSCompilerHost(app, fs, bundled.LibPath(), nil, nil, nil)
+	o.files[file] = "import * as _doc from " + string(specifier) + ";\n"
+	host := compiler.NewCachedFSCompilerHost(app, bundled.WrapFS(o), bundled.LibPath(), nil, nil, nil)
 	config, diags := tsoptions.GetParsedCommandLineOfConfigFile(app+"/"+docConfigName, nil, nil, host, nil)
 	if len(diags) > 0 {
-		return nil, nil, nil, errors.New(strings.Join(format(app, diags), "\n"))
+		return nil, nil, nil, nil, errors.New(strings.Join(format(app, diags), "\n"))
 	}
 	program := compiler.NewProgram(compiler.ProgramOptions{Config: config, Host: host})
 	src := program.GetSourceFile(file)
 	if src == nil || len(src.Statements.Nodes) == 0 {
-		return nil, nil, nil, fmt.Errorf("doc: cannot read the types of package %q", pkg)
+		return nil, nil, nil, nil, fmt.Errorf("doc: cannot read the types of package %q", pkg)
 	}
 	imp := src.Statements.Nodes[0].AsImportDeclaration()
 	if imp == nil || imp.ModuleSpecifier == nil {
-		return nil, nil, nil, fmt.Errorf("doc: cannot read the types of package %q", pkg)
+		return nil, nil, nil, nil, fmt.Errorf("doc: cannot read the types of package %q", pkg)
 	}
-	return program, src, imp, nil
+	return program, o, src, imp, nil
 }
 
 func packageFile(mod *ast.Symbol, src *ast.SourceFile) string {

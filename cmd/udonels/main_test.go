@@ -55,19 +55,41 @@ export declare class Box {
   get(): void;
 }
 `,
+		"@jsr/qumo__moq/package.json": `{"name":"@jsr/qumo__moq","type":"module","exports":{".":{"types":"./mod.d.ts","default":"./mod.js"}}}`,
+		"@jsr/qumo__moq/mod.d.ts":     "/** A track. */\nexport declare const track: string;\n",
 	})
-	app := apptest.App(t, map[string]string{})
-	var in, out bytes.Buffer
-	require.NoError(t, appenv.Write(&in, appenv.Env{App: filepath.ToSlash(app), Packages: filepath.ToSlash(tree)}))
-
-	exit, err := cli([]string{"doc", "-env", "-", "kit", "add"}, &in, &out)
-
-	require.NoError(t, err)
-	assert.Equal(t, 0, exit)
-	assert.Equal(t, `function add(a: number, b: number): number
+	tests := map[string]struct {
+		args []string
+		want string
+	}{
+		"a package": {
+			args: []string{"kit", "add"},
+			want: `function add(a: number, b: number): number
   Adds two numbers.
   @param a first
-`, out.String())
+`,
+		},
+		"a JSR package": {
+			args: []string{"@qumo/moq", "track"},
+			want: "const track: string\n  A track.\n",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := apptest.App(t, map[string]string{})
+			var in, out bytes.Buffer
+			require.NoError(t, appenv.Write(&in, appenv.Env{
+				App: filepath.ToSlash(app), Packages: filepath.ToSlash(tree),
+				JSR: map[string]string{"@qumo/moq": "@jsr/qumo__moq"},
+			}))
+
+			exit, err := cli(append([]string{"doc", "-env", "-"}, tt.args...), &in, &out)
+
+			require.NoError(t, err)
+			assert.Equal(t, 0, exit)
+			assert.Equal(t, tt.want, out.String())
+		})
+	}
 }
 
 func TestCli_Version(t *testing.T) {
