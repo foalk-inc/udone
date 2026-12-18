@@ -79,8 +79,8 @@ func TestClient_Resolve_GitFrozenMismatch(t *testing.T) {
 	}
 }
 
-// Without EnableGit, which the "packages" experiment gives, a git dependency
-// that is not locked is an error that says so.
+// Without EnableGit a git dependency that is not locked is an error that
+// says so.
 func TestClient_Resolve_GitNotEnabled(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -88,7 +88,7 @@ func TestClient_Resolve_GitNotEnabled(t *testing.T) {
 
 	_, _, err := client.Resolve(ctx, []string{"github.com/acme/greet@git:v1.0.0"}, nil, false)
 
-	assert.ErrorContains(t, err, "udone.experiments")
+	assert.ErrorContains(t, err, "EnableGit")
 }
 
 // TestClient_Resolve_GitFrozenWithStaleNPM ensures that removing the last npm

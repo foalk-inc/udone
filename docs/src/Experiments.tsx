@@ -18,11 +18,6 @@ const output = `$ udone build
 prerendered 3 pages in 1.4s
 built /home/me/app/dist`;
 
-const gitDep = `{
-  "dependencies": { "github.com/owner/repo": "git:^0.1.0" },
-  "udone": { "experiments": ["packages"] }
-}`;
-
 export default function Experiments() {
   return (
     <>
@@ -58,23 +53,10 @@ export default function Experiments() {
         as it was at build time. Styles added by CSS-in-JS at run time are not written.
       </p>
 
-      <h2 data-since="0.6.0">packages</h2>
       <p data-since="0.6.0">
-        Depend on an ESM package straight from a git tag, without publishing to npm, by its
-        host/path name. <code>tidy</code> fetches it from any HTTPS git host and locks the commit
-        and a hash of its files; <code>dev</code> and <code>build</code> compile its TypeScript,
-        and a Solid package's JSX with Solid's compiler, as an app's.{" "}
-        <code>udone check</code> in a package whose <code>package.json</code> declares{" "}
-        <code>exports</code> checks it is ready to tag, and with <code>-v</code> lists the files a
-        tag would ship. A package in a monorepo
-        subdirectory works the same way: <code>"github.com/owner/mono/packages/ui"</code>, tagged{" "}
-        <code>packages/ui/v0.1.0</code>. A private repository needs no setup in udone: it uses the
-        host's <code>machine</code> entry in <code>~/.netrc</code>, then falls back to your{" "}
-        <code>git</code>, so its SSH keys and credential helpers work.
+        <code>packages</code>, dependencies on git tags, is no experiment since 0.6.0: udone does
+        it for every app. See <a href="/packages#git">Package management</a>.
       </p>
-      <div data-since="0.6.0">
-        <CodeBlock code={gitDep} label="package.json" />
-      </div>
     </>
   );
 }
