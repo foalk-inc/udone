@@ -1608,7 +1608,7 @@ func TestBuild_PageLinks(t *testing.T) {
 }
 
 func TestBuiltPage_RootURLs(t *testing.T) {
-	hashed := map[string]string{"src/main.tsx": "src/main.1a2b3c4d.js", "src/style.css": "src/style.5e6f7a8b.css"}
+	hashed := map[string]string{"src/main.tsx": "src/main.1a2b3c4d.js", "src/style.css": "src/style.5e6f7a8b.css", "src/a&b.tsx": "src/a.9c8d7e6f.js"}
 	tests := map[string]struct{ page, want string }{
 		"double quotes": {
 			page: `<!-- importmap --><script type="module" src="/src/main.tsx"></script>`,
@@ -1620,7 +1620,19 @@ func TestBuiltPage_RootURLs(t *testing.T) {
 		},
 		"upper case and spaces, as importmap.Entries reads them": {
 			page: `<LINK REL="stylesheet" HREF = "/src/style.css"><!-- importmap --><SCRIPT TYPE="module" SRC = "/src/main.tsx"></SCRIPT>`,
-			want: `<LINK REL="stylesheet" HREF="./src/style.5e6f7a8b.css">HEAD<SCRIPT TYPE="module" SRC="./src/main.1a2b3c4d.js"></SCRIPT>`,
+			want: `<LINK REL="stylesheet" HREF = "./src/style.5e6f7a8b.css">HEAD<SCRIPT TYPE="module" SRC = "./src/main.1a2b3c4d.js"></SCRIPT>`,
+		},
+		"a script's text stays": {
+			page: `<!-- importmap --><script>if (location.href=/\/admin/.test(p)) img.src="/x.png"</script><script type="module" src="/src/main.tsx"></script>`,
+			want: `HEAD<script>if (location.href=/\/admin/.test(p)) img.src="/x.png"</script><script type="module" src="./src/main.1a2b3c4d.js"></script>`,
+		},
+		"a comment stays": {
+			page: `<!-- importmap --><!-- <img src="/old.png"> --><img src="/logo.svg">`,
+			want: `HEAD<!-- <img src="/old.png"> --><img src="./logo.svg">`,
+		},
+		"a character reference": {
+			page: `<!-- importmap --><script type="module" src="/src/a&amp;b.tsx"></script>`,
+			want: `HEAD<script type="module" src="./src/a.9c8d7e6f.js"></script>`,
 		},
 		"a URL of another origin stays": {
 			page: `<!-- importmap --><a href="//example.test/">x</a>`,

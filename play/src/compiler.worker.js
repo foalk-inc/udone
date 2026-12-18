@@ -114,7 +114,8 @@ async function precompileSolid(files) {
       throw new Error(`Invalid filename for Solid compiler: ${JSON.stringify(name)}`);
     }
     const body = encoder.encode(source);
-    const header = encoder.encode(`${name}\t${body.length}\tproduction\n`);
+    // For development, as the dev server compiles, with Solid's hot reload.
+    const header = encoder.encode(`${name}\t${body.length}\n`);
     chunks.push(header, body);
   }
 

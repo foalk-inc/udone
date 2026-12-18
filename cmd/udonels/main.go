@@ -1,9 +1,10 @@
 // Command udonels holds what udone does with TypeScript's own compiler,
 // which it embeds: udone check runs it, and so does udone dev to print the
-// type errors, and an editor runs it with no command as its language server.
-// It is a binary of its own so that udone stays small for those
-// who never check a type. It resolves nothing itself: udone says what the app
-// is, its packages included, as appenv's JSON.
+// type errors, an editor runs it with no command as its language server, and
+// udonels doc prints a package's types and JSDoc. It is a binary of its own
+// so that udone stays small for those who never check a type. It resolves
+// nothing itself: udone says what the app is, its packages included, as
+// appenv's JSON.
 package main
 
 import (
@@ -33,11 +34,16 @@ Usage:
   udonels check [flags] [DIR]  print the app's type errors (-baseline widely: and
                                web features beyond it; -browsers: the browsers it needs;
                                -runs-in: the same in a sentence, as udone dev prints it)
+  udonels doc [flags] PACKAGE [SYMBOL]
+                               print a package's types and JSDoc, or one export's,
+                               in full (a member after a dot, as Box.get)
   udonels version              print the release it is of, which udone compares with its own
 
 Run as udone check, it gets the app from udone on its standard input (-env -).
 Run by itself, it asks udone env, from UDONE or else the PATH.
 `
+
+const envFlagUsage = `"-": the app as udone env writes it, on the standard input, as udone check gives it. Default: ask udone env`
 
 // version is the release, set when it is built for one, as udone's is.
 var version = "dev"
@@ -63,6 +69,9 @@ func cli(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 		_, err := fmt.Fprintln(stdout, "udonels", version)
 		return 0, err
 	}
+	if len(args) > 0 && args[0] == "doc" {
+		return doc(args[1:], stdin, stdout)
+	}
 	if len(args) == 0 || args[0] != "check" {
 		return serve(args, stdin, stdout) // what an editor starts
 	}
@@ -71,7 +80,7 @@ func cli(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	browsers := set.Bool("browsers", false, "also print the earliest version of each browser that supports every web feature the app uses")
 	runsIn := set.Bool("runs-in", false, `also print, as the last line, the browsers that run the app, as "Runs in Chrome 111, Safari 16.4", as udone dev prints them`)
 	baselineFlag := set.String("baseline", "", "report each use of a web feature beyond this Baseline, and fail: widely, newly or a year, such as 2024")
-	envFile := set.String("env", "", `"-": the app as udone env writes it, on the standard input, as udone check gives it. Default: ask udone env`)
+	envFile := set.String("env", "", envFlagUsage)
 	if err := set.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0, nil
@@ -101,6 +110,40 @@ func cli(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 		return exitFailed, err
 	case found:
 		return exitFound, nil
+	}
+	return 0, nil
+}
+
+// doc prints the documentation of a package, or of one of its exports, in the
+// app at the current directory. The app comes from udone env.
+func doc(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
+	set := flag.NewFlagSet("udonels doc", flag.ContinueOnError)
+	set.SetOutput(os.Stderr) // the flags' own messages
+	envFile := set.String("env", "", envFlagUsage)
+	if err := set.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, nil
+		}
+		return exitFailed, err
+	}
+	if set.NArg() < 1 || set.NArg() > 2 {
+		return exitFailed, errors.New("doc: a package and at most one symbol, after the flags")
+	}
+	dir := "."
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	env, err := readEnv(ctx, *envFile, dir, false, stdin)
+	if err != nil {
+		return exitFailed, err
+	}
+	text, err := check.Doc(ctx, check.Config{
+		AppDir: env.App, PkgDir: env.Packages, JSXImportSource: env.JSXImportSource,
+	}, set.Arg(0), set.Arg(1))
+	if err != nil {
+		return exitFailed, err
+	}
+	if _, err := io.WriteString(stdout, text); err != nil {
+		return exitFailed, err
 	}
 	return 0, nil
 }

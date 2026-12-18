@@ -18,6 +18,8 @@ export interface DocsPage {
   // The version a new page's subject came in. Until it is released, the page is
   // left out of the table of contents.
   readonly since?: string;
+  // Wide lets a page with side-by-side charts use the whole article column.
+  readonly wide?: boolean;
 }
 
 // docsPages is the table of contents, in reading order.
@@ -29,7 +31,7 @@ export const docsPages: readonly DocsPage[] = [
   { slug: "dev-server", title: "Dev server and HMR", view: DevServer },
   { slug: "testing", title: "Testing", view: Testing, since: "0.6.0" },
   { slug: "experiments", title: "Experiments", view: Experiments, since: "0.5.0" },
-  { slug: "benchmarks", title: "Benchmarks", view: Benchmarks },
+  { slug: "benchmarks", title: "Benchmarks", view: Benchmarks, wide: true },
   { slug: "plugins", title: "Plugins", view: Plugins },
   { slug: "from-vite", title: "Moving from Vite", view: FromVite, since: "0.5.0" },
   { slug: "scope", title: "What udone does", view: Scope },

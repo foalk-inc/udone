@@ -1,5 +1,5 @@
 // Copied from the Bench workflow's run of bench/worktree;
-// docs.udone.dev/benchmarks has every benchmark graph and links to raw JSON.
+// docs.udone.dev/benchmarks has the charts and links to the run with the JSON.
 export interface Row {
   readonly tool: string;
   readonly warmMs: number;

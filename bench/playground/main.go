@@ -32,6 +32,7 @@ import (
 
 type config struct {
 	workerPath    string
+	previewPath   string
 	wasmPath      string
 	wasmExecPath  string
 	solidWasmPath string
@@ -44,6 +45,7 @@ type config struct {
 	commit        string
 	jsonPath      string
 	verbose       bool
+	check         bool
 }
 
 type sample struct {
@@ -88,6 +90,7 @@ type report struct {
 func main() {
 	var cfg config
 	flag.StringVar(&cfg.workerPath, "worker", "play/src/compiler.worker.js", "path to compiler.worker.js")
+	flag.StringVar(&cfg.previewPath, "preview", "play/src/preview.js", "path to preview.js")
 	flag.StringVar(&cfg.wasmPath, "wasm", "play/src/wasm/udone.wasm", "path to udone.wasm")
 	flag.StringVar(&cfg.wasmExecPath, "wasm-exec", "play/src/wasm/wasm_exec.js", "path to wasm_exec.js")
 	flag.StringVar(&cfg.solidWasmPath, "solid-wasm", "play/src/wasm/udone-solid.wasm", "path to udone-solid.wasm")
@@ -100,6 +103,7 @@ func main() {
 	flag.StringVar(&cfg.commit, "commit", "", "revision of udone, for the report")
 	flag.StringVar(&cfg.jsonPath, "json", "", "write JSON report to path")
 	flag.BoolVar(&cfg.verbose, "v", false, "print per-stage progress")
+	flag.BoolVar(&cfg.check, "check", false, "check, instead of timing, that udone's preview shows each kind of edit right")
 	flag.Parse()
 
 	if cfg.chromePath == "" {
@@ -134,6 +138,9 @@ func run(ctx context.Context, cfg config) error {
 		return err
 	}
 	defer chrome.close()
+	if cfg.check {
+		return check(ctx, chrome, baseURL, cfg.timeout)
+	}
 
 	type engineSpec struct {
 		name     string
@@ -277,6 +284,7 @@ func newHandler(cfg config) http.Handler {
 	}
 
 	mux.HandleFunc("/udone/compiler.worker.js", serveFile(cfg.workerPath, "text/javascript; charset=utf-8"))
+	mux.HandleFunc("/udone/preview.js", serveFile(cfg.previewPath, "text/javascript; charset=utf-8"))
 	mux.HandleFunc("/udone/wasm/udone.wasm", serveFile(cfg.wasmPath, "application/wasm"))
 	mux.HandleFunc("/udone/wasm/wasm_exec.js", serveFile(cfg.wasmExecPath, "text/javascript; charset=utf-8"))
 	mux.HandleFunc("/udone/wasm/udone-solid.wasm", serveFile(cfg.solidWasmPath, "application/wasm"))
@@ -291,6 +299,12 @@ func newHandler(cfg config) http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
 		_, _ = io.WriteString(w, udonePageHTML("solid"))
+	})
+
+	mux.HandleFunc("/udone-check/{framework}/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = io.WriteString(w, harnessHTML(r.PathValue("framework"), checkApp(r.PathValue("framework"))))
 	})
 
 	mux.HandleFunc("/webcontainer/", func(w http.ResponseWriter, _ *http.Request) {
@@ -935,6 +949,12 @@ func measureRun(parentCtx context.Context, c *chromeClient, url, expect string, 
 // ---------- Harness Pages ----------
 
 func udonePageHTML(framework string) string {
+	return harnessHTML(framework, counterApp(framework))
+}
+
+// counterApp is the Counter app's files for framework, as each engine has
+// them: an App with a heading, which the edits change, and a Counter.
+func counterApp(framework string) map[string]string {
 	appCode := `import { Counter } from "./components/Counter.tsx";
 export default function App() {
   return <main className="app"><h1>udone + React</h1><Counter /></main>;
@@ -948,7 +968,8 @@ export function Counter() {
   const [count, setCount] = useState(0);
   return <button type="button" onClick={() => setCount((c) => c + 1)}>count is {count}</button>;
 }`
-	if framework == "solid" {
+	switch framework {
+	case "solid":
 		appCode = `import { Counter } from "./components/Counter.tsx";
 export default function App() {
   return <main class="app"><h1>udone + Solid</h1><Counter /></main>;
@@ -961,24 +982,47 @@ export function Counter() {
   const [count, setCount] = createSignal(0);
   return <button type="button" onClick={() => setCount((c) => c + 1)}>count is {count()}</button>;
 }`
+	case "preact":
+		appCode = `import { Counter } from "./components/Counter.tsx";
+export default function App() {
+  return <main class="app"><h1>udone + Preact</h1><Counter /></main>;
+}`
+		mainCode = `import { render } from "preact";
+import App from "./App.tsx";
+render(<App />, document.getElementById("root")!);`
+		counterCode = `import { useState } from "preact/hooks";
+export function Counter() {
+  const [count, setCount] = useState(0);
+  return <button type="button" onClick={() => setCount((c) => c + 1)}>count is {count}</button>;
+}`
 	}
-	filesJSON, _ := json.Marshal(map[string]string{
+	return map[string]string{
 		"index.html":                 `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/src/style.css"><!-- importmap --></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>`,
 		"src/main.tsx":               mainCode,
 		"src/App.tsx":                appCode,
 		"src/components/Counter.tsx": counterCode,
 		"src/style.css":              `body{font-family:system-ui;margin:2rem;}`,
-	})
+	}
+}
+
+// harnessHTML is the page that runs udone's playground on files, as
+// play.udone.dev does: its compiler worker builds them, and its preview
+// (preview.js) shows each build, in place where it can.
+func harnessHTML(framework string, files map[string]string) string {
+	filesJSON, _ := json.Marshal(files) // not actionable: strings always marshal
 	return fmt.Sprintf(`<!doctype html>
 <html>
 <head><meta charset="utf-8"><title>bench udone %s</title></head>
 <body>
 <iframe id="preview" sandbox="allow-scripts" style="width:100%%;height:400px;border:0"></iframe>
 <script type="module">
+import { createPreview } from "/udone/preview.js";
 const framework = %q;
 const files = %s;
 const worker = new Worker("/udone/compiler.worker.js", { type: "module" });
-const iframe = document.getElementById("preview");
+window.__benchMessages = [];
+const preview = createPreview((m) => { window.__benchMessages.push(m); });
+preview.attach(document.getElementById("preview"));
 let nextId = 1;
 const pending = new Map();
 worker.onmessage = (e) => {
@@ -998,10 +1042,15 @@ async function run() {
   const res = await compile();
   if (!res.ok) { window.__benchError = res.error; return; }
   window.__benchPhase = "rendering";
-  iframe.srcdoc = res.html;
+  window.__benchShown = preview.show(res);
 }
 window.__benchEdit = async (marker) => {
   files["src/App.tsx"] = files["src/App.tsx"].replace(/<h1>[^<]*<\/h1>/, "<h1>" + marker + "</h1>");
+  await run();
+};
+window.__benchClick = () => document.getElementById("preview").contentWindow.postMessage("udone-check-click", "*");
+window.__benchSet = async (name, code) => {
+  files[name] = code;
   await run();
 };
 run().catch((e) => { window.__benchError = String(e); });

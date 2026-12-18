@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -124,10 +125,11 @@ func parsePack(pack []byte, lim packLimits) (map[string]gitObject, error) {
 	if ver != 2 {
 		return nil, fmt.Errorf("packfile: unsupported version %d", ver)
 	}
-	count := int(binary.BigEndian.Uint32(pack[8:12]))
-	if count <= 0 || count > lim.files*4 {
-		return nil, fmt.Errorf("packfile: invalid object count %d", count)
+	countU := binary.BigEndian.Uint32(pack[8:12])
+	if countU == 0 || uint64(countU) > uint64(lim.files)*4 || uint64(countU) > uint64(len(pack)-32) {
+		return nil, fmt.Errorf("packfile: invalid object count %d", countU)
 	}
+	count := int(countU)
 	sum := sha1.Sum(pack[:len(pack)-20])
 	if !bytes.Equal(sum[:], pack[len(pack)-20:]) {
 		return nil, errors.New("packfile: trailing SHA-1 mismatch")
@@ -140,6 +142,7 @@ func parsePack(pack []byte, lim packLimits) (map[string]gitObject, error) {
 
 	entries := make([]rawPackEntry, count)
 	byOffset := make(map[int64]int, count)
+	var totalUnpacked int64
 	for i := range count {
 		off, err := r.Seek(0, io.SeekCurrent)
 		if err != nil {
@@ -172,7 +175,13 @@ func parsePack(pack []byte, lim packLimits) (map[string]gitObject, error) {
 				if err != nil {
 					return nil, fmt.Errorf("packfile: object %d ofs-delta: %w", i, err)
 				}
+				if rel > (math.MaxInt64>>7)-1 {
+					return nil, fmt.Errorf("packfile: object %d ofs-delta overflow", i)
+				}
 				rel = ((rel + 1) << 7) | int64(b&0x7f)
+			}
+			if rel <= 0 || rel >= off {
+				return nil, fmt.Errorf("packfile: object %d invalid ofs-delta offset %d", i, rel)
 			}
 			entry.baseOff = off - rel
 		case objRefDelta:
@@ -187,11 +196,15 @@ func parsePack(pack []byte, lim packLimits) (map[string]gitObject, error) {
 		if err != nil {
 			return nil, fmt.Errorf("packfile: object %d: %w", i, err)
 		}
+		totalUnpacked += int64(len(data))
+		if totalUnpacked > lim.unpacked {
+			return nil, fmt.Errorf("packfile: unpacked objects exceed %d bytes", lim.unpacked)
+		}
 		entry.data = data
 		entries[i] = entry
 	}
 
-	return resolvePackEntries(entries, byOffset, lim.file)
+	return resolvePackEntries(entries, byOffset, lim)
 }
 
 func readZlibObject(r io.Reader, maxBytes int64) (data []byte, err error) {
@@ -210,12 +223,25 @@ func readZlibObject(r io.Reader, maxBytes int64) (data []byte, err error) {
 	return data, nil
 }
 
-func resolvePackEntries(entries []rawPackEntry, byOffset map[int64]int, maxBytes int64) (map[string]gitObject, error) {
+func resolvePackEntries(entries []rawPackEntry, byOffset map[int64]int, lim packLimits) (map[string]gitObject, error) {
 	count := len(entries)
 	objs := make(map[string]gitObject, count)
 	resolved := make([]gitObject, count)
 	done := make([]bool, count)
 	visiting := make([]bool, count)
+	var resolvedBytes int64
+
+	applyResolved := func(base gitObject, delta []byte) (gitObject, error) {
+		out, err := applyDelta(base.data, delta, lim.file)
+		if err != nil {
+			return gitObject{}, err
+		}
+		resolvedBytes += int64(len(out))
+		if resolvedBytes > lim.unpacked {
+			return gitObject{}, fmt.Errorf("packfile: resolved deltas exceed %d bytes", lim.unpacked)
+		}
+		return gitObject{typ: base.typ, data: out}, nil
+	}
 
 	var resolve func(i, depth int) (gitObject, error)
 	resolve = func(i, depth int) (gitObject, error) {
@@ -245,21 +271,20 @@ func resolvePackEntries(entries []rawPackEntry, byOffset map[int64]int, maxBytes
 			if err != nil {
 				return gitObject{}, err
 			}
-			out, err := applyDelta(base.data, e.data, maxBytes)
+			obj, err = applyResolved(base, e.data)
 			if err != nil {
 				return gitObject{}, err
 			}
-			obj = gitObject{typ: base.typ, data: out}
 		case objRefDelta:
 			base, ok := objs[e.baseSHA]
 			if !ok {
 				return gitObject{}, fmt.Errorf("packfile: missing REF_DELTA base %s", e.baseSHA)
 			}
-			out, err := applyDelta(base.data, e.data, maxBytes)
+			var err error
+			obj, err = applyResolved(base, e.data)
 			if err != nil {
 				return gitObject{}, err
 			}
-			obj = gitObject{typ: base.typ, data: out}
 		default:
 			return gitObject{}, fmt.Errorf("packfile: unknown object type %d", e.typ)
 		}

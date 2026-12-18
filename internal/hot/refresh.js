@@ -17,6 +17,8 @@
       onCommitFiberUnmount() {},
     };
   }
+  // As hot.js's reload, which this classic script cannot import.
+  const reload = () => (window.__udoneReload ? window.__udoneReload() : location.reload());
   let runtime;
   const registered = new WeakSet();
   const signatures = new Map(); // id -> latest signature
@@ -31,7 +33,10 @@
       runtime = r;
       runtime.injectIntoGlobalHook(window);
     }
-    const id = url.replace(/\?.*/, "");
+    // The module's path, which its URL has with a query in the dev server,
+    // and after the # in the playground, whose URLs are data: URLs.
+    const hash = url.indexOf("#");
+    const id = (hash < 0 ? url : url.slice(hash + 1)).replace(/\?.*/, "");
     signatures.set(id, signature);
     const register = (type, name) => {
       registered.add(type);
@@ -52,7 +57,7 @@
             if (!boundary(exports)) return; // not accepted: an edit reloads
             registerExports(exports);
             hot.accept((next) => {
-              if (!boundary(next)) return location.reload();
+              if (!boundary(next)) return reload();
               registerExports(next);
               // At once: each module comes in its own message, so a delay
               // would have nothing to gather and only slow the edit down.
