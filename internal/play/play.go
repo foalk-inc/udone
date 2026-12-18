@@ -14,11 +14,13 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/compat"
+	"github.com/foalk-inc/udone/internal/hot"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/jsx"
 )
@@ -42,6 +44,31 @@ type Response struct {
 	Compiled  map[string]string `json:"compiled,omitempty"`
 	ImportMap string            `json:"importMap,omitempty"`
 	Error     string            `json:"error,omitempty"`
+	// Build numbers the builds that succeed, from 1.
+	Build int `json:"build,omitempty"`
+	// Hot, if not nil, turns a preview that shows the build before into
+	// this one in place, as the dev server's HMR does. Without it the
+	// preview loads HTML anew.
+	Hot *Hot `json:"hot,omitempty"`
+}
+
+// Hot is the updates that turn the preview of build Base into this one.
+type Hot struct {
+	Base    int      `json:"base"`
+	Updates []Update `json:"updates"`
+}
+
+// Update is one change to the preview, as the dev server tells its page: a
+// module's next version ("update"), which only a module that accepts it
+// takes, or a style sheet's text ("css").
+type Update struct {
+	Type string `json:"type"`
+	// ID is the file's path from the root, such as /src/App.tsx.
+	ID string `json:"id"`
+	// URL is the next version of the module.
+	URL string `json:"url,omitempty"`
+	// CSS is the style sheet's text.
+	CSS string `json:"css,omitempty"`
 }
 
 var (
@@ -63,6 +90,16 @@ var (
 // thing at a time.
 type Builder struct {
 	last map[scriptKey]script
+	// shown is the last build that succeeded, which the preview may show.
+	shown *page
+}
+
+// page is what of a build an update of its preview needs.
+type page struct {
+	build     int
+	framework string
+	files     map[string]string
+	scripts   map[string]script // by file name
 }
 
 // scriptKey is all a script's output depends on: the mappable files decide
@@ -71,11 +108,13 @@ type scriptKey struct {
 	framework, name, src, precompiled, mappable string
 }
 
-// script is a compiled script with its imports rewritten, and the CSS files
-// it imports as modules and as plain imports.
+// script is a compiled script with its imports rewritten and its
+// import.meta.hot given, the CSS files it imports as modules and as plain
+// imports, and the packages it imports.
 type script struct {
 	code                    string
 	cssModules, cssImported []string
+	packages                []string
 }
 
 // Build compiles the playground files and assembles a self-contained srcdoc HTML
@@ -105,7 +144,9 @@ func (b *Builder) Build(ctx context.Context, req Request) Response {
 		return fail(err.Error())
 	}
 
-	m, nodeEnv := selectMap(rec, req.Framework)
+	// The development map, as the dev server's, whose packages have the hot
+	// reload of each framework that has one.
+	m, nodeEnv := &rec.Map, "development"
 	names := slices.Sorted(maps.Keys(files))
 	mappable := make(map[string]bool, len(names))
 	for _, name := range names {
@@ -118,6 +159,7 @@ func (b *Builder) Build(ctx context.Context, req Request) Response {
 		return scriptKey{req.Framework, name, files[name], precompiled[name], mappableKey}
 	}
 	next := make(map[scriptKey]script)
+	scripts := make(map[string]script)
 
 	compiled := make(map[string]string)
 	var cssFiles []string
@@ -167,8 +209,10 @@ func (b *Builder) Build(ctx context.Context, req Request) Response {
 			if err != nil {
 				return fail(err.Error())
 			}
+			s.code = hot.WithContext(clientSpecifier, "/"+name, s.code)
 		}
 		next[k] = s
+		scripts[name] = s
 		compiled[name] = s.code
 		for _, css := range s.cssModules {
 			cssModules[css] = true
@@ -188,13 +232,110 @@ func (b *Builder) Build(ctx context.Context, req Request) Response {
 		return fail(err.Error())
 	}
 
-	doc := buildHTML(m, nodeEnv, entry, files, execMapJSON)
-	return Response{
+	shown := &page{framework: req.Framework, files: files, scripts: scripts}
+	if b.shown != nil {
+		shown.build = b.shown.build
+	}
+	shown.build++
+	doc := buildHTML(m, nodeEnv, entry, files, execMapJSON, shown.build, req.Framework == "react")
+	resp := Response{
 		OK:        true,
 		HTML:      doc,
 		Compiled:  compiled,
 		ImportMap: displayMapJSON,
+		Build:     shown.build,
+		Hot:       updates(b.shown, shown),
 	}
+	b.shown = shown
+	return resp
+}
+
+// clientSpecifier is the module of the preview that gives modules their
+// import.meta.hot and updates them, internal/hot's.
+const clientSpecifier = "@udone/client"
+
+// updates is how a preview of prev becomes next in place, as the dev server
+// updates its page: each module edited takes its next version if it accepts
+// it, and each style sheet its text. It is nil where the dev server would
+// reload the page, or the page itself changes: a module that does not
+// accept updates, a file added, removed or renamed, an edit to index.html,
+// package.json or a JSON file, of a style sheet imported as a CSS module, or
+// of the packages a module imports.
+func updates(prev, next *page) *Hot {
+	if prev == nil || prev.framework != next.framework || !slices.Equal(slices.Sorted(maps.Keys(prev.files)), slices.Sorted(maps.Keys(next.files))) {
+		return nil
+	}
+	cssModules, cssImported := next.styles()
+	if prevModules, prevImported := prev.styles(); !maps.Equal(cssModules, prevModules) || !maps.Equal(cssImported, prevImported) {
+		return nil
+	}
+	linked := linkedStyles(next.files)
+	h := &Hot{Base: prev.build, Updates: []Update{}}
+	for _, name := range slices.Sorted(maps.Keys(next.files)) {
+		src := next.files[name]
+		if prev.files[name] == src {
+			continue
+		}
+		id := "/" + name
+		switch ext := path.Ext(name); {
+		case name == "index.html" || name == "package.json" || ext == ".json":
+			return nil
+		case ext == ".css":
+			if cssModules[name] {
+				return nil
+			}
+			if linked[name] || cssImported[name] {
+				h.Updates = append(h.Updates, Update{Type: "css", ID: id, CSS: src})
+			}
+		default:
+			s := next.scripts[name]
+			if !strings.Contains(s.code, "import.meta.hot") || !slices.Equal(s.packages, prev.scripts[name].packages) {
+				return nil
+			}
+			// A new URL, so that the module is evaluated again even if its
+			// code was that of an earlier version.
+			h.Updates = append(h.Updates, Update{Type: "update", ID: id, URL: moduleURL(name, s.code) + "?t=" + strconv.Itoa(next.build)})
+		}
+	}
+	return h
+}
+
+// styles are the style sheets that the page's modules import as CSS modules,
+// and as plain imports.
+func (p *page) styles() (cssModules, cssImported map[string]bool) {
+	cssModules, cssImported = make(map[string]bool), make(map[string]bool)
+	for _, s := range p.scripts {
+		for _, name := range s.cssModules {
+			cssModules[name] = true
+		}
+		for _, name := range s.cssImported {
+			cssImported[name] = true
+		}
+	}
+	return cssModules, cssImported
+}
+
+// linkedStyles are the style sheets that index.html links, which the page
+// has as style elements.
+func linkedStyles(files map[string]string) map[string]bool {
+	linked := make(map[string]bool)
+	for _, tag := range linkTag.FindAllString(files["index.html"], -1) {
+		if !stylesheetAttr.MatchString(tag) {
+			continue
+		}
+		if m := hrefAttr.FindStringSubmatch(tag); m != nil {
+			if norm, err := normalizePath(m[1]); err == nil && path.Ext(norm) == ".css" {
+				linked[norm] = true
+			}
+		}
+	}
+	return linked
+}
+
+// moduleURL is the URL of the module name, with code: a data: URL, which
+// tells the module's path, for HMR, after the #.
+func moduleURL(name, code string) string {
+	return dataURL(code) + "#/" + name
 }
 
 func fail(msg string) Response {
@@ -239,18 +380,14 @@ func loadRecord(framework string) (importmap.Record, error) {
 	return rec, nil
 }
 
-func selectMap(rec importmap.Record, framework string) (*importmap.Map, string) {
-	if framework == "solid" {
-		return &rec.Production, "production"
-	}
-	return &rec.Map, "development"
-}
-
 func compileFile(ctx context.Context, framework, name, src string, precompiled map[string]string) (string, error) {
 	ext := path.Ext(name)
 	switch framework {
-	case "react", "preact":
-		c := jsx.Compiler{ImportSource: framework, Production: false}
+	case "react":
+		c := jsx.Compiler{ImportSource: framework, Refresh: true}
+		return c.Compile(ctx, path.Base(name), []byte(src))
+	case "preact":
+		c := jsx.Compiler{ImportSource: framework}
 		return c.Compile(ctx, path.Base(name), []byte(src))
 	case "solid":
 		if ext == ".ts" {
@@ -318,6 +455,7 @@ func rewriteRelativeImports(name, code string, mappable map[string]bool) (script
 	changed := false
 	cssModules := make(map[string]bool)
 	cssImported := make(map[string]bool)
+	packages := make(map[string]bool)
 	resolveDir := os.TempDir()
 	result := api.Build(api.BuildOptions{
 		Stdin:         &api.StdinOptions{Contents: code, ResolveDir: resolveDir, Sourcefile: name, Loader: api.LoaderJS},
@@ -333,6 +471,9 @@ func rewriteRelativeImports(name, code string, mappable map[string]bool) (script
 				}
 				spec := args.Path
 				if spec != "." && spec != ".." && !strings.HasPrefix(spec, "./") && !strings.HasPrefix(spec, "../") {
+					mu.Lock()
+					packages[spec] = true
+					mu.Unlock()
 					return api.OnResolveResult{Path: spec, External: true}, nil
 				}
 				target := path.Clean(path.Join(dir, spec))
@@ -372,7 +513,12 @@ func rewriteRelativeImports(name, code string, mappable map[string]bool) (script
 	if len(result.Errors) > 0 {
 		return script{}, fmt.Errorf("%s: %s", name, result.Errors[0].Text)
 	}
-	s := script{code: code, cssModules: slices.Sorted(maps.Keys(cssModules)), cssImported: slices.Sorted(maps.Keys(cssImported))}
+	s := script{
+		code:        code,
+		cssModules:  slices.Sorted(maps.Keys(cssModules)),
+		cssImported: slices.Sorted(maps.Keys(cssImported)),
+		packages:    slices.Sorted(maps.Keys(packages)),
+	}
 	if changed {
 		s.code = string(result.OutputFiles[0].Contents)
 	}
@@ -461,8 +607,9 @@ func buildExecutableImportMap(m *importmap.Map, nodeEnv string, compiled, files 
 		imports[spec] = dataURL(compat.StyleModule(defaultCDN+file, integrity))
 	}
 
+	imports[clientSpecifier] = dataURL(hot.Module)
 	for _, name := range jsFiles {
-		imports["@play/"+name] = dataURL(compiled[name])
+		imports["@play/"+name] = moduleURL(name, compiled[name])
 	}
 	for _, name := range cssFiles {
 		if cssImported[name] {
@@ -517,7 +664,9 @@ func buildDisplayImportMap(m *importmap.Map) (string, error) {
 	return string(b), nil
 }
 
-func buildHTML(m *importmap.Map, nodeEnv, entry string, files map[string]string, execMapJSON string) string {
+// buildHTML is the page of build number build. With refresh it has React
+// Fast Refresh.
+func buildHTML(m *importmap.Map, nodeEnv, entry string, files map[string]string, execMapJSON string, build int, refresh bool) string {
 	var headParts strings.Builder
 	if m.Process {
 		headParts.WriteString(`<script>globalThis.process = { env: { NODE_ENV: "` + html.EscapeString(nodeEnv) + `" } };</script>` + "\n")
@@ -532,11 +681,14 @@ func buildHTML(m *importmap.Map, nodeEnv, entry string, files map[string]string,
 		}
 		headParts.WriteString(">\n")
 	}
-	headParts.WriteString(bridgeScript)
+	headParts.WriteString(strings.Replace(bridgeScript, "BUILD", strconv.Itoa(build), 1))
+	if refresh {
+		headParts.WriteString("<script>" + hot.Refresh + "</script>\n")
+	}
 
 	entryJSON, _ := json.Marshal("@play/" + entry)
 	entryScript := `<script type="module">` + "\n" +
-		`import(` + string(entryJSON) + `).catch((err) => parent.postMessage({ source: "udone-play", type: "error", message: String((err && err.stack) || err) }, "*"));` +
+		`import(` + string(entryJSON) + `).then(() => parent.postMessage({ source: "udone-play", type: "ready", build: ` + strconv.Itoa(build) + ` }, "*"), (err) => parent.postMessage({ source: "udone-play", type: "error", message: String((err && err.stack) || err) }, "*"));` +
 		"\n</script>"
 
 	if page, ok := files["index.html"]; ok {
@@ -643,6 +795,10 @@ func dataURLWithMIME(mime, content string) string {
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString([]byte(content))
 }
 
+// bridgeScript tells the playground what the preview logs and throws, and
+// applies the updates it is sent, in order (see Hot), with hot.js's update
+// for modules. What it cannot update in place it has the playground load
+// anew, as the dev server's page reloads. BUILD is the build's number.
 const bridgeScript = `<script>
 (() => {
   const post = (payload) => {
@@ -665,6 +821,36 @@ const bridgeScript = `<script>
   });
   window.addEventListener("unhandledrejection", (e) => {
     post({ type: "error", message: String((e.reason && e.reason.stack) || e.reason || "Unhandled rejection") });
+  });
+  const build = BUILD;
+  let reloading = false;
+  window.__udoneReload = () => {
+    reloading = true;
+    post({ type: "reload", build });
+  };
+  const apply = async (updates) => {
+    for (const u of updates) {
+      if (reloading) return;
+      if (u.type === "css") {
+        const sheets = [...document.querySelectorAll("style[data-file], style[data-udone-file]")]
+          .filter((s) => "/" + (s.dataset.file || s.dataset.udoneFile) === u.id);
+        // Imported by a module not yet run, it would come with its old text.
+        if (sheets.length === 0) return window.__udoneReload();
+        for (const s of sheets) s.textContent = u.css;
+        continue;
+      }
+      const { update } = await import("@udone/client");
+      if (!(await update(u.id, u.url))) return window.__udoneReload();
+      console.log("[udone] updated " + u.id);
+    }
+    if (!reloading) post({ type: "updated" });
+  };
+  let queue = Promise.resolve();
+  window.addEventListener("message", (e) => {
+    if (e.source !== parent || !e.data || e.data.source !== "udone-play-host") return;
+    queue = queue.then(() => apply(e.data.updates)).catch((err) => {
+      post({ type: "error", message: String((err && err.stack) || err) });
+    });
   });
 })();
 </script>

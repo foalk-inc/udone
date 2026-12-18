@@ -16,16 +16,18 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/foalk-inc/udone/internal/compat"
+	"github.com/foalk-inc/udone/internal/hot"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/viteenv"
 )
 
 //go:embed client.js
-var clientJS []byte
+var devClient string
 
-//go:embed refresh.js
-var refreshJS string
+// clientJS is the page's HMR client: hot.js, then what is the dev server's
+// own, which reaches the server by a WebSocket.
+var clientJS = []byte(hot.Module + "\n" + devClient)
 
 type message struct {
 	Type    string `json:"type"` // update, css, reload, error
@@ -77,15 +79,6 @@ func (h *hub) send(ctx context.Context, m message) {
 		}
 		cancel()
 	}
-}
-
-// withHotContext gives a module the import.meta.hot that its code expects.
-func withHotContext(id, code string) string {
-	if !strings.Contains(code, "import.meta.hot") {
-		return code
-	}
-	return `import { createHotContext as __udoneHot } from "/@udone/client";` +
-		`import.meta.hot = __udoneHot(` + quote(id) + `);` + code
 }
 
 // quote renders s as a JavaScript string literal.
