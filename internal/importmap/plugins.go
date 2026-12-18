@@ -24,8 +24,26 @@ var builtIn = []builtInPlugin{
 	{ReactRefreshPlugin, "keep React components' state across edits in dev"},
 	{SolidPlugin, "compile JSX with Solid's compiler (a runtime)"},
 	{tailwind.Plugin, "compile Tailwind CSS 4"},
-	{viteenv.Plugin, "read import.meta.env as Vite defines it: the VITE_ variables of .env files, MODE, DEV and PROD"},
-	{viteglob.Plugin, "read import.meta.glob as Vite defines it, eager: the modules, text (?raw) or URLs (?url) of the files a pattern matches"},
+}
+
+// builtInSince061 are the plugins of 0.6.0 whose work udone does for every
+// app from 0.6.1, with what that is. Unlike those of 0.4.0, naming one only
+// warns, so that an app of 0.6.0 keeps working on a patch release.
+var builtInSince061 = map[string]string{
+	viteenv.Plugin:  "a module reads import.meta.env as Vite defines it",
+	viteglob.Plugin: "a module calls import.meta.glob as Vite defines it",
+}
+
+// PluginWarnings are the warnings for the plugins of plugins that udone has
+// since come to do for every app.
+func PluginWarnings(plugins []string) []string {
+	var warnings []string
+	for _, name := range plugins {
+		if does, ok := builtInSince061[name]; ok {
+			warnings = append(warnings, fmt.Sprintf("udone.plugins: udone does what the %s plugin did with no plugin since 0.6.1 (%s); take %q out of it", name, does, name))
+		}
+	}
+	return warnings
 }
 
 // builtInSince050 are the plugins of 0.4.0 whose work udone does with no

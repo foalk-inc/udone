@@ -67,8 +67,8 @@ export default function FromVite() {
     <>
       <p>
         udone runs a Vite app's <code>index.html</code> and <code>src</code> as they are: TSX, CSS
-        imports, CSS modules, and <code>import.meta.env</code> with the <code>vite-env</code>{" "}
-        plugin. Moving takes a few steps, and udone names each one that is missing.
+        imports, CSS modules, and <code>import.meta.env</code> (with the <code>vite-env</code>{" "}
+        plugin before 0.6.1). Moving takes a few steps, and udone names each one that is missing.
       </p>
       <div class="tree-compare">
         <Tree title="Vite" entries={vite} />

@@ -1,13 +1,12 @@
 // Package viteglob gives the app's modules import.meta.glob as Vite defines
-// it, when the vite-glob plugin is on: a call with literal patterns becomes
+// it, for every app since 0.6.1: a call with literal patterns becomes
 // an object of the files they match, keyed by path, each the file's module,
 // its text (?raw) or its URL (?url). Only the eager form is taken for now.
 //
 // The call is rewritten into what udone already serves and builds: imports
 // at the top of the module, string literals, and new URL(..., import.meta.url)
 // for each file, which build follows and hashes as it does any asset a module
-// names. A browser's import.meta has no glob, so without the plugin a module
-// that calls it is an error.
+// names.
 package viteglob
 
 import (
@@ -15,37 +14,28 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
-	"slices"
 	"strconv"
 	"strings"
 )
 
-// Plugin is the name package.json turns it on by.
+// Plugin is the name package.json turned it on by before 0.6.1, which only
+// warns now.
 const Plugin = "vite-glob"
 
 // call is the expression the plugin rewrites.
 const call = "import.meta.glob"
 
-// Glob rewrites the app's import.meta.glob calls, if the plugin is on.
-type Glob struct{ on bool }
-
-// New is the rewriter for an app whose package.json turns on plugins.
-func New(plugins []string) Glob { return Glob{on: slices.Contains(plugins, Plugin)} }
-
 // Module rewrites the import.meta.glob calls in code, the compiled module of
 // the app file named file (slash-separated, relative to the app), reading the
 // files they match from app. It also returns the patterns the calls gave,
 // relative to the app, by which dev knows what to watch.
-func (g Glob) Module(app fs.FS, file, code string) (string, []string, error) {
+func Module(app fs.FS, file, code string) (string, []string, error) {
 	if !strings.Contains(code, call) {
 		return code, nil, nil
 	}
 	found := calls(code)
 	if len(found) == 0 {
 		return code, nil, nil
-	}
-	if !g.on {
-		return "", nil, fmt.Errorf("%s calls %s, which a browser does not have: add %q to udone.plugins in package.json", file, call, Plugin)
 	}
 	var b strings.Builder
 	var imports []string

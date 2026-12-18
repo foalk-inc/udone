@@ -1044,7 +1044,7 @@ console.log(import.meta.env.MODE, import.meta.url, logo, hello);`,
 			}))
 			entries, err := importmap.Entries(app)
 			require.NoError(t, err)
-			env, err := viteenv.New([]string{viteenv.Plugin}, app, "production")
+			env, err := viteenv.New(app, "production")
 			require.NoError(t, err)
 			scripts, err := bundle(ctx, wasmtest.Helper(t).Production(), rewriter{env: env, app: os.DirFS(app)}, compat.NewResolver(app), app, filepath.Join(app, "dist"), entries)
 			require.NoError(t, err)
@@ -1086,7 +1086,7 @@ console.log(Alpha, Bravo, Charlie, Delta, Echo, Foxtrot, Golf, Hotel, India, Jul
 			app := compat.Real(apptest.App(t, files)) // as Build resolves it for bundle
 			entries, err := importmap.Entries(app)
 			require.NoError(t, err)
-			env, err := viteenv.New(nil, app, "production")
+			env, err := viteenv.New(app, "production")
 			require.NoError(t, err)
 			c := wasmtest.Helper(t).Production()
 			walked, err := importmap.WalkApp(ctx, c, compat.NewResolver(app), entries)
@@ -1114,7 +1114,7 @@ func TestBundle_NamesUnused(t *testing.T) {
 	}))
 	entries, err := importmap.Entries(app)
 	require.NoError(t, err)
-	env, err := viteenv.New(nil, app, "production")
+	env, err := viteenv.New(app, "production")
 	require.NoError(t, err)
 
 	got, err := bundle(ctx, wasmtest.Helper(t).Production(), rewriter{env: env, app: os.DirFS(app)}, compat.NewResolver(app), app, filepath.Join(app, "dist"), entries)
@@ -2142,8 +2142,8 @@ func TestBuild_FailedBuildKeepsOutDir(t *testing.T) {
 		wantErr  string
 	}{
 		"the bundle fails": {
-			main:    `import "greet"; console.log(import.meta.env.VITE_X);`,
-			wantErr: "import.meta.env",
+			main:    `import "greet"; import "./missing.ts";`,
+			wantErr: "./missing.ts",
 		},
 		"hosting the packages fails": {
 			main:     `import { file } from "greet"; console.log(file);`,

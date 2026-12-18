@@ -38,7 +38,7 @@ func TestBuild_ViteEnv(t *testing.T) {
 		return out, warnings, err
 	}
 
-	t.Run("with the plugin", func(t *testing.T) {
+	t.Run("with the plugin's name, of 0.6.0", func(t *testing.T) {
 		out, warnings, err := run(t, []string{viteenv.Plugin})
 
 		require.NoError(t, err)
@@ -51,9 +51,11 @@ func TestBuild_ViteEnv(t *testing.T) {
 		assert.Contains(t, string(plain), `"production"`, "a plain module, copied, gets it too")
 	})
 
-	t.Run("without it", func(t *testing.T) {
-		_, _, err := run(t, nil)
+	t.Run("without it, as since 0.6.1", func(t *testing.T) {
+		out, _, err := run(t, nil)
 
-		assert.ErrorContains(t, err, `src/main.tsx reads import.meta.env, which a browser does not have; add "vite-env"`)
+		require.NoError(t, err)
+		_, main := readHashed(t, out, "src/main.js")
+		assert.Contains(t, main, `"https://prod.example"`)
 	})
 }

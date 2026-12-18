@@ -542,6 +542,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	for _, w := range experimentWarnings {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
 	}
+	for _, w := range importmap.PluginWarnings(declared.Udone.Plugins) {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+	}
 	if slices.Contains([]string{"dev", "build", "check"}, cfg.command) && compat.ExperimentalDecorators(appDir) {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", decoratorsWarning)
 	}

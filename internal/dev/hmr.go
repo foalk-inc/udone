@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"path"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +18,6 @@ import (
 	"github.com/foalk-inc/udone/internal/hot"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/tailwind"
-	"github.com/foalk-inc/udone/internal/viteenv"
 )
 
 //go:embed client.js
@@ -122,10 +120,8 @@ func (s *server) watch(ctx context.Context) {
 			// files are looked at again before the reload asks for modules.
 			s.envChanges.Add(1)
 			// Every module may read import.meta.env, as served before.
-			if slices.Contains(s.plugins, viteenv.Plugin) {
-				s.log.Info("hmr: reload", "id", "/"+name)
-				s.clients.send(ctx, message{Type: "reload"})
-			}
+			s.log.Info("hmr: reload", "id", "/"+name)
+			s.clients.send(ctx, message{Type: "reload"})
 			return
 		}
 		if src.globbed(name) {

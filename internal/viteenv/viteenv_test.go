@@ -35,7 +35,7 @@ func TestEnv_Module(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			env, err := New([]string{Plugin}, app, tt.mode)
+			env, err := New(app, tt.mode)
 			require.NoError(t, err)
 
 			got, err := env.Module("src/main.ts", tt.code)
@@ -47,59 +47,11 @@ func TestEnv_Module(t *testing.T) {
 	}
 }
 
-func TestEnv_Module_NoPlugin(t *testing.T) {
-	tests := map[string]struct {
-		code    string
-		wantErr bool
-	}{
-		"reads it":            {code: `f(import.meta.env.VITE_API);`, wantErr: true},
-		"reads it whole":      {code: `const env = import.meta.env;`, wantErr: true},
-		"in a string":         {code: `f("import.meta.env.VITE_API");`},
-		"in a comment":        {code: "// import.meta.env.VITE_API\nf();"},
-		"does not mention it": {code: `f(import.meta.url);`},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			env, err := New(nil, t.TempDir(), "development")
-			require.NoError(t, err)
-
-			got, err := env.Module("src/main.ts", tt.code)
-
-			if tt.wantErr {
-				assert.ErrorContains(t, err, `src/main.ts reads import.meta.env, which a browser does not have; add "vite-env"`)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.code, got)
-		})
-	}
-}
-
-func TestReads(t *testing.T) {
-	tests := map[string]struct {
-		file   string
-		source string
-		want   bool
-	}{
-		"TSX":          {file: "src/App.tsx", source: `const u: string = import.meta.env.VITE_API; export default () => <p>{u}</p>;`, want: true},
-		"a comment":    {file: "src/App.tsx", source: `// import.meta.env` + "\nexport default () => <p />;"},
-		"not a module": {file: "src/data.json", source: `{"a": "import.meta.env"}`},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			got, err := Reads(tt.file, []byte(tt.source))
-
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
 func TestNew_BadFile(t *testing.T) {
 	app := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(app, ".env"), []byte("VITE_A=1\nnot a line\n"), 0o644))
 
-	_, err := New([]string{Plugin}, app, "development")
+	_, err := New(app, "development")
 
 	assert.ErrorContains(t, err, ".env: line 2 is not NAME=value")
 }
@@ -109,7 +61,7 @@ func TestNew_BadFile(t *testing.T) {
 func TestNew_ByteOrderMark(t *testing.T) {
 	app := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(app, ".env"), append([]byte{0xEF, 0xBB, 0xBF}, "VITE_A=1\r\nVITE_B=2\r\n"...), 0o644))
-	env, err := New([]string{Plugin}, app, "development")
+	env, err := New(app, "development")
 	require.NoError(t, err)
 
 	got, err := env.Module("src/main.ts", `f(import.meta.env.VITE_A, import.meta.env.VITE_B);`)
@@ -125,7 +77,7 @@ func TestNew_NonIdentAndEscapes(t *testing.T) {
 			"VITE_QUOTED=\"hello # not comment\" # trailing\n"+
 			"VITE_PATH=\"C:\\\\new\\\\dir\"\n",
 	), 0o644))
-	env, err := New([]string{Plugin}, app, "development")
+	env, err := New(app, "development")
 	require.NoError(t, err)
 
 	got, err := env.Module("src/main.ts", `f(import.meta.env.VITE_QUOTED, import.meta.env.VITE_PATH);`)

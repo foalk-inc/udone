@@ -29,8 +29,8 @@ func TestServer_Source_ViteEnv(t *testing.T) {
 		status  int
 		body    string
 	}{
-		"with the plugin": {plugins: []string{viteenv.Plugin}, status: http.StatusOK, body: `f("https://a.example", true);`},
-		"without it":      {status: http.StatusInternalServerError, body: `add "vite-env" to udone.plugins`},
+		"with the plugin's name, of 0.6.0": {plugins: []string{viteenv.Plugin}, status: http.StatusOK, body: `f("https://a.example", true);`},
+		"without it, as since 0.6.1":       {status: http.StatusOK, body: `f("https://a.example", true);`},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -73,17 +73,6 @@ func getMain(tb testing.TB, s *server) string {
 	s.source(w, httptest.NewRequest(http.MethodGet, "/src/main.js", nil))
 	require.Equal(tb, http.StatusOK, w.Code, w.Body.String())
 	return w.Body.String()
-}
-
-func TestServer_Env_WithoutPlugin(t *testing.T) {
-	app := envApp(t)
-	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "main.js"), []byte(`f(1);`), 0o644))
-	files := &envStats{FS: os.DirFS(app)}
-	s := &server{dir: app, app: files, log: slog.New(slog.DiscardHandler)}
-
-	getMain(t, s)
-
-	assert.Zero(t, files.n.Load())
 }
 
 func TestServer_Env_Watched(t *testing.T) {

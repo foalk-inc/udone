@@ -108,7 +108,7 @@ func TestGlob_Module(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, _, err := New([]string{Plugin}).Module(testApp, tt.file, tt.code)
+			got, _, err := Module(testApp, tt.file, tt.code)
 
 			require.NoError(t, err)
 			for _, w := range tt.want {
@@ -122,7 +122,7 @@ func TestGlob_Module(t *testing.T) {
 }
 
 func TestGlob_Module_Patterns(t *testing.T) {
-	_, patterns, err := New([]string{Plugin}).Module(testApp, "src/pages/index.ts",
+	_, patterns, err := Module(testApp, "src/pages/index.ts",
 		`import.meta.glob(["./*.tsx", "!./two.tsx"], { eager: true })`)
 
 	require.NoError(t, err)
@@ -131,53 +131,41 @@ func TestGlob_Module_Patterns(t *testing.T) {
 
 func TestGlob_Module_Errors(t *testing.T) {
 	tests := map[string]struct {
-		plugins []string
 		code    string
 		wantErr string
 	}{
-		"no plugin": {
-			code:    `import.meta.glob("./*.tsx", { eager: true })`,
-			wantErr: `src/main.ts calls import.meta.glob, which a browser does not have: add "vite-glob" to udone.plugins`,
-		},
 		"lazy": {
-			plugins: []string{Plugin},
 			code:    `import.meta.glob("./*.tsx")`,
 			wantErr: "udone takes { eager: true } only for now",
 		},
 		"a pattern that is not a literal": {
-			plugins: []string{Plugin},
 			code:    "import.meta.glob(`./${dir}/*.tsx`, { eager: true })",
 			wantErr: "literal patterns only",
 		},
 		"a bare pattern": {
-			plugins: []string{Plugin},
 			code:    `import.meta.glob("pages/*.tsx", { eager: true })`,
 			wantErr: `the pattern "pages/*.tsx" starts with ./, ../, / or @/`,
 		},
 		"out of the app": {
-			plugins: []string{Plugin},
 			code:    `import.meta.glob("../../../x/*.md", { eager: true })`,
 			wantErr: "leaves the app",
 		},
 		"another query": {
-			plugins: []string{Plugin},
 			code:    `import.meta.glob("./*.md", { query: "?inline", eager: true })`,
 			wantErr: `udone takes the queries ?raw and ?url, not "?inline"`,
 		},
 		"a module outside src": {
-			plugins: []string{Plugin},
 			code:    `import.meta.glob("/content/posts/*/*.md", { eager: true })`,
 			wantErr: "content/posts/en/a.md is a module outside src, which udone does not serve",
 		},
 		"another option": {
-			plugins: []string{Plugin},
 			code:    `import.meta.glob("./*.md", { eager: true, exhaustive: true })`,
 			wantErr: "udone takes eager, query and import, not exhaustive",
 		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := New(tt.plugins).Module(testApp, "src/main.ts", tt.code)
+			_, _, err := Module(testApp, "src/main.ts", tt.code)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErr)

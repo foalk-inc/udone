@@ -28,7 +28,6 @@ import (
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/testapi"
-	"github.com/foalk-inc/udone/internal/viteenv"
 )
 
 type compiler interface {
@@ -279,6 +278,9 @@ func (r *Map) Style(specifier string) (file, integrity string, ok bool) {
 func Make(ctx context.Context, development, production compiler, appDir, pkgDir string, packages []npm.Package, jsr map[string]string, plugins []string) (*Record, error) {
 	appDir, pkgDir = compat.Real(appDir), compat.Real(pkgDir)
 	for _, plugin := range plugins {
+		if _, retired := builtInSince061[plugin]; retired {
+			continue // PluginWarnings says to take it out
+		}
 		if !slices.ContainsFunc(builtIn, func(p builtInPlugin) bool { return p.name == plugin }) {
 			return nil, unknownPlugin(plugin)
 		}
@@ -686,17 +688,6 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 				return nil, fmt.Errorf("%s is imported as a module, which a browser cannot load", file)
 			}
 			continue // not a module: its importer's turn says what it needs
-		}
-		if ofApp && !slices.Contains(plugins, viteenv.Plugin) {
-			source, err := os.ReadFile(compat.File(appDir, locals, importer))
-			if err != nil {
-				return nil, err
-			}
-			if reads, err := viteenv.Reads(importer, source); err != nil {
-				return nil, err
-			} else if reads {
-				need(viteenv.Plugin, importer+" reads import.meta.env")
-			}
 		}
 		if inPackage {
 			_, body, err := hash(file)
