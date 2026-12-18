@@ -489,7 +489,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	}
 	h := wasm.New(ctx, binary, filepath.Join(cacheDir, "wazero"), log)
 	defer func() { err = errors.Join(err, h.Close(context.WithoutCancel(ctx))) }()
-	client := npm.NewClient(npm.Registry, h, cfg.minAge, filepath.Join(cacheDir, "resolved"), log)
+	client := npm.NewClient(npm.Public, h, cfg.minAge, filepath.Join(cacheDir, "resolved"), log)
 
 	manifestPath := filepath.Join(appDir, "package.json")
 	content, err := os.ReadFile(manifestPath)
@@ -605,7 +605,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 		env := appenv.Env{
 			App: filepath.ToSlash(appDir), Packages: filepath.ToSlash(pkgDir), JSXImportSource: jsxSource,
-			Plugins: declared.Udone.Plugins,
+			Plugins: declared.Udone.Plugins, JSR: declared.JSR(),
 		}
 		if withWebFeatures {
 			data, err := webFeatures(ctx, client, cacheDir)
@@ -746,10 +746,11 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		})
 	case "dev":
 		pkgDir := treeDir(cacheDir, lockID)
-		if cfg.offline || pin != nil || slices.ContainsFunc(packages, npm.IsGit) {
+		if cfg.offline || pin != nil || slices.ContainsFunc(packages, func(p npm.Package) bool { return npm.IsGit(p) || npm.OfJSR(p) }) {
 			// Not from -cdn, where the browser would go: from the cache. So
-			// too for Tailwind, which reads the packages' style sheets, and for
-			// packages from a git host, which no CDN has compiled.
+			// too for Tailwind, which reads the packages' style sheets, for
+			// packages from a git host, which no CDN has compiled, and for
+			// JSR's, since the CDN has only the npm registry's packages.
 			if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 				return err
 			}
@@ -811,7 +812,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 		return err
 	}
-	made, err := importmap.Make(ctx, development, production, appDir, pkgDir, packages, declared.Udone.Plugins)
+	made, err := importmap.Make(ctx, development, production, appDir, pkgDir, packages, declared.JSR(), declared.Udone.Plugins)
 	if err != nil {
 		return err
 	}
