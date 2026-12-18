@@ -62,6 +62,10 @@ export default function FromVite() {
         its work does not move; <a href="/plugins">Plugins</a> lists what udone has, and{" "}
         <a href="/scope">What udone does</a> what it does not do.
       </p>
+      <p data-since="0.6.0">
+        Decorators compile as standard (TC39) ones; <code>experimentalDecorators</code> is ignored,
+        with a warning. In Lit, write <code>@property() accessor count = 0</code>.
+      </p>
     </>
   );
 }
