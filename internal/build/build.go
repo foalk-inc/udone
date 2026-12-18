@@ -67,12 +67,13 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	// emptied where it leads.
 	givenApp, givenOut := appDir, outDir
 	appDir, outDir, pkgDir = compat.Real(appDir), compat.Real(outDir), compat.Real(pkgDir)
-	minifiedDir, pack := "", ""
+	minified, pack := "", ""
 	if cacheDir != "" {
 		// The pack of one app, by its directory: builds of two apps at once
 		// write two.
 		sum := sha256.Sum256([]byte(appDir))
-		minifiedDir, pack = filepath.Join(cacheDir, "minified"), filepath.Join(cacheDir, "compiled", hex.EncodeToString(sum[:8])+".pack")
+		name := hex.EncodeToString(sum[:8]) + ".pack"
+		minified, pack = filepath.Join(cacheDir, "minified", name), filepath.Join(cacheDir, "compiled", name)
 	}
 	version := esbuildVersion()
 	cc := &cachedCompiler{c: c, pack: pack, esbuild: version}
@@ -101,7 +102,10 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	defer minifying.Wait()
 	defer cancelHost()
 	minifying.Go(func() {
-		hosted, hostErr = hostPackages(hostCtx, pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production, page)
+		m := &minifier{pack: minified, esbuild: version}
+		if hosted, hostErr = hostPackages(hostCtx, pkgDir, m, &made.Production, page); hostErr == nil {
+			m.keep()
+		}
 	})
 	// The bundle finds the packages the app imports, which spares a walk of
 	// the app's modules to check the record, but for when it cannot tell, or
