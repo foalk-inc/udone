@@ -111,6 +111,14 @@ func expand(app fs.FS, file string, args parsed, first int) (string, []string, [
 	if err != nil {
 		return "", nil, nil, err
 	}
+	if o.query == "" {
+		// dev compiles and serves the modules under src only.
+		for _, f := range files {
+			if !strings.HasPrefix(f, "src/") {
+				return "", nil, nil, fmt.Errorf("%s is a module outside src, which udone does not serve: import it as text (query: \"?raw\") or a URL (query: \"?url\"), or move it under src", f)
+			}
+		}
+	}
 	dir := path.Dir(file)
 	var entries, imports []string
 	for i, f := range files {

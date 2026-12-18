@@ -31,8 +31,7 @@ func match(app fs.FS, include, exclude []string) ([]string, error) {
 			if err != nil {
 				return err
 			}
-			base := d.Name()
-			if name != root && (strings.HasPrefix(base, ".") || base == "node_modules" || base == "dist") {
+			if name != root && Skipped(d.Name()) {
 				if d.IsDir() {
 					return fs.SkipDir
 				}
@@ -54,6 +53,12 @@ func match(app fs.FS, include, exclude []string) ([]string, error) {
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// Skipped reports whether a file or folder named base is never matched, nor
+// looked into: a dot file or folder, node_modules or dist.
+func Skipped(base string) bool {
+	return strings.HasPrefix(base, ".") || base == "node_modules" || base == "dist"
 }
 
 // staticRoot is the directory a pattern's walk starts in: its segments

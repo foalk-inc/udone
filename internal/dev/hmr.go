@@ -112,8 +112,9 @@ func (s *server) watch(ctx context.Context) {
 			}
 			return
 		}
-		if src.globbed(name) && !strings.HasPrefix(name, "src/") {
-			// What a glob gives is written into the modules that call it.
+		if src.globbed(name) {
+			// What a glob gives, a module, text or URL, and which files it lists,
+			// is written into the modules that call it, which only a reload reruns.
 			s.log.Info("hmr: reload", "id", "/"+name)
 			s.clients.send(ctx, message{Type: "reload"})
 			return

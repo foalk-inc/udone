@@ -80,6 +80,21 @@ func TestGlob_Module(t *testing.T) {
 			code: `const r=import.meta.glob("/content/posts/ja/*.md",{query:"?raw",import:"default",eager:!0});`,
 			want: []string{`const r=({"/content/posts/ja/b.md": "# B\n"});`},
 		},
+		"after a regular expression that holds a quote": {
+			file: "src/main.ts",
+			code: `const esc = (s) => s.replace(/["']/g, ""); const r = import.meta.glob("/content/posts/ja/*.md", { query: "?raw", import: "default", eager: true });`,
+			want: []string{`/["']/g`, `const r = ({"/content/posts/ja/b.md": "# B\n"});`},
+		},
+		"after a template literal with a substitution": {
+			file: "src/main.ts",
+			code: "const t = `a ${`b ${1}`} \"`; const r = import.meta.glob(\"/content/posts/ja/*.md\", { query: \"?raw\", import: \"default\", eager: true });",
+			want: []string{`const r = ({"/content/posts/ja/b.md": "# B\n"});`},
+		},
+		"in a regular expression, left as it is": {
+			file: "src/main.ts",
+			code: `const re = /import.meta.glob\(/;`,
+			want: []string{`const re = /import.meta.glob\(/;`},
+		},
 		"in a string, left as it is": {
 			file: "src/main.ts",
 			code: `f("import.meta.glob('./x')");`,
@@ -148,6 +163,11 @@ func TestGlob_Module_Errors(t *testing.T) {
 			plugins: []string{Plugin},
 			code:    `import.meta.glob("./*.md", { query: "?inline", eager: true })`,
 			wantErr: `udone takes the queries ?raw and ?url, not "?inline"`,
+		},
+		"a module outside src": {
+			plugins: []string{Plugin},
+			code:    `import.meta.glob("/content/posts/*/*.md", { eager: true })`,
+			wantErr: "content/posts/en/a.md is a module outside src, which udone does not serve",
 		},
 		"another option": {
 			plugins: []string{Plugin},

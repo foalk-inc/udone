@@ -334,3 +334,25 @@ func TestSources_Run_Globbed(t *testing.T) {
 		})
 	}
 }
+
+func TestSources_ScanGlobs_Skips(t *testing.T) {
+	dir := testApp(t)
+	for _, d := range []string{"node_modules/pkg", ".git/objects", "dist", "docs"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, filepath.FromSlash(d)), 0o755))
+	}
+	write(t, filepath.Join(dir, "docs", "a.md"), "# A\n")
+	write(t, filepath.Join(dir, "node_modules", "pkg", "b.md"), "# B\n")
+	s := newSources(dir, os.DirFS(dir), slog.New(slog.DiscardHandler))
+	defer func() { assert.NoError(t, s.Close()) }()
+	s.globs = func() []string { return []string{"**/*.md"} } // a walk from the app's root
+
+	s.scan(nil)
+
+	assert.True(t, s.watched["docs"], "a folder the glob may match is watched")
+	for _, d := range []string{"node_modules", "node_modules/pkg", ".git", "dist"} {
+		assert.False(t, s.watched[d], d+" is never matched, so never watched")
+	}
+	assert.Contains(t, s.modified, "docs/a.md")
+	assert.NotContains(t, s.modified, "node_modules/pkg/b.md")
+	assert.False(t, s.globDir("node_modules/pkg/c.md"), "a file coming under node_modules is not one a glob matches")
+}

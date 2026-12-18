@@ -4,51 +4,103 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/tdewolff/parse/v2"
+	"github.com/tdewolff/parse/v2/js"
 )
 
 // found is one import.meta.glob call in compiled code: where the expression
 // starts, and its parentheses.
 type found struct{ start, open, end int }
 
-// calls finds the import.meta.glob calls in code, outside strings, template
-// literals and comments.
+// calls finds the import.meta.glob calls in code with a JavaScript lexer, so
+// that strings, template literals, regular expressions and comments that
+// spell it are not taken for one.
 func calls(code string) []found {
 	var out []found
-	for i := 0; i < len(code); i++ {
-		switch c := code[i]; {
-		case c == '"' || c == '\'' || c == '`':
-			i = skipString(code, i)
-		case c == '/' && i+1 < len(code) && code[i+1] == '/':
-			for i < len(code) && code[i] != '\n' {
-				i++
+	l := js.NewLexer(parse.NewInputString(code))
+	var toks []tok // significant tokens so far, with their offsets
+	offset := 0
+	for {
+		tt, data := l.Next()
+		if tt == js.ErrorToken {
+			return out
+		}
+		if tt == js.DivToken || tt == js.DivEqToken {
+			if len(toks) == 0 || !endsValue(toks[len(toks)-1].tt) {
+				tt, data = l.RegExp()
 			}
-		case c == '/' && i+1 < len(code) && code[i+1] == '*':
-			end := strings.Index(code[i+2:], "*/")
-			if end < 0 {
-				return out
+		}
+		start := offset
+		offset += len(data)
+		switch tt {
+		case js.WhitespaceToken, js.LineTerminatorToken, js.CommentToken, js.CommentLineTerminatorToken:
+			continue
+		}
+		toks = append(toks, tok{tt, string(data), start})
+		n := len(toks)
+		// import . meta . glob (
+		if tt == js.OpenParenToken && n >= 6 && toks[n-6].tt == js.ImportToken && toks[n-5].tt == js.DotToken &&
+			toks[n-4].text == "meta" && toks[n-3].tt == js.DotToken && toks[n-2].text == "glob" &&
+			(n == 6 || toks[n-7].tt != js.DotToken) {
+			if end := closing(l, &offset); end >= 0 {
+				out = append(out, found{start: toks[n-6].offset, open: start, end: end})
+				toks = toks[:0]
 			}
-			i += end + 3
-		case strings.HasPrefix(code[i:], call) && (i == 0 || !identPart(code[i-1])):
-			j := i + len(call)
-			for j < len(code) && (code[j] == ' ' || code[j] == '\t' || code[j] == '\n' || code[j] == '\r') {
-				j++
-			}
-			if j >= len(code) || code[j] != '(' {
-				continue
-			}
-			end := closing(code, j)
-			if end < 0 {
-				return out
-			}
-			out = append(out, found{start: i, open: j, end: end})
-			i = end
 		}
 	}
-	return out
+}
+
+type tok struct {
+	tt     js.TokenType
+	text   string
+	offset int
+}
+
+// endsValue reports whether a / after tt divides rather than starts a
+// regular expression: after a name, a number, a string, a template's end,
+// or a closing parenthesis or bracket.
+func endsValue(tt js.TokenType) bool {
+	switch tt {
+	case js.NumericToken, js.StringToken, js.TemplateToken, js.TemplateEndToken,
+		js.CloseParenToken, js.CloseBracketToken, js.PrivateIdentifierToken:
+		return true
+	}
+	return js.IsIdentifierName(tt) && !js.IsReservedWord(tt) || tt == js.ThisToken || tt == js.SuperToken
+}
+
+// closing reads on from just after an opening parenthesis to the one that
+// closes it, and returns that one's offset in the code, or -1.
+func closing(l *js.Lexer, offset *int) int {
+	depth := 1
+	var last js.TokenType
+	for {
+		tt, data := l.Next()
+		if tt == js.ErrorToken {
+			return -1
+		}
+		if (tt == js.DivToken || tt == js.DivEqToken) && !endsValue(last) {
+			tt, data = l.RegExp()
+		}
+		at := *offset
+		*offset += len(data)
+		switch tt {
+		case js.WhitespaceToken, js.LineTerminatorToken, js.CommentToken, js.CommentLineTerminatorToken:
+			continue
+		case js.OpenParenToken, js.OpenBracketToken, js.OpenBraceToken:
+			depth++
+		case js.CloseParenToken, js.CloseBracketToken, js.CloseBraceToken:
+			depth--
+			if depth == 0 {
+				return at
+			}
+		}
+		last = tt
+	}
 }
 
 func identPart(c byte) bool {
-	return c == '_' || c == '$' || c == '.' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+	return c == '_' || c == '$' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // skipString is the index of the quote that closes the string opening at i.
@@ -63,25 +115,6 @@ func skipString(code string, i int) int {
 		}
 	}
 	return len(code)
-}
-
-// closing is the index of the parenthesis that closes the one at open.
-func closing(code string, open int) int {
-	depth := 0
-	for i := open; i < len(code); i++ {
-		switch code[i] {
-		case '"', '\'', '`':
-			i = skipString(code, i)
-		case '(', '[', '{':
-			depth++
-		case ')', ']', '}':
-			depth--
-			if depth == 0 {
-				return i
-			}
-		}
-	}
-	return -1
 }
 
 // parsed are a call's arguments: its patterns and its options.
