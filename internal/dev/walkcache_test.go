@@ -151,6 +151,41 @@ func TestMapping_Refresh_KeptWalk_OutsideApp(t *testing.T) {
 	assert.NoFileExists(t, m.walks.path, "a walk that read a file outside the app is not kept")
 }
 
+func TestMapping_Refresh_KeptWalk_LocalPackage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	tests := map[string]struct {
+		change func(t *testing.T, client string)
+		walks  bool
+	}{
+		"nothing changed": {change: func(*testing.T, string) {}},
+		"a file of the package is edited": {change: func(t *testing.T, client string) {
+			apptest.Write(t, filepath.Join(client, "mark.ts"), `export const mark = "?";`)
+		}, walks: true},
+		"its package.json is edited": {change: func(t *testing.T, client string) {
+			apptest.Write(t, filepath.Join(client, "package.json"), `{"exports": {".": "./mod.ts", "./mark": "./mark.ts"}}`)
+		}, walks: true},
+		"a file in its node_modules is added": {change: func(t *testing.T, client string) {
+			apptest.Write(t, filepath.Join(client, "node_modules", "y", "i.js"), ``)
+		}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			m := keptMapping(t, importsGreet, nil)
+			m.appDir = localRepo(t)
+			m.declared.Dependencies["@acme/client"] = "file:../client"
+			client := filepath.Join(filepath.Dir(m.appDir), "client")
+			age(t, client)
+			kept(t, ctx, m)
+			tt.change(t, client)
+
+			walked := start(t, ctx, m)
+
+			assert.Equal(t, tt.walks, walked, "whether the app was walked")
+		})
+	}
+}
+
 func TestMapping_Refresh_KeptWalk_Imports(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()

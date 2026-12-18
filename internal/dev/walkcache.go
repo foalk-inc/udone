@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/localpkg"
 )
 
 // walkCache keeps the walk of the app at the start of dev in a file, so that
@@ -48,9 +50,19 @@ type keptWalk struct {
 	App              *importmap.App
 }
 
-// walkRoots are the folders whose files a kept walk may have read: the app's.
-func walkRoots(appDir string) []string {
-	return []string{appDir}
+// walkRoots are the folders whose files a kept walk may have read: the app's
+// and those of the local packages its package.json declares, which it gives
+// too.
+func walkRoots(appDir string) ([]string, []localpkg.Package, error) {
+	locals, err := localpkg.Read(appDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	roots := []string{appDir}
+	for _, p := range locals {
+		roots = append(roots, p.Dir)
+	}
+	return roots, locals, nil
 }
 
 // leftOut reports whether the file or folder at path stays out of the
@@ -109,7 +121,11 @@ func (c walkCache) fingerprint(appDir string) (stamp string, newest time.Time, e
 	}
 	sum := sha256.Sum256(manifest)
 	h.Write(sum[:])
-	for _, root := range walkRoots(appDir) {
+	roots, _, err := walkRoots(appDir)
+	if err != nil {
+		return "", newest, err
+	}
+	for _, root := range roots {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -152,9 +168,15 @@ func (c walkCache) fingerprint(appDir string) (stamp string, newest time.Time, e
 // holds reports whether every file of app, walked in appDir, is in the
 // fingerprint.
 func (c walkCache) holds(appDir string, app *importmap.App) bool {
-	roots := walkRoots(appDir)
+	if app.Outside {
+		return false
+	}
+	roots, locals, err := walkRoots(appDir)
+	if err != nil {
+		return false
+	}
 	for name := range app.Files {
-		path := importmap.InputPath(appDir, name)
+		path := compat.File(appDir, locals, name)
 		if !slices.ContainsFunc(roots, func(root string) bool { return !c.leftOut(appDir, root, path) }) {
 			return false
 		}
