@@ -44,7 +44,7 @@ export default function GettingStarted() {
       <CodeBlock code={installWindows} label="PowerShell command" />
       <p>
         The installer downloads the binary for your system from the{" "}
-        <a href="https://github.com/foalk-inc/udone/releases">GitHub release</a>, checks it against
+        <a href="https://github.com/udone-dev/udone/releases">GitHub release</a>, checks it against
         the release's <code>SHA256SUMS</code>, and puts it in{" "}
         <code>~/.udone/bin</code>, adding that to your <code>PATH</code>. Set{" "}
         <code>UDONE_VERSION</code> to install a given version, such as <code>0.1.0</code>. The
@@ -80,7 +80,11 @@ export default function GettingStarted() {
         React is published as CommonJS only. Turn on the <code>commonjs</code> plugin in{" "}
         <code>package.json</code>{" "}
         and a small loader runs React's files in the browser as they are published, checked against
-        their hashes; nothing is converted.{" "}
+        their hashes.{" "}
+        <span data-since="0.5.0">
+          With the packages in udone's cache, <code>dev</code> serves React's files as ES modules
+          instead.
+        </span>{" "}
         <span>
           <code>build</code> minifies them and makes them ES modules.
         </span>{" "}
@@ -107,10 +111,12 @@ export default function GettingStarted() {
       <p>
         Your app's imports may be written as TypeScript resolves them with{" "}
         <code>moduleResolution: "bundler"</code>: without the extension (<code>./App</code>), naming
-        a folder for its index file (<code>./components</code>), or from the app's root:{" "}
-        <code>/src/lib/utils</code> is the same file from every module, as the browser takes a URL
-        from the page. udone has no aliases and reads no <code>tsconfig.json</code>; an import
-        such as <code>@/lib/utils</code> is an error that says to write it from the root. A
+        a folder for its index file (<code>./components</code>), or from <code>src</code>:{" "}
+        <code>@/lib/utils</code> is <code>src/lib/utils.ts</code> from every module, with nothing
+        to declare, as shadcn/ui and Next.js write it. An import may also start at the app's root,
+        as <code>/src/lib/utils</code>, as the browser takes a URL from the page. udone reads no
+        other alias and no <code>tsconfig.json</code>; an import such as{" "}
+        <code>~/lib/utils</code> is an error that says to write it with <code>@/</code>. A
         browser loads exactly the file an import names, so <code>dev</code> and{" "}
         <code>build</code> rewrite each one to the file it means.
         Packages are served as published.
@@ -131,6 +137,12 @@ export default function GettingStarted() {
         clash. Import it by default, as above: an import of one name, as{" "}
         <code>{'import { title } from "./card.module.css"'}</code>, is an error that says so.{" "}
         <code>composes</code> from another file, and Tailwind in a CSS module, are not supported.
+      </p>
+      <p data-since="0.5.0">
+        A style sheet of yours under <code>src</code>, a CSS module too, may <code>@import</code> a
+        package's sheet by its name, as <code>@import "@fontsource/inter/700.css"</code>: <code>dev</code> and{" "}
+        <code>build</code> point it at the package's file. That sheet loads on its own, so a CSS
+        module leaves its class names as they are, for the package's markup uses them as published.
       </p>
 
       <h2 data-since="0.5.0">Type errors</h2>
@@ -166,8 +178,9 @@ export default function GettingStarted() {
         does hovering over the CSS of a JSX <code>style</code>, such as{" "}
         <code>containerType</code> in <code>style={"{{"}containerType: "inline-size"{"}}"}</code>,
         and over the CSS of a style sheet, or of <code>index.html</code>'s <code>{"<style>"}</code>{" "}
-        and <code>style</code> attributes, when the editor starts <code>udonels</code> for those
-        files too. A
+        and <code>style</code> attributes, and over <code>index.html</code>'s elements and
+        attributes, such as <code>{"<dialog>"}</code> and <code>popover</code>, when the editor
+        starts <code>udonels</code> for those files too. A
         completion notes it too, beside the name, when the feature is not yet widely available:{" "}
         <code>startViewTransition</code> comes with <code>Baseline 2025</code>, a feature not in
         every browser with <code>Limited availability</code>. udone downloads <code>udonels</code> beside itself the first
@@ -195,9 +208,9 @@ export default function GettingStarted() {
         <code>tsconfig.json</code> itself, pointing each import at its types in the cache;{" "}
         <code>tidy</code> wrote it, and <code>dev</code> kept it up to date. From 0.5.0, delete
         that file and the field; take{" "}
-        <code>/tsconfig.json</code> out of <code>.gitignore</code>. Imports through the aliases
-        of <code>udone.compilerOptions.paths</code> are written from the app's root instead, as{" "}
-        <code>/src/lib/utils</code>.
+        <code>/tsconfig.json</code> out of <code>.gitignore</code>. An alias of{" "}
+        <code>udone.compilerOptions.paths</code> other than <code>@/</code> for <code>src/</code>{" "}
+        is written with <code>@/</code> instead, as <code>@/lib/utils</code>.
       </p>
     </>
   );

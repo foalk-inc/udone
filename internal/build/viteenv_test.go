@@ -21,8 +21,9 @@ func TestBuild_ViteEnv(t *testing.T) {
 		"index.html":      testPage,
 		".env":            "VITE_API=https://a.example\n",
 		".env.production": "VITE_API=https://prod.example\n",
-		"src/main.tsx":    `import "greet"; console.log(import.meta.env.VITE_API, import.meta.env.PROD, import.meta.env.VITE_MISSING ?? "none");`,
+		"src/main.tsx":    `import "greet"; new Worker(new URL("./plain.js", import.meta.url)); console.log(import.meta.env.VITE_API, import.meta.env.PROD, import.meta.env.VITE_MISSING ?? "none");`,
 		"src/plain.js":    `console.log(import.meta.env.MODE);`,
+		"src/style.css":   `p { color: red }`, // testPage links it
 	}
 	run := func(t *testing.T, plugins []string) (string, []string, error) {
 		app := testBuildApp(t, files)
@@ -33,7 +34,7 @@ func TestBuild_ViteEnv(t *testing.T) {
 		_, err = importmap.Write(recordPath, &made)
 		require.NoError(t, err)
 		out := filepath.Join(app, "dist")
-		warnings, err := Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, packageTree(t, app, nil), "", made.Lock, plugins)
+		warnings, _, err := Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, packageTree(t, app, nil), "", made.Lock, plugins)
 		return out, warnings, err
 	}
 

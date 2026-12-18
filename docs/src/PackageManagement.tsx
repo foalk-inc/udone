@@ -116,6 +116,12 @@ export default function PackageManagement() {
         Only a package that is nowhere yet gets a new version. Packages no longer imported are
         removed; a package named only in a type import counts as used.
       </p>
+      <p data-since="0.5.0">
+        Tests below <code>src</code>, named as <code>a_test.ts</code>, <code>a.test.tsx</code> or{" "}
+        <code>a.spec.ts</code>, are not read for what to add: declare a package only they import in{" "}
+        <code>devDependencies</code> by hand, if <code>check</code> is to find its types. A dependency
+        they still mention is not removed.
+      </p>
       <CodeBlock code={tidyExample} label="Example" />
 
       <h2>Importing while dev runs</h2>

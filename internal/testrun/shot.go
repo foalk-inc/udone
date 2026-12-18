@@ -1,0 +1,405 @@
+package testrun
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"math"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/foalk-inc/udone/internal/browser"
+	"github.com/foalk-inc/udone/internal/dev"
+)
+
+// ShotOptions say which pages udone shot takes, and how.
+type ShotOptions struct {
+	// Dev is the app, as udone dev serves it. Nil with Built.
+	Dev *dev.Options
+	// Built is the app's built output, served as a static host serves it:
+	// a path with no extension that names no file gets its index.html.
+	Built string
+	// Routes are the pages to take, such as / and /milestones.
+	Routes []string
+	// Out is where the shots go: a directory, where a route's shot is
+	// named after it, or, for one route, a file ending in .png.
+	Out string
+	// Width and Height are the viewport's, in CSS pixels; the shot is of
+	// the full page, however tall. Scale is the device's pixel ratio.
+	Width, Height int
+	Scale         float64
+	Dark          bool // prefers-color-scheme: dark, else light
+	// Browser is the browser to take the shots in, as for Options.
+	Browser browser.Options
+	Verbose bool
+	Log     io.Writer // for what the user should know, and where each shot went
+}
+
+// shotTimeout is how long a page has to settle: to load, to go a while
+// with no requests, and to load its fonts.
+const shotTimeout = time.Minute
+
+// Shot serves the app, opens each of o.Routes in a page of a headless
+// browser, waits for it to settle, and writes a PNG of the full page.
+func Shot(ctx context.Context, o ShotOptions) (err error) {
+	files, err := shotFiles(o.Routes, o.Out)
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	origin := "http://" + ln.Addr().String()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	served := make(chan error, 1)
+	if o.Dev != nil {
+		go func() { served <- dev.Serve(ctx, ln, *o.Dev) }()
+	} else {
+		go func() { served <- serveBuilt(ctx, ln, o.Built) }()
+	}
+	go func() {
+		// The pages wait on the listener meanwhile; a server that cannot
+		// start ends them.
+		select {
+		case err := <-served:
+			served <- err // for the deferred wait
+			cancel(fmt.Errorf("the server stopped: %w", err))
+		case <-ctx.Done():
+		}
+	}()
+	defer func() {
+		cancel(nil)
+		if e := <-served; e != nil && !errors.Is(e, context.Canceled) {
+			err = errors.Join(err, e)
+		}
+	}()
+
+	start := time.Now()
+	b, err := browser.Launch(ctx, o.Browser)
+	if err != nil {
+		return o.why(ctx, err)
+	}
+	defer func() { err = errors.Join(err, b.Stop()) }()
+	o.logf("browser ready in %s", time.Since(start).Round(time.Millisecond))
+	for i, route := range o.Routes {
+		start := time.Now()
+		png, err := o.shoot(ctx, b, origin+route)
+		if err != nil {
+			return o.why(ctx, fmt.Errorf("%s: %w", route, err))
+		}
+		if err := os.MkdirAll(filepath.Dir(files[i]), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(files[i], png, 0o644); err != nil {
+			return err
+		}
+		o.logf("%s in %s", route, time.Since(start).Round(time.Millisecond))
+		if o.Log != nil {
+			_, _ = fmt.Fprintf(o.Log, "wrote %s\n", files[i]) // not actionable: only a note
+		}
+	}
+	return nil
+}
+
+// why is err, or, once ctx has been canceled with a cause such as the
+// server's error, that cause.
+func (o ShotOptions) why(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+		return cause
+	}
+	return err
+}
+
+// shotFiles are the files the shots of routes go to, in out: each route's
+// name, as /milestones gives milestones.png and / gives index.png, in the
+// directory out, or out itself, a file ending in .png, for one route.
+func shotFiles(routes []string, out string) ([]string, error) {
+	if len(routes) == 0 {
+		return nil, errors.New("no route to take, such as / or /milestones")
+	}
+	if strings.EqualFold(filepath.Ext(out), ".png") {
+		if len(routes) > 1 {
+			return nil, fmt.Errorf("-o %s is one file, for one route: name a directory for %d routes", out, len(routes))
+		}
+		if err := checkRoute(routes[0]); err != nil {
+			return nil, err
+		}
+		return []string{out}, nil
+	}
+	files := make([]string, len(routes))
+	taken := map[string]string{} // route by file
+	for i, route := range routes {
+		name, err := shotName(route)
+		if err != nil {
+			return nil, err
+		}
+		file := filepath.Join(out, filepath.FromSlash(name))
+		if other, ok := taken[file]; ok {
+			return nil, fmt.Errorf("%s and %s would both be written to %s", other, route, file)
+		}
+		taken[file] = route
+		files[i] = file
+	}
+	return files, nil
+}
+
+// checkRoute fails for what is not a path of the app, starting with /.
+func checkRoute(route string) error {
+	u, err := url.Parse(route)
+	if err != nil || !strings.HasPrefix(route, "/") || strings.HasPrefix(route, "//") || u.Host != "" {
+		return fmt.Errorf("%q is not a route of the app: a route is a path, starting with /, such as /milestones", route)
+	}
+	return nil
+}
+
+// shotName is the slash-separated name of the shot of route: its path with
+// .png added, as /milestones gives milestones.png and /docs/a gives
+// docs/a.png, and / gives index.png. The query, if any, is not in it.
+func shotName(route string) (string, error) {
+	if err := checkRoute(route); err != nil {
+		return "", err
+	}
+	u, _ := url.Parse(route) // checked above
+	name := strings.Trim(path.Clean(u.Path), "/")
+	if name == "" {
+		name = "index"
+	}
+	return name + ".png", nil
+}
+
+// shoot opens url in a page of b at o's size and color scheme, waits for it
+// to settle, and returns a PNG of the full page.
+func (o ShotOptions) shoot(ctx context.Context, b *browser.Browser, url string) (_ []byte, err error) {
+	ctx, cancel := context.WithTimeout(ctx, shotTimeout)
+	defer cancel()
+	life := newLifecycle()
+	failed := &page{} // only its requests
+	failures := requestFailures(failed.failed)
+	t, err := b.Open(ctx, "about:blank", "", func(method string, params json.RawMessage) {
+		failures(method, params)
+		life.hear(method, params)
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, t.Close()) }()
+	scheme := "light"
+	if o.Dark {
+		scheme = "dark"
+	}
+	steps := []struct {
+		method string
+		params any
+	}{
+		{"Page.enable", nil},
+		{"Page.setLifecycleEventsEnabled", map[string]any{"enabled": true}},
+		{"Emulation.setDeviceMetricsOverride", map[string]any{"width": o.Width, "height": o.Height, "deviceScaleFactor": o.Scale, "mobile": false}},
+		{"Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-color-scheme", "value": scheme}}}},
+	}
+	for _, s := range steps {
+		if err := t.Call(ctx, s.method, s.params, nil); err != nil {
+			return nil, err
+		}
+	}
+	var navigated struct {
+		LoaderID  string `json:"loaderId"`
+		ErrorText string `json:"errorText"`
+	}
+	if err := t.Call(ctx, "Page.navigate", map[string]any{"url": url}, &navigated); err != nil {
+		return nil, err
+	}
+	if navigated.ErrorText != "" {
+		return nil, fmt.Errorf("%w: %s", browser.ErrNotLoaded, navigated.ErrorText)
+	}
+	loader := navigated.LoaderID
+	if err := life.wait(ctx, loader, "networkIdle"); err != nil {
+		return nil, settleError(err, failed)
+	}
+	if status := life.status(loader); status >= http.StatusBadRequest {
+		return nil, fmt.Errorf("the server answered %d %s", status, http.StatusText(status))
+	}
+	// The fonts, and two frames, so that what they change is painted.
+	settled := `document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))`
+	if err := t.Call(ctx, "Runtime.evaluate", map[string]any{"expression": settled, "awaitPromise": true}, nil); err != nil {
+		return nil, settleError(err, failed)
+	}
+	_, requests := failed.said()
+	for _, request := range requests {
+		o.notef("%s: a request failed in the browser: %s", url, request)
+	}
+	var metrics struct {
+		CSSContentSize struct {
+			Width  float64 `json:"width"`
+			Height float64 `json:"height"`
+		} `json:"cssContentSize"`
+	}
+	if err := t.Call(ctx, "Page.getLayoutMetrics", nil, &metrics); err != nil {
+		return nil, err
+	}
+	clip := map[string]any{
+		"x": 0, "y": 0, "scale": 1,
+		"width":  max(float64(o.Width), math.Ceil(metrics.CSSContentSize.Width)),
+		"height": max(float64(o.Height), math.Ceil(metrics.CSSContentSize.Height)),
+	}
+	var shot struct {
+		Data string `json:"data"`
+	}
+	if err := t.Call(ctx, "Page.captureScreenshot", map[string]any{"format": "png", "captureBeyondViewport": true, "clip": clip}, &shot); err != nil {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(shot.Data)
+}
+
+// settleError is err, from a page that did not settle, with the requests
+// that failed in it.
+func settleError(err error, p *page) error {
+	_, failed := p.said()
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("the page did not settle in %s: it kept loading", shotTimeout)
+	}
+	if len(failed) > 0 {
+		err = fmt.Errorf("%w; requests that failed in the browser:\n    %s", err, strings.Join(failed, "\n    "))
+	}
+	return err
+}
+
+// lifecycle keeps the lifecycle events a page has fired, as networkIdle,
+// and the HTTP status of its document, by loader.
+type lifecycle struct {
+	mu       sync.Mutex
+	fired    map[[2]string]bool // loader, name
+	statuses map[string]int     // of the document, by loader
+	changed  chan struct{}      // closed and replaced at each lifecycle event
+}
+
+func newLifecycle() *lifecycle {
+	return &lifecycle{fired: map[[2]string]bool{}, statuses: map[string]int{}, changed: make(chan struct{})}
+}
+
+// hear is a listener of the page's events that keeps its lifecycle events
+// and the status of its documents.
+func (l *lifecycle) hear(method string, params json.RawMessage) {
+	var e struct {
+		LoaderID string `json:"loaderId"`
+		Name     string `json:"name"`
+		Type     string `json:"type"`
+		Response struct {
+			Status int `json:"status"`
+		} `json:"response"`
+	}
+	if (method != "Page.lifecycleEvent" && method != "Network.responseReceived") || json.Unmarshal(params, &e) != nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if method == "Network.responseReceived" {
+		if e.Type == "Document" {
+			l.statuses[e.LoaderID] = e.Response.Status
+		}
+		return
+	}
+	l.fired[[2]string{e.LoaderID, e.Name}] = true
+	close(l.changed)
+	l.changed = make(chan struct{})
+}
+
+// status is the HTTP status of the document loader loaded, 0 if unknown.
+func (l *lifecycle) status(loader string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.statuses[loader]
+}
+
+// wait waits until the page loaded by loader has fired the event name.
+func (l *lifecycle) wait(ctx context.Context, loader, name string) error {
+	for {
+		l.mu.Lock()
+		fired, changed := l.fired[[2]string{loader, name}], l.changed
+		l.mu.Unlock()
+		if fired {
+			return nil
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// serveBuilt serves the built app in dir on ln, as a static host does,
+// until ctx is done.
+func serveBuilt(ctx context.Context, ln net.Listener, dir string) (err error) {
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s does not exist: run udone build first", dir)
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	if _, err := fs.Stat(root.FS(), "index.html"); err != nil {
+		return fmt.Errorf("%s has no index.html: run udone build first", dir)
+	}
+	srv := &http.Server{Handler: builtHandler(root.FS()), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close() // not actionable: the shots are taken
+	}()
+	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return ctx.Err()
+}
+
+// builtHandler serves the files of app, and index.html for a path with no
+// extension that names no file, a route of the app, as static hosts such
+// as Cloudflare Pages do.
+func builtHandler(app fs.FS) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if name == "" || name == "." {
+			name = "index.html"
+		}
+		if info, err := fs.Stat(app, name); err == nil {
+			if info.IsDir() {
+				name = path.Join(name, "index.html")
+			}
+			if _, err := fs.Stat(app, name); err == nil {
+				http.ServeFileFS(w, r, app, name)
+				return
+			}
+		}
+		if path.Ext(r.URL.Path) != "" {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeFileFS(w, r, app, "index.html")
+	})
+}
+
+// notef says what the user should know however the shots go.
+func (o ShotOptions) notef(format string, args ...any) {
+	if o.Log != nil {
+		_, _ = fmt.Fprintf(o.Log, "udone shot: "+format+"\n", args...) // not actionable: only a note
+	}
+}
+
+func (o ShotOptions) logf(format string, args ...any) {
+	if o.Verbose && o.Log != nil {
+		_, _ = fmt.Fprintf(o.Log, "udone shot: "+format+"\n", args...) // not actionable: only timings
+	}
+}

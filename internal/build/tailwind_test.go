@@ -2,7 +2,6 @@ package build
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -28,7 +27,7 @@ func TestBuild_Tailwind(t *testing.T) {
 	defer cancel()
 	app := testBuildApp(t, map[string]string{
 		"index.html":    testPage,
-		"src/main.tsx":  `import "greet";`,
+		"src/main.tsx":  `import "greet"; import "./index.css"; import "./plain.css";`,
 		"src/style.css": `@import "tailwindcss";`,
 		"src/index.css": `@import "./style.css";`,
 		"src/plain.css": `p { color: red }`,
@@ -37,15 +36,12 @@ func TestBuild_Tailwind(t *testing.T) {
 
 	require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), fakeStyles{}, app, out, importmap.LockID([]byte(testLock)), nil))
 
-	compiled, err := os.ReadFile(filepath.Join(out, "src", "style.css"))
-	require.NoError(t, err)
-	assert.Equal(t, "/* tailwind of src/style.css */", string(compiled))
-	importing, err := os.ReadFile(filepath.Join(out, "src", "index.css"))
-	require.NoError(t, err)
-	assert.Equal(t, "/* tailwind of src/index.css */", string(importing), "a sheet that reaches Tailwind through its own @import")
-	plain, err := os.ReadFile(filepath.Join(out, "src", "plain.css"))
-	require.NoError(t, err)
-	assert.Equal(t, "p{color:red}\n", string(plain))
+	_, compiled := readHashed(t, out, "src/style.css")
+	assert.Equal(t, "/* tailwind of src/style.css */", compiled)
+	_, importing := readHashed(t, out, "src/index.css")
+	assert.Equal(t, "/* tailwind of src/index.css */", importing, "a sheet that reaches Tailwind through its own @import")
+	_, plain := readHashed(t, out, "src/plain.css")
+	assert.Equal(t, "p{color:red}\n", plain)
 }
 
 // Without the plugin the page would be served unstyled with nothing said.

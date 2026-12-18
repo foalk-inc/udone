@@ -1,6 +1,7 @@
 package build
 
 import (
+	"context"
 	"maps"
 	"os"
 	"path/filepath"
@@ -11,27 +12,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestStrict(t *testing.T) {
-	tests := map[string]struct {
-		source string
-		want   bool
-	}{
-		"directive":              {source: `"use strict"; exports.a = 1;`, want: true},
-		"single quotes":          {source: `'use strict'`, want: true},
-		"after a license header": {source: "/**\n * @license x\n */\n\"use strict\";", want: true},
-		"after line comments":    {source: "// a\n// b\n\"use strict\";", want: true},
-		"after a hashbang":       {source: "#!/usr/bin/env node\n'use strict';", want: true},
-		"none":                   {source: `exports.a = 1; "use strict";`, want: false},
-		"empty":                  {source: ``, want: false},
-		"unclosed comment":       {source: `/* "use strict"`, want: false},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tt.want, strict([]byte(tt.source)))
-		})
-	}
-}
 
 func TestJoinedFiles(t *testing.T) {
 	tests := map[string]struct {
@@ -160,6 +140,37 @@ func TestJoinESModules(t *testing.T) {
 			},
 			imports: map[string]string{"a": "a@1.0.0/index.js"},
 		},
+		"a package that imports files by a pattern keeps all its files apart": {
+			codes: map[string]string{
+				"a@1.0.0/index.js":         `import{f}from"./sub/f.js";export const a=f;`,
+				"a@1.0.0/sub/f.js":         "export const f=l=>import(`./locale/${l}.js`);",
+				"a@1.0.0/sub/locale/en.js": `export default"en";`,
+				"b@1.0.0/index.js":         `import{x}from"./x.js";export const b=x;`,
+				"b@1.0.0/x.js":             `export const x=1;`,
+			},
+			imports: map[string]string{"a": "a@1.0.0/index.js", "b": "b@1.0.0/index.js"},
+			want:    []string{"b@1.0.0/x.js"},
+			entry:   `from"./sub/f.js"`,
+		},
+		"a pattern of concatenated strings is one too": {
+			codes: map[string]string{
+				"a@1.0.0/index.js":     `import{f}from"./f.js";export const a=f;`,
+				"a@1.0.0/f.js":         `export const f=l=>import("./locale/"+l+".js");`,
+				"a@1.0.0/locale/en.js": `export default"en";`,
+			},
+			imports: map[string]string{"a": "a@1.0.0/index.js"},
+			entry:   `from"./f.js"`,
+		},
+		"an index.js and index.mjs side by side": {
+			codes: map[string]string{
+				"a@1.0.0/index.js":  `import{x}from"./x.js";export const a=x;`,
+				"a@1.0.0/index.mjs": `export const m=1;`,
+				"a@1.0.0/x.js":      `export const x=1;`,
+			},
+			imports: map[string]string{"a": "a@1.0.0/index.js", "a/mjs": "a@1.0.0/index.mjs"},
+			want:    []string{"a@1.0.0/x.js"},
+			entry:   "export",
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -170,7 +181,7 @@ func TestJoinESModules(t *testing.T) {
 				made.Integrity[file] = ""
 			}
 
-			removed, err := joinESModules(codes, made, nil)
+			removed, err := joinESModules(t.Context(), codes, made, nil)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, removed)
@@ -231,7 +242,7 @@ func TestJoinESModules_Barrel(t *testing.T) {
 				made.Integrity[file] = ""
 			}
 
-			removed, err := joinESModules(files, made, nil)
+			removed, err := joinESModules(t.Context(), files, made, nil)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, removed)
@@ -263,7 +274,7 @@ func TestJoinESModules_ShakenBarrel(t *testing.T) {
 		made.Integrity[file] = ""
 	}
 	sh := &shaker{effects: sideEffects{"icons@1.0.0": {all: true}}}
-	removed, err := joinESModules(files, made, sh)
+	removed, err := joinESModules(t.Context(), files, made, sh)
 	require.NoError(t, err)
 
 	_, err = sh.run([][]byte{[]byte(`import{A}from"icons";console.log(A);`)})
@@ -285,12 +296,12 @@ func TestHostPackages_FirstError(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(tree, name), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(tree, name, "index.js"), code, 0o644))
 		made.Imports[name] = name + "@1.0.0/index.js"
-		made.Integrity[name+"@1.0.0/index.js"] = integrity(code)
+		made.Integrity[name+"@1.0.0/index.js"] = importmap.Integrity(code)
 	}
 	made.Integrity["b@1.0.0/index.js"] = "sha384-other"
 	made.Integrity["d@1.0.0/index.js"] = "sha384-other"
 
-	_, err := hostPackages(tree, minifier{}, made, "")
+	_, err := hostPackages(t.Context(), tree, minifier{}, made, "")
 
 	assert.EqualError(t, err, "b@1.0.0/index.js in the cache does not match js.importmap.json; delete "+tree+" and build again")
 }
@@ -314,19 +325,19 @@ func TestHostedPackages_Shake_Dropped(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(tree, "p", "package.json"), []byte(`{"name":"p","sideEffects":false}`), 0o644))
 	for name, code := range codes {
 		require.NoError(t, os.WriteFile(filepath.Join(tree, "p", name), []byte(code), 0o644))
-		made.Integrity["p@1.0.0/"+name] = integrity([]byte(code))
+		made.Integrity["p@1.0.0/"+name] = importmap.Integrity([]byte(code))
 	}
-	hosted, err := hostPackages(tree, minifier{}, made, "")
+	hosted, err := hostPackages(t.Context(), tree, minifier{}, made, "")
 	require.NoError(t, err)
 
 	err = hosted.shake([][]byte{[]byte(`import{a}from"p/a";import{b2}from"p/b";console.log(a,b2);`)})
 
 	require.NoError(t, err)
-	assert.NotContains(t, hosted.codes, "p@1.0.0/shared.js")
-	assert.NotContains(t, hosted.made.Integrity, "p@1.0.0/shared.js")
-	assert.Equal(t, []string{"p@1.0.0/a.js", "p@1.0.0/b.js"}, hosted.made.Preload)
+	assert.NotContains(t, hosted.codes, "p/1.0.0/shared.js")
+	assert.NotContains(t, hosted.made.Integrity, "p/1.0.0/shared.js")
+	assert.Equal(t, []string{"p/1.0.0/a.js", "p/1.0.0/b.js"}, hosted.made.Preload)
 	assert.Empty(t, hosted.made.Redirects)
-	assert.Equal(t, map[string]string{"p/a": "p@1.0.0/a.js", "p/b": "p@1.0.0/b.js"}, hosted.made.Imports)
+	assert.Equal(t, map[string]string{"p/a": "p/1.0.0/a.js", "p/b": "p/1.0.0/b.js"}, hosted.made.Imports)
 }
 
 func TestPackageDir(t *testing.T) {
@@ -346,21 +357,32 @@ func TestPackageDir(t *testing.T) {
 
 func TestMinifier_Minify(t *testing.T) {
 	m := minifier{dir: t.TempDir(), esbuild: "v1"}
-	source := []byte(`"use strict"; if (process.env.NODE_ENV !== "production") { exports.debug = true; } exports.answer = 42;`)
-	uncached, err := minifier{}.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
+	source := []byte(`/*! a | MIT */ "use strict"; if (process.env.NODE_ENV !== "production") { exports.debug = true; } exports.answer = 42;`)
+	uncached, uncachedLegal, err := minifier{}.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
 	require.NoError(t, err)
+	assert.NotContains(t, string(uncached), "MIT", "the legal comments are taken out of the code")
+	assert.Equal(t, []string{"/*! a | MIT */"}, uncachedLegal, "and given apart")
 
-	first, err := m.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
+	first, legal, err := m.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
 
 	require.NoError(t, err)
 	assert.Equal(t, string(uncached), string(first), "keeping it changes nothing")
+	assert.Equal(t, uncachedLegal, legal)
 	kept, err := filepath.Glob(filepath.Join(m.dir, "*.js"))
 	require.NoError(t, err)
 	require.Len(t, kept, 1)
-	require.NoError(t, os.WriteFile(kept[0], []byte("from the cache"), 0o644))
-	again, err := m.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
+	_, keptLegal, err := m.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
+	require.NoError(t, err)
+	assert.Equal(t, uncachedLegal, keptLegal, "the legal comments are kept too")
+	require.NoError(t, os.WriteFile(kept[0], []byte("9\n//! kept\nfrom the cache"), 0o644))
+	again, againLegal, err := m.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
 	require.NoError(t, err)
 	assert.Equal(t, "from the cache", string(again), "the same source is read, not minified")
+	assert.Equal(t, []string{"//! kept"}, againLegal)
+	require.NoError(t, os.WriteFile(kept[0], []byte("from an older udone"), 0o644))
+	unread, _, err := m.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
+	require.NoError(t, err)
+	assert.Equal(t, string(uncached), string(unread), "what it cannot read it minifies again")
 	tests := map[string]struct {
 		m      minifier
 		source []byte
@@ -373,10 +395,106 @@ func TestMinifier_Minify(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			code, err := tt.m.minify("a@1.0.0/index.js", tt.source, tt.format)
+			code, _, err := tt.m.minify("a@1.0.0/index.js", tt.source, tt.format)
 
 			require.NoError(t, err)
 			assert.NotEqual(t, "from the cache", string(code))
 		})
 	}
+}
+
+func TestLegalComments(t *testing.T) {
+	tests := map[string]struct {
+		text string
+		want []string
+	}{
+		"none":            {text: "", want: nil},
+		"a block":         {text: "/*! a */\n", want: []string{"/*! a */"}},
+		"a line":          {text: "//! a\n", want: []string{"//! a"}},
+		"lines in blocks": {text: "/**\n * @license a\n * // b\n */\n//! c\n/*! d */\n", want: []string{"/**\n * @license a\n * // b\n */", "//! c", "/*! d */"}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, legalComments([]byte(tt.text)))
+		})
+	}
+}
+
+func TestLicenses(t *testing.T) {
+	tests := map[string]struct {
+		legal map[string][]string
+		want  string
+	}{
+		"none": {legal: map[string][]string{"a@1.0.0": nil}, want: ""},
+		"by package, in order, each once": {
+			legal: map[string][]string{
+				"b@2.0.0":    {"/*! b */"},
+				"a@1.0.0":    {"/*! a2 */", "/*! a1 */", "/*! a2 */"},
+				"@s/c@3.0.0": {"//! c"},
+				"d@1.0.0":    nil,
+			},
+			want: "@s/c@3.0.0:\n\n//! c\n\na@1.0.0:\n\n/*! a2 */\n\n/*! a1 */\n\nb@2.0.0:\n\n/*! b */\n",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, string(licenses(tt.legal)))
+		})
+	}
+}
+
+func TestHostedPath(t *testing.T) {
+	tests := map[string]struct {
+		file, want string
+	}{
+		"a package":             {file: "react@19.3.1/cjs/react.production.js", want: "react/19.3.1/cjs/react.production.js"},
+		"a scoped package":      {file: "@radix-ui/react-dialog@1.1.0/dist/index.mjs", want: "radix-ui/react-dialog/1.1.0/dist/index.mjs"},
+		"an @ in a file's name": {file: "icons@2.0.0/logo@2x.png", want: "icons/2.0.0/logo@2x.png"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, hostedPath(tt.file))
+		})
+	}
+}
+
+// Two package files that one path would hold are an error, not one lost.
+func TestHostFiles_Clash(t *testing.T) {
+	codes := map[string][]byte{"@a/1.0.0@2.0.0/x.js": nil, "a@1.0.0/2.0.0/x.js": nil}
+
+	err := hostFiles(&importmap.Map{}, codes)
+
+	assert.ErrorContains(t, err, "would both be written as a/1.0.0/2.0.0/x.js")
+}
+
+// A build that returns early cancels the hosting of its packages, which
+// stops before the work that is left.
+func TestHostPackages_Canceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	made := &importmap.Map{
+		Imports:   map[string]string{"a": "a@1.0.0/index.js"},
+		Integrity: map[string]string{"a@1.0.0/index.js": "sha384-x"},
+	}
+
+	_, err := hostPackages(ctx, t.TempDir(), minifier{}, made, "")
+
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestJoinESModules_Canceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	codes := map[string][]byte{
+		"a@1.0.0/index.js": []byte(`import{x}from"./x.js";export const a=x;`),
+		"a@1.0.0/x.js":     []byte(`export const x=1;`),
+	}
+	made := &importmap.Map{
+		Imports:   map[string]string{"a": "a@1.0.0/index.js"},
+		Integrity: map[string]string{"a@1.0.0/index.js": "", "a@1.0.0/x.js": ""},
+	}
+
+	_, err := joinESModules(ctx, codes, made, nil)
+
+	assert.ErrorIs(t, err, context.Canceled)
 }

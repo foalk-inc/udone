@@ -207,20 +207,20 @@ var (
 	// its clause across several for a long list of names, and an export *
 	// from as written. The module's other exports end it, in one list, which
 	// importmap.ExportedNames reads.
-	importClause = regexp.MustCompile(`(?m)\Aimport\s*([^"';]*?)\s*from\s*("(?:[^"\\\n]|\\.)*");?$`)
-	exportStar   = regexp.MustCompile(`(?m)^export\s*\*\s*from\s*("(?:[^"\\\n]|\\.)*");?$`)
+	readableImport = regexp.MustCompile(`(?m)\Aimport\s*([^"';]*?)\s*from\s*("(?:[^"\\\n]|\\.)*");?$`)
+	exportStar     = regexp.MustCompile(`(?m)^export\s*\*\s*from\s*("(?:[^"\\\n]|\\.)*");?$`)
 )
 
 // importClauses finds each import with a clause in code, as esbuild writes
 // it without minifying, by its submatches' indexes as
-// FindAllStringSubmatchIndex gives them. It tries importClause only where a
+// FindAllStringSubmatchIndex gives them. It tries readableImport only where a
 // line starts with import: a pattern that starts at any line start would be
 // tried at every byte of the code.
 func importClauses(code string) [][]int {
 	var found [][]int
 	for at := 0; at < len(code); {
 		if strings.HasPrefix(code[at:], "import") {
-			if m := importClause.FindStringSubmatchIndex(code[at:]); m != nil {
+			if m := readableImport.FindStringSubmatchIndex(code[at:]); m != nil {
 				for k := range m {
 					if m[k] >= 0 {
 						m[k] += at
@@ -567,11 +567,11 @@ type shaker struct {
 
 	// Set by prepare: the modules to shake, those that stay written though
 	// nothing imports them, what each importer read so far takes, by
-	// importer, and how an importer's specifier names a module.
+	// importer, and each file of the record by its hostedPath.
 	modules map[string]*shakeable
 	pinned  map[string]bool
 	taken   map[string]map[string]*uses
-	target  func(importer, specifier string) (string, bool)
+	hosted  map[string]string
 	// specifiers are those by which the import map points at each module.
 	specifiers map[string][]string
 
@@ -667,8 +667,15 @@ type shape struct {
 // of modules, to read what it takes of that one; else it takes nothing of
 // them, and run joins it once. imports holds the relative imports of each
 // file, and pinned the modules written even when nothing imports them.
-func (s *shaker) prepare(modules map[string]*shakeable, pinned map[string]bool, imports map[string][]esImport, codeOf func() map[string][]byte, target func(importer, specifier string) (string, bool)) error {
-	s.modules, s.pinned, s.target = modules, pinned, target
+func (s *shaker) prepare(modules map[string]*shakeable, pinned map[string]bool, imports map[string][]esImport, codeOf func() map[string][]byte) error {
+	s.modules, s.pinned = modules, pinned
+	s.hosted = map[string]string{}
+	for file := range s.made.Integrity {
+		s.hosted[hostedPath(file)] = file
+	}
+	for file := range s.made.Redirects {
+		s.hosted[hostedPath(file)] = file
+	}
 	s.taken = map[string]map[string]*uses{}
 	// An importer names a module by a relative URL, which outside its
 	// package udone writes as the module's own, or by a specifier the
@@ -767,7 +774,7 @@ func (s *shaker) read(importer string, code []byte) {
 		if module == importer {
 			return false
 		}
-		if packageDir(module) == packageDir(importer) || bytes.Contains(code, []byte(importmap.Quote(relativeURL(path.Dir(importer), module)))) {
+		if packageDir(module) == packageDir(importer) || bytes.Contains(code, []byte(importmap.Quote(relativeURL(path.Dir(hostedPath(importer)), hostedPath(module))))) {
 			return true
 		}
 		return slices.ContainsFunc(s.specifiers[module], func(specifier string) bool {
@@ -777,13 +784,34 @@ func (s *shaker) read(importer string, code []byte) {
 	var taken map[string]*uses
 	if slices.ContainsFunc(slices.Collect(maps.Keys(s.modules)), names) {
 		taken = importsOf(code, func(specifier string) (string, bool) {
-			module, ok := s.target(importer, specifier)
+			module, ok := s.fileOf(importer, specifier)
 			return module, ok && s.modules[module] != nil
 		})
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.taken[importer] = taken
+}
+
+// fileOf is the file, or the wrapper's name, that an import of the
+// specifier in the module importer loads, as importedFile finds it, or as
+// udone writes an import of another package's file: relative to where both
+// are written (hostedPath), as commonJSModule does.
+func (s *shaker) fileOf(importer, specifier string) (string, bool) {
+	if file, ok := importedFile(s.made, importer, specifier); ok {
+		return file, true
+	}
+	if !strings.HasPrefix(specifier, "./") && !strings.HasPrefix(specifier, "../") {
+		return "", false
+	}
+	written, ok := s.hosted[path.Join(path.Dir(hostedPath(importer)), specifier)]
+	if !ok {
+		return "", false
+	}
+	if to, ok := s.made.Redirects[written]; ok {
+		return to, true
+	}
+	return written, true
 }
 
 // imported reports whether an importer read so far, other than the module

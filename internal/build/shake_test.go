@@ -239,7 +239,7 @@ func TestJoinESModules_Shaken(t *testing.T) {
 			}
 
 			sh := &shaker{effects: tt.effects}
-			_, err := joinESModules(files, made, sh)
+			_, err := joinESModules(t.Context(), files, made, sh)
 			require.NoError(t, err)
 			_, err = sh.run([][]byte{[]byte(tt.app)})
 
@@ -278,7 +278,7 @@ func TestJoinESModules_ShakenShared(t *testing.T) {
 	app := `import{a}from"p/a";import{b}from"p/b";console.log(a,b);`
 
 	sh := &shaker{effects: sideEffects{"p@1.0.0": {all: true}}}
-	_, err := joinESModules(files, made, sh)
+	_, err := joinESModules(t.Context(), files, made, sh)
 	require.NoError(t, err)
 	_, err = sh.run([][]byte{[]byte(app)})
 
@@ -329,7 +329,7 @@ func TestJoinESModules_ShakenDropped(t *testing.T) {
 			}
 			app := `import{a}from"p/a";import{w}from"p/b";console.log(a,w);`
 			sh := &shaker{effects: sideEffects{"p@1.0.0": {all: true}}}
-			_, err := joinESModules(files, made, sh)
+			_, err := joinESModules(t.Context(), files, made, sh)
 			require.NoError(t, err)
 
 			dropped, err := sh.run([][]byte{[]byte(app)})
@@ -407,7 +407,7 @@ func TestJoinESModules_ShakenWhole(t *testing.T) {
 	}{
 		"imported by a CommonJS module": {
 			codes: map[string]string{
-				"cjs@1.0.0/index.js": `import*as e from"../p@1.0.0/index.js";export const r=()=>e;`,
+				"cjs@1.0.0/index.js": `import*as e from"../../p/1.0.0/index.js";export const r=()=>e;`, // as commonJSModule writes it, between hostedPaths
 			},
 			app: `import{r}from"cjs";console.log(r);`,
 		},
@@ -427,7 +427,7 @@ func TestJoinESModules_ShakenWhole(t *testing.T) {
 			}
 
 			shake := &shaker{effects: sideEffects{"p@1.0.0": {all: true}}}
-			_, err := joinESModules(files, made, shake)
+			_, err := joinESModules(t.Context(), files, made, shake)
 			require.NoError(t, err)
 			_, err = shake.run([][]byte{[]byte(tt.app)})
 
@@ -469,10 +469,10 @@ export const number = /* @__PURE__ */ make("number-mark");`,
 	apptest.Write(t, filepath.Join(tree, "z", "package.json"), `{"name":"z","sideEffects":false}`)
 	out := filepath.Join(app, "dist")
 
-	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
+	_, _, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, out, tree, "", made.Lock, made.Plugins)
 
 	require.NoError(t, err)
-	found, err := filepath.Glob(filepath.Join(out, "@udone", "npm", "????????", "z@1.0.0", "index.js"))
+	found, err := filepath.Glob(filepath.Join(out, udone, "npm", "????????", "z", "1.0.0", "index.js"))
 	require.NoError(t, err)
 	require.Len(t, found, 1)
 	module, err := os.ReadFile(found[0])
@@ -505,7 +505,7 @@ func TestBuild_TreeShakingInlineScript(t *testing.T) {
 	tree := packageTree(t, app, map[string]string{"z@1.0.0/index.js": `export const z = { string() {}, number() {} };`})
 	apptest.Write(t, filepath.Join(tree, "z", "package.json"), `{"name":"z","sideEffects":false}`)
 
-	_, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, filepath.Join(app, "dist"), tree, "", made.Lock, made.Plugins)
+	_, _, err = Build(ctx, wasmtest.Helper(t).Production(), nil, app, filepath.Join(app, "dist"), tree, "", made.Lock, made.Plugins)
 
 	assert.ErrorContains(t, err, `index.html imports "z" in a <script type="module"> of its own, which build does not read`)
 }
@@ -523,7 +523,7 @@ func TestJoinESModules_ShakenDecided(t *testing.T) {
 	}
 	shake := &shaker{effects: sideEffects{"z@1.0.0": {all: true}}}
 
-	_, err := joinESModules(files, made, shake)
+	_, err := joinESModules(t.Context(), files, made, shake)
 	require.NoError(t, err)
 	_, err = shake.run([][]byte{[]byte(`import{z,own}from"z";console.log(z.string(),own);`)})
 
@@ -605,7 +605,7 @@ func TestJoinESModules_ShakenByURL(t *testing.T) {
 			}
 			shake := &shaker{effects: sideEffects{"p@1.0.0": {all: true}}}
 
-			_, err := joinESModules(files, made, shake)
+			_, err := joinESModules(t.Context(), files, made, shake)
 			require.NoError(t, err)
 			_, err = shake.run([][]byte{[]byte(`import{start}from"p";start();`)})
 

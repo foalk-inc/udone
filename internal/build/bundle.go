@@ -20,6 +20,8 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/jsx"
+	"github.com/foalk-inc/udone/internal/reach"
 	"github.com/foalk-inc/udone/internal/viteenv"
 )
 
@@ -29,8 +31,12 @@ const appEntry = udone + "/app"
 
 // pathMark starts a string that bundle replaces, in the written files, with
 // the URL of an app file relative to the file it is written into: where a
-// module asks for its own URL or imports a file that is not a module.
+// module imports a file that is not a module, which copyApp writes.
 const pathMark = "udone-path:"
+
+// ownMark is pathMark for where a module asks for its own URL, which names
+// the file the module would be written as, not one to write.
+const ownMark = "udone-own:"
 
 // joinNamespace is where the module that joins several entries lives.
 const joinNamespace = "udone-join"
@@ -54,9 +60,9 @@ const styleMark = "udone-style:"
 
 var dynamicStyleImport = regexp.MustCompile(`import\("` + regexp.QuoteMeta(styleMark) + `([^"]*)"\)`)
 
-// marked is a string bundle writes for pathMark, which esbuild prints in
-// double quotes because it holds none.
-var marked = regexp.MustCompile(`"` + regexp.QuoteMeta(pathMark) + `([^"]*)"`)
+// marked is a string bundle writes for pathMark or ownMark, which esbuild
+// prints in double quotes because it holds none.
+var marked = regexp.MustCompile(`"(` + regexp.QuoteMeta(pathMark) + `|` + regexp.QuoteMeta(ownMark) + `)([^"]*)"`)
 
 // bundled is what bundle made.
 type bundled struct {
@@ -86,6 +92,11 @@ type bundled struct {
 	// resolved holds, by the name of each module relative to the app, the
 	// files of the app its imports resolved to.
 	resolved map[string]map[string]bool
+	// refs are the files of the app, relative to the output, that the
+	// modules name and copyApp writes: the assets they import, what they
+	// import with a type, and what they name by new URL() or
+	// import.meta.resolve(). patterns are reach.Module's patterns of files.
+	refs, patterns []string
 }
 
 // write writes the files of b into outDir.
@@ -136,7 +147,7 @@ func (b *bundled) covers(appDir string, made *importmap.Map) bool {
 // writes.
 //
 // One entry is written where its own module would be: src/main.tsx as
-// src/main.js. Several entries are joined in @udone/app.js, and each one's
+// src/main.js. Several entries are joined in udone/app.js, and each one's
 // own file only imports it: modules run once, in the order of the entries.
 // The join starts each entry with import(), so that, as with separate
 // scripts, one that awaits at the top or throws does not hold up the next.
@@ -152,6 +163,9 @@ func (b *bundled) covers(appDir string, made *importmap.Map) bool {
 // file. Not so the packages: they are imports of the one file, so they all
 // load and run before the app's first module, even those only an import()
 // needs.
+//
+// appDir has its links followed (compat.Real), as Build passes it: esbuild
+// names the files it resolves by their real path.
 //
 // bundle writes nothing; bundled.write does.
 func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, entries []string) (*bundled, error) {
@@ -173,7 +187,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		script, input = made.entries[relEntries[0]], entries[0]
 	}
 	points := []api.EntryPoint{{InputPath: input, OutputPath: strings.TrimSuffix(script, path.Ext(script))}}
-	result := api.Build(api.BuildOptions{
+	options := api.BuildOptions{
 		EntryPointsAdvanced: points,
 		AbsWorkingDir:       appDir,
 		Outdir:              outDir,
@@ -186,8 +200,11 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		LegalComments: api.LegalCommentsNone,
 		LogLevel:      api.LogLevelSilent,
 		TsconfigRaw:   compat.Tsconfig(appDir),
-		Plugins:       []api.Plugin{appModules(ctx, c, env, appDir, relEntries, made)},
-	})
+	}
+	b, ok := c.(bundler)
+	loads := ok && b.Bundle(&options)
+	options.Plugins = []api.Plugin{appModules(ctx, c, loads, env, appDir, relEntries, made)}
+	result := api.Build(options)
 	if len(result.Errors) > 0 {
 		return nil, bundleError(appDir, result.Errors[0])
 	}
@@ -201,11 +218,20 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 		return nil, err
 	}
 	made.styles = styles
-	if made.names, err = importmap.OutputNames(result.OutputFiles[0].Contents, result.Metafile, made.imports); err != nil {
+	// The bundle marks each package import for shareImports; the names are
+	// those of the specifiers as the app writes them.
+	unmarked := strings.ReplaceAll(string(result.OutputFiles[0].Contents), packageMark, "")
+	if made.names, err = importmap.OutputNames([]byte(unmarked), strings.ReplaceAll(result.Metafile, packageMark, ""), made.imports); err != nil {
 		return nil, err
 	}
-	code := dynamicStyleImport.ReplaceAllString(string(result.OutputFiles[0].Contents), "Promise.resolve({})")
-	code = relativePaths(code, path.Dir(script))
+	code, err := shareImports(string(result.OutputFiles[0].Contents), options)
+	if err != nil {
+		return nil, err
+	}
+	code = dynamicStyleImport.ReplaceAllString(code, "Promise.resolve({})")
+	code, made.refs = relativePaths(code, path.Dir(script), made.refs)
+	slices.Sort(made.refs)
+	made.refs = slices.Compact(made.refs)
 	made.script = contentName(script, code)
 	made.files[made.script] = code
 	if len(entries) == 1 {
@@ -226,8 +252,9 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 // browser would find them: by the exact file an import names. It notes in
 // made the packages they import, as importmap.WalkApp finds them, the files
 // of the app each module's imports resolve to, and the modules it rewrote, as
-// compiled.
-func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string, entries []string, made *bundled) api.Plugin {
+// compiled. With loads, esbuild compiles the files that c would, as c would
+// (see bundler), but for those it may rewrite.
+func appModules(ctx context.Context, c compiler, loads bool, env viteenv.Env, appDir string, entries []string, made *bundled) api.Plugin {
 	var mu sync.Mutex
 	return api.Plugin{Name: "app", Setup: func(b api.PluginBuild) {
 		resolve := compat.Resolver(b, appDir)
@@ -240,7 +267,7 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 		b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: joinNamespace}, func(api.OnLoadArgs) (api.OnLoadResult, error) {
 			var code strings.Builder
 			for _, entry := range entries {
-				quoted, _ := json.Marshal("./" + entry)
+				quoted, _ := json.Marshal(href(entry))
 				code.WriteString(`import(` + string(quoted) + `).catch(reportError);` + "\n")
 			}
 			joined := code.String()
@@ -270,6 +297,8 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 					mu.Lock()
 					made.imports[args.Path] = true
 					mu.Unlock()
+					// Marked, for shareImports to find.
+					return api.OnResolveResult{Path: packageMark + args.Path, External: true}, nil
 				}
 				return api.OnResolveResult{Path: args.Path, External: true}, nil
 			}
@@ -287,6 +316,9 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			mu.Unlock()
 			if !strings.HasPrefix(rel, "src/") {
 				return api.OnResolveResult{}, fmt.Errorf("%s imports %q, which is outside src: only what is under src is served", importer, args.Path)
+			}
+			if compat.IsTest(rel) {
+				return api.OnResolveResult{}, fmt.Errorf("%s imports %q, which is a test: tests are not part of the app", importer, args.Path)
 			}
 			switch {
 			case with:
@@ -332,8 +364,13 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			if err != nil {
 				return api.OnLoadResult{}, err
 			}
-			code := string(source)
-			if importmap.Compiled(filepath.Ext(args.Path)) {
+			code, loader := string(source), api.LoaderJS
+			switch {
+			case !importmap.Compiled(filepath.Ext(args.Path)):
+			case loads && !strings.Contains(code, "import.meta"):
+				// Neither the env nor ownURL rewrites it.
+				loader = jsx.Loader(args.Path)
+			default:
 				code, err = c.Compile(ctx, filepath.Base(args.Path), source)
 			}
 			compiled := code
@@ -341,6 +378,10 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 				code, err = env.Module(filepath.ToSlash(rel), code)
 			}
 			if err == nil {
+				files, patterns := reach.Module(builtName(filepath.ToSlash(rel)), code)
+				mu.Lock()
+				made.refs, made.patterns = append(made.refs, files...), append(made.patterns, patterns...)
+				mu.Unlock()
 				code, err = ownURL(code, builtName(filepath.ToSlash(rel)))
 			}
 			if err != nil {
@@ -355,7 +396,7 @@ func appModules(ctx context.Context, c compiler, env viteenv.Env, appDir string,
 			// or export: else esbuild takes one that names module or exports,
 			// or that only import() reaches, for CommonJS and wraps it.
 			code += "\nexport {};"
-			return api.OnLoadResult{Contents: &code, Loader: api.LoaderJS, ResolveDir: filepath.Dir(args.Path)}, nil
+			return api.OnLoadResult{Contents: &code, Loader: loader, ResolveDir: filepath.Dir(args.Path)}, nil
 		})
 	}}
 }
@@ -378,7 +419,7 @@ func ownURL(code, built string) (string, error) {
 		return "", errors.New(result.Errors[0].Text)
 	}
 	// A bare specifier is the import map's to resolve.
-	quotedMark, _ := json.Marshal(pathMark + built)
+	quotedMark, _ := json.Marshal(ownMark + built)
 	return `const ` + url + `=/* @__PURE__ */new URL(` + string(quotedMark) + `,import.meta.url).href;` +
 		`const ` + resolve + `=s=>/^\.{0,2}\//.test(s)?new URL(s,` + url + `).href:import.meta.resolve(s);` +
 		string(result.Code), nil
@@ -459,12 +500,18 @@ func bundleError(appDir string, m api.Message) error {
 }
 
 // relativePaths replaces each marked app file with its URL relative to dir,
-// the directory of the file the code is written into.
-func relativePaths(code, dir string) string {
-	return marked.ReplaceAllStringFunc(code, func(found string) string {
-		quoted, _ := json.Marshal(relativeURL(dir, marked.FindStringSubmatch(found)[1])) // not actionable: a string always marshals
+// the directory of the file the code is written into, and appends to refs
+// those marked with pathMark, which are files to write.
+func relativePaths(code, dir string, refs []string) (string, []string) {
+	code = marked.ReplaceAllStringFunc(code, func(found string) string {
+		m := marked.FindStringSubmatch(found)
+		if m[1] == pathMark {
+			refs = append(refs, m[2])
+		}
+		quoted, _ := json.Marshal(relativeURL(dir, m[2])) // not actionable: a string always marshals
 		return string(quoted)
 	})
+	return code, refs
 }
 
 // relativeURL is the URL of the file target from the directory dir, both
@@ -528,6 +575,23 @@ var _ compiler = (*cachedCompiler)(nil)
 // CacheKey returns, given the same esbuild; an empty key keeps nothing.
 type keyed interface {
 	CacheKey() string
+}
+
+// bundler is a compiler that esbuild's own loaders can stand in for in the
+// bundle, as jsx.Compiler can: Bundle sets the bundle's options to compile
+// each file, loaded by jsx.Loader, as Compile would, if it reports true.
+type bundler interface {
+	Bundle(options *api.BuildOptions) bool
+}
+
+var _ bundler = (*cachedCompiler)(nil)
+
+// Bundle is that of cc's compiler, if it has one. What the bundle compiles
+// itself is not kept: reading it back would cost the bundle a parse all the
+// same.
+func (cc *cachedCompiler) Bundle(options *api.BuildOptions) bool {
+	b, ok := cc.c.(bundler)
+	return ok && b.Bundle(options)
 }
 
 func (cc *cachedCompiler) Compile(ctx context.Context, name string, source []byte) (string, error) {

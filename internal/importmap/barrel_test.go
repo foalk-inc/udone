@@ -22,25 +22,25 @@ export { helper } from "./helper.js";`
 
 // makeIcons records an app that imports the package "icons", published with
 // the manifest and entry given.
-func makeIcons(t *testing.T, manifest, entry, main string) *importmap.Record {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
-	t.Cleanup(cancel)
-	p, _ := npmtest.Package(t, "icons", "1.0.0", map[string]string{
+func makeIcons(tb testing.TB, manifest, entry, main string) *importmap.Record {
+	tb.Helper()
+	ctx, cancel := context.WithTimeout(tb.Context(), 5*time.Minute) // the first test may compile the WASM
+	tb.Cleanup(cancel)
+	p, _ := npmtest.Package(tb, "icons", "1.0.0", map[string]string{
 		"package.json": manifest,
 		"index.js":     entry,
 		"a.js":         `export default "a";`,
 		"b.js":         `export default "b";`,
 		"helper.js":    `export const helper = 1;`,
 	})
-	cache := t.TempDir()
+	cache := tb.TempDir()
 	tree := filepath.Join(cache, "tree")
-	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, []npm.Package{p}))
-	app := apptest.App(t, map[string]string{"index.html": mainPage, "src/main.tsx": main})
+	require.NoError(tb, npmtest.Client(tb, "").Fetch(ctx, cache, tree, []npm.Package{p}))
+	app := apptest.App(tb, map[string]string{"index.html": mainPage, "src/main.tsx": main})
 
-	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{p}, nil)
+	made, err := importmap.Make(ctx, wasmtest.Helper(tb), wasmtest.Helper(tb).Production(), app, tree, []npm.Package{p}, nil)
 
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return made
 }
 
@@ -58,7 +58,7 @@ func TestMake_Barrel(t *testing.T) {
 	assert.NotContains(t, made.Integrity, "icons@1.0.0/index.js", "the wrapper replaces the entry")
 	assert.ElementsMatch(t, []string{"icons@1.0.0/a.js", "icons@1.0.0/helper.js"}, made.Production.Preload)
 
-	head, err := made.Head("https://cdn.test/npm/", below("/@udone/"), "development")
+	head, err := made.Head(below("https://cdn.test/npm/"), below("/@udone/"), "development")
 	require.NoError(t, err)
 	assert.Contains(t, head, `"icons":"/@udone/barrel/icons.js"`)
 	assert.Contains(t, head, `"udone:icons/a.js":"https://cdn.test/npm/icons@1.0.0/a.js"`)

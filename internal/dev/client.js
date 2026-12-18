@@ -83,3 +83,17 @@ const socket = new WebSocket(`${proto}//${location.host}/@udone/ws`);
 socket.onmessage = (event) => {
   queue = queue.then(() => apply(JSON.parse(event.data))).catch((e) => showError(String(e)));
 };
+// A server that stops and comes back has not seen the modules this page
+// runs, so the page reloads once it is back.
+socket.onclose = async () => {
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      await fetch("/@udone/client", { cache: "no-store" });
+      break;
+    } catch {
+      // not back yet
+    }
+  }
+  location.reload();
+};

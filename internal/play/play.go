@@ -57,9 +57,30 @@ var (
 	closeBodyTag   = regexp.MustCompile(`(?i)</body>`)
 )
 
+// Builder compiles playground files into srcdoc HTML. It keeps what it made of
+// each script in its last build, so the next build, after an edit to one file,
+// compiles again only that file. The zero value is ready to use; it builds one
+// thing at a time.
+type Builder struct {
+	last map[scriptKey]script
+}
+
+// scriptKey is all a script's output depends on: the mappable files decide
+// where its relative imports lead.
+type scriptKey struct {
+	framework, name, src, precompiled, mappable string
+}
+
+// script is a compiled script with its imports rewritten, and the CSS files
+// it imports as modules and as plain imports.
+type script struct {
+	code                    string
+	cssModules, cssImported []string
+}
+
 // Build compiles the playground files and assembles a self-contained srcdoc HTML
 // document using the embedded import map for the chosen framework.
-func Build(ctx context.Context, req Request) Response {
+func (b *Builder) Build(ctx context.Context, req Request) Response {
 	if err := ctx.Err(); err != nil {
 		return fail(err.Error())
 	}
@@ -86,6 +107,17 @@ func Build(ctx context.Context, req Request) Response {
 
 	m, nodeEnv := selectMap(rec, req.Framework)
 	names := slices.Sorted(maps.Keys(files))
+	mappable := make(map[string]bool, len(names))
+	for _, name := range names {
+		if ext := path.Ext(name); name != "index.html" && name != "package.json" && (ext == ".css" || ext == ".json" || ext == ".js" || ext == ".mjs" || importmap.Compiled(ext)) {
+			mappable[name] = true
+		}
+	}
+	mappableKey := strings.Join(slices.Sorted(maps.Keys(mappable)), "\n")
+	key := func(name string) scriptKey {
+		return scriptKey{req.Framework, name, files[name], precompiled[name], mappableKey}
+	}
+	next := make(map[scriptKey]script)
 
 	compiled := make(map[string]string)
 	var cssFiles []string
@@ -109,6 +141,10 @@ func Build(ctx context.Context, req Request) Response {
 			compiled[name] = src
 			jsFiles = append(jsFiles, name)
 		case importmap.Compiled(ext):
+			if _, ok := b.last[key(name)]; ok {
+				jsFiles = append(jsFiles, name)
+				continue
+			}
 			out, err := compileFile(ctx, req.Framework, name, src, precompiled)
 			if err != nil {
 				return fail(fmt.Sprintf("%s: %v", name, err))
@@ -120,26 +156,28 @@ func Build(ctx context.Context, req Request) Response {
 		}
 	}
 
-	mappable := make(map[string]bool, len(jsFiles)+len(cssFiles)+len(jsonFiles))
-	for _, name := range jsFiles {
-		mappable[name] = true
-	}
-	for _, name := range cssFiles {
-		mappable[name] = true
-	}
-	for _, name := range jsonFiles {
-		mappable[name] = true
-	}
-
 	cssModules := make(map[string]bool)
 	cssImported := make(map[string]bool)
 	for _, name := range jsFiles {
-		rewritten, err := rewriteRelativeImports(name, compiled[name], mappable, cssModules, cssImported)
-		if err != nil {
-			return fail(err.Error())
+		k := key(name)
+		s, ok := b.last[k]
+		if !ok {
+			var err error
+			s, err = rewriteRelativeImports(name, compiled[name], mappable)
+			if err != nil {
+				return fail(err.Error())
+			}
 		}
-		compiled[name] = rewritten
+		next[k] = s
+		compiled[name] = s.code
+		for _, css := range s.cssModules {
+			cssModules[css] = true
+		}
+		for _, css := range s.cssImported {
+			cssImported[css] = true
+		}
 	}
+	b.last = next
 
 	execMapJSON, err := buildExecutableImportMap(m, nodeEnv, compiled, files, jsFiles, cssFiles, cssModules, cssImported, jsonFiles)
 	if err != nil {
@@ -274,10 +312,12 @@ func normalizePath(p string) (string, error) {
 	return cleaned, nil
 }
 
-func rewriteRelativeImports(name, code string, mappable, cssModules, cssImported map[string]bool) (string, error) {
+func rewriteRelativeImports(name, code string, mappable map[string]bool) (script, error) {
 	dir := path.Dir(name)
 	var mu sync.Mutex
 	changed := false
+	cssModules := make(map[string]bool)
+	cssImported := make(map[string]bool)
 	resolveDir := os.TempDir()
 	result := api.Build(api.BuildOptions{
 		Stdin:         &api.StdinOptions{Contents: code, ResolveDir: resolveDir, Sourcefile: name, Loader: api.LoaderJS},
@@ -326,16 +366,17 @@ func rewriteRelativeImports(name, code string, mappable, cssModules, cssImported
 	})
 	for _, e := range result.Errors {
 		if e.PluginName == "play" {
-			return "", fmt.Errorf("%s", e.Text)
+			return script{}, fmt.Errorf("%s", e.Text)
 		}
 	}
 	if len(result.Errors) > 0 {
-		return "", fmt.Errorf("%s: %s", name, result.Errors[0].Text)
+		return script{}, fmt.Errorf("%s: %s", name, result.Errors[0].Text)
 	}
-	if !changed {
-		return code, nil
+	s := script{code: code, cssModules: slices.Sorted(maps.Keys(cssModules)), cssImported: slices.Sorted(maps.Keys(cssImported))}
+	if changed {
+		s.code = string(result.OutputFiles[0].Contents)
 	}
-	return string(result.OutputFiles[0].Contents), nil
+	return s, nil
 }
 
 func resolveFile(target string, mappable map[string]bool) (string, bool) {
@@ -392,7 +433,7 @@ func buildExecutableImportMap(m *importmap.Map, nodeEnv string, compiled, files 
 	}
 
 	if len(m.CommonJS) > 0 {
-		loaderCode, err := m.Loader(defaultCDN, nodeEnv)
+		loaderCode, err := m.Loader(defaultCDN, nodeEnv, nil)
 		if err != nil {
 			return "", err
 		}

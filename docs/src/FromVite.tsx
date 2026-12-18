@@ -30,8 +30,11 @@ export default function FromVite() {
         names them, for you to take out of <code>package.json</code> when the app is done with Vite.
       </p>
       <p>
-        udone has no aliases. <code>tidy</code> names each import through one, such as{" "}
-        <code>@/lib/utils</code>: write it from the app's root, as <code>/src/lib/utils</code>.
+        <code>@/</code> is <code>src/</code>, as shadcn/ui writes it, with nothing to declare:{" "}
+        <code>@/lib/utils</code> works as it is. udone reads no other alias; <code>tidy</code>{" "}
+        names each import through one, such as <code>~/lib/utils</code>, to write as{" "}
+        <code>@/lib/utils</code>. udone reads no <code>tsconfig.json</code>, so its{" "}
+        <code>paths</code> change nothing; keep the file for other tools if you like.
       </p>
 
       <h2>2. Mark where the import map goes</h2>
@@ -53,7 +56,9 @@ export default function FromVite() {
       <h2>What stays behind</h2>
       <p>
         <code>vite.config.*</code> is not read, and neither it nor another package manager's
-        lockfile goes into the build or to the browser. A Vite plugin with no udone plugin that does
+        lockfile goes into the build or to the browser. A <code>server.proxy</code> moves to{" "}
+        <code>udone.proxy</code> in <code>package.json</code>, in the same form: see{" "}
+        <a href="/dev-server">Dev server</a>. A Vite plugin with no udone plugin that does
         its work does not move; <a href="/plugins">Plugins</a> lists what udone has, and{" "}
         <a href="/scope">What udone does</a> what it does not do.
       </p>

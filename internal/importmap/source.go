@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/foalk-inc/udone/internal/compat"
 )
 
 // compiledExts are the extensions of app files that are compiled. A plain .js
@@ -45,12 +47,26 @@ func InlineModules(page string) []string {
 }
 
 // Entries lists the modules index.html loads itself: the root-relative src of
-// its module scripts. The app's imports are followed from them.
+// its module scripts (PageEntries), on disk. The app's imports are followed
+// from them.
 func Entries(appDir string) ([]string, error) {
 	page, err := os.ReadFile(filepath.Join(appDir, "index.html"))
 	if err != nil {
 		return nil, err
 	}
+	entries, err := PageEntries(page)
+	if err != nil {
+		return nil, err
+	}
+	for i, entry := range entries {
+		entries[i] = filepath.Join(appDir, filepath.FromSlash(entry))
+	}
+	return entries, nil
+}
+
+// PageEntries lists the modules page, the app's index.html, loads itself:
+// the root-relative src of its module scripts, relative to the app.
+func PageEntries(page []byte) ([]string, error) {
 	stripped := htmlComment.ReplaceAllString(string(page), "")
 	var entries []string
 	for _, tag := range scriptTag.FindAllString(stripped, -1) {
@@ -61,7 +77,10 @@ func Entries(appDir string) ([]string, error) {
 		if !filepath.IsLocal(src[1]) || path.Ext(src[1]) == "" {
 			return nil, fmt.Errorf("index.html loads %q, which is not a file of the app", "/"+src[1])
 		}
-		entries = append(entries, filepath.Join(appDir, filepath.FromSlash(src[1])))
+		if compat.IsTest(src[1]) {
+			return nil, fmt.Errorf("index.html loads %q, which is a test: tests are not part of the app", "/"+src[1])
+		}
+		entries = append(entries, src[1])
 	}
 	if len(entries) == 0 {
 		return nil, errors.New(`index.html has no <script type="module" src="/...">`)
