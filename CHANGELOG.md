@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.6.1] - 2026-12-19
+
 ### Changed
 
 - `import.meta.env` and `import.meta.glob` as Vite defines them are built in: every app has what the `vite-env` and `vite-glob` plugins gave, with no plugin. Naming either in `udone.plugins` is a warning that says to take it out, not an error, so an app of 0.6.0 keeps working.
