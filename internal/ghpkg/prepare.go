@@ -1,6 +1,7 @@
 package ghpkg
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,8 +20,9 @@ import (
 // .ts and .tsx file gets a .js beside it, with its relative imports naming
 // the .js, and package.json's "exports" name the .js, with a "types"
 // condition naming the .ts, which is where udonels reads the types from.
-// The .ts files stay: there are no .d.ts.
-func Prepare(dir string) error {
+// The .ts files stay: there are no .d.ts. A Solid package's .tsx is compiled
+// by solid, as an app's is for production; without one, it is an error.
+func Prepare(ctx context.Context, dir string, solid Compiler) error {
 	manifestPath := filepath.Join(dir, "package.json")
 	content, err := os.ReadFile(manifestPath)
 	if err != nil {
@@ -38,6 +40,9 @@ func Prepare(dir string) error {
 	if err != nil {
 		return err
 	}
+	if importSource == solidSource && solid == nil {
+		return errors.New("a Solid package needs the Solid compiler, which this command does not run")
+	}
 	err = filepath.WalkDir(dir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -54,7 +59,7 @@ func Prepare(dir string) error {
 		if _, ok := compiledName(name); !ok {
 			return nil
 		}
-		return compileFile(name, importSource)
+		return compileFile(ctx, name, importSource, solid)
 	})
 	if err != nil {
 		return err
@@ -88,6 +93,16 @@ func compiledName(file string) (string, bool) {
 	return "", false
 }
 
+// Compiler compiles a Solid package's TSX into browser JavaScript, as the
+// Solid compiler compiles an app's for production.
+type Compiler interface {
+	Compile(ctx context.Context, name string, source []byte) (string, error)
+}
+
+// solidSource stands for Solid's compiler as jsxImportSource's answer: its
+// JSX is no function calls from an import source.
+const solidSource = "solid"
+
 // jsxImportSource is where the package's JSX comes from, by its own runtime
 // plugin, as an app's does.
 func jsxImportSource(content []byte) (string, error) {
@@ -106,13 +121,13 @@ func jsxImportSource(content []byte) (string, error) {
 		case "hono":
 			return "hono/jsx/dom", nil
 		case "solid":
-			return "", errors.New("a Solid package needs the Solid compiler, which this experiment does not run on packages")
+			return solidSource, nil
 		}
 	}
 	return "", nil
 }
 
-func compileFile(file, importSource string) error {
+func compileFile(ctx context.Context, file, importSource string, solid Compiler) error {
 	out, _ := compiledName(file)
 	if _, err := os.Stat(out); err == nil {
 		return fmt.Errorf("%s: both it and %s exist; which one ships?", filepath.Base(file), filepath.Base(out))
@@ -121,24 +136,37 @@ func compileFile(file, importSource string) error {
 	if err != nil {
 		return err
 	}
+	var code string
+	if importSource == solidSource && strings.HasSuffix(file, ".tsx") {
+		if code, err = solid.Compile(ctx, filepath.Base(file), source); err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+	} else if code, err = transform(file, source, importSource); err != nil {
+		return err
+	}
+	return os.WriteFile(out, []byte(rewriteImports(code, filepath.Dir(file))), 0o644)
+}
+
+// transform compiles TypeScript with esbuild, and JSX by importSource's
+// functions.
+func transform(file string, source []byte, importSource string) (string, error) {
 	loader := api.LoaderTS
 	if strings.HasSuffix(file, ".tsx") {
 		loader = api.LoaderTSX
 	}
 	options := api.TransformOptions{Loader: loader, Format: api.FormatESModule, Sourcefile: filepath.Base(file)}
-	if importSource != "" {
+	if importSource != "" && importSource != solidSource {
 		options.JSX, options.JSXImportSource = api.JSXAutomatic, importSource
 	}
 	result := api.Transform(string(source), options)
 	if len(result.Errors) > 0 {
 		e := result.Errors[0]
 		if e.Location != nil {
-			return fmt.Errorf("%s:%d: %s", file, e.Location.Line, e.Text)
+			return "", fmt.Errorf("%s:%d: %s", file, e.Location.Line, e.Text)
 		}
-		return fmt.Errorf("%s: %s", file, e.Text)
+		return "", fmt.Errorf("%s: %s", file, e.Text)
 	}
-	code := rewriteImports(string(result.Code), filepath.Dir(file))
-	return os.WriteFile(out, []byte(code), 0o644)
+	return string(result.Code), nil
 }
 
 // relativeImport finds what esbuild's output imports from relative paths:

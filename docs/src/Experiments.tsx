@@ -62,7 +62,8 @@ export default function Experiments() {
       <p data-since="0.6.0">
         Depend on an ESM package straight from a git tag, without publishing to npm, by its
         host/path name. <code>tidy</code> fetches it from any HTTPS git host and locks the commit
-        and a hash of its files; <code>dev</code> and <code>build</code> compile its TypeScript.{" "}
+        and a hash of its files; <code>dev</code> and <code>build</code> compile its TypeScript,
+        and a Solid package's JSX with Solid's compiler, as an app's.{" "}
         <code>udone check</code> in a package whose <code>package.json</code> declares{" "}
         <code>exports</code> checks it is ready to tag, and with <code>-v</code> lists the files a
         tag would ship. A package in a monorepo

@@ -7,6 +7,7 @@ import (
 	"crypto/sha1"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -513,7 +515,7 @@ func TestPrepare(t *testing.T) {
 		"src/style.css":     "body {}\n",
 	})
 
-	require.NoError(t, Prepare(dir))
+	require.NoError(t, Prepare(t.Context(), dir, nil))
 
 	manifest := readFile(t, dir, "package.json")
 	assert.Equal(t, `{
@@ -542,12 +544,61 @@ func TestPrepare(t *testing.T) {
 }
 
 func TestPrepare_Solid(t *testing.T) {
+	files := map[string]string{
+		"package.json": `{"exports": "./src/x.tsx", "udone": {"plugins": ["solid"]}}`,
+		"src/x.tsx":    "export const X = () => <p>hi</p>;\n",
+		"src/util.ts":  "export const u = (n: number): number => n;\n",
+	}
+	compiled := `import{template as t}from"@solidjs/web";import{u}from"./util";export const X=()=>t("<p>hi")();`
+
+	tests := map[string]struct {
+		solid   *fakeCompiler
+		wantErr string
+	}{
+		"compiled by the Solid compiler": {solid: &fakeCompiler{out: compiled}},
+		"no Solid compiler":              {wantErr: "a Solid package needs the Solid compiler"},
+		"the compiler fails":             {solid: &fakeCompiler{err: errors.New("unexpected token")}, wantErr: "unexpected token"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, files)
+			var solid Compiler
+			if tt.solid != nil {
+				solid = tt.solid
+			}
+
+			err := Prepare(t.Context(), dir, solid)
+
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			// The compiler's output, with its relative imports naming the .js.
+			assert.Equal(t, strings.Replace(compiled, `"./util"`, `"./util.js"`, 1), readFile(t, dir, "src/x.js"))
+			// A .ts file has no JSX: esbuild compiles it, as in any package.
+			assert.Contains(t, readFile(t, dir, "src/util.js"), "const u = (n) => n;")
+		})
+	}
+}
+
+// The Solid compiler itself: its output, minified, still has its relative
+// imports named by the compiled files.
+func TestPrepare_SolidCompiler(t *testing.T) {
 	dir := t.TempDir()
-	write(t, dir, map[string]string{"package.json": `{"exports": "./x.tsx", "udone": {"plugins": ["solid"]}}`, "x.tsx": ""})
+	write(t, dir, map[string]string{
+		"package.json": `{"exports": "./src/x.tsx", "udone": {"plugins": ["solid"]}}`,
+		"src/x.tsx":    "import { u } from \"./util\";\nexport const X = (p: { n: number }) => <p>{u(p.n)}</p>;\n",
+		"src/util.ts":  "export const u = (n: number): number => n;\n",
+	})
 
-	err := Prepare(dir)
+	require.NoError(t, Prepare(t.Context(), dir, wasmtest.Helper(t).Production()))
 
-	assert.ErrorContains(t, err, "Solid compiler")
+	x := readFile(t, dir, "src/x.js")
+	assert.Contains(t, x, `from"@solidjs/web"`, "JSX compiled by Solid")
+	assert.Contains(t, x, `from"./util.js"`)
+	assert.NotContains(t, x, "<p>{")
 }
 
 func TestCheck(t *testing.T) {
