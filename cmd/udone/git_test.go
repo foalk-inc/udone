@@ -253,7 +253,7 @@ export function greet(name: string, options?: Options): string {
 	}
 }
 
-// TestGitDependency runs the experiment end to end: an app depends on a
+// TestGitDependency runs git dependencies end to end: an app depends on a
 // package by a range over its tags, tidy locks it, build serves it compiled,
 // and a later fetch of other files at the locked commit fails.
 func TestGitDependency(t *testing.T) {
@@ -274,7 +274,6 @@ func TestGitDependency(t *testing.T) {
 	app := apptest.App(t, map[string]string{
 		"package.json": `{
   "name": "app",
-  "udone": { "experiments": ["packages"] },
   "dependencies": { "github.com/acme/greet": "git:^1.0.0" }
 }
 `,
@@ -354,7 +353,6 @@ func TestGitDependency_MultiHostAndNestedGroup(t *testing.T) {
 	app := apptest.App(t, map[string]string{
 		"package.json": `{
   "name": "app",
-  "udone": { "experiments": ["packages"] },
   "dependencies": {
     "gitlab.com/org/team/repo": "git:^1.0.0",
     "git.example.com/team/internal": "git:v2.0.0"
@@ -378,24 +376,6 @@ func TestGitDependency_MultiHostAndNestedGroup(t *testing.T) {
 	assert.Contains(t, shMod.code, "*2")
 }
 
-// TestGitDependency_Gated: without "packages" in udone.experiments, a git:
-// dependency is an error that says how to turn it on.
-func TestGitDependency_Gated(t *testing.T) {
-	wasmFile := filepath.Join(t.TempDir(), "unused.wasm")
-	require.NoError(t, os.WriteFile(wasmFile, []byte("\x00asm\x01\x00\x00\x00"), 0o644))
-	t.Setenv("UDONE_WASM", wasmFile)
-	app := apptest.App(t, map[string]string{
-		"package.json": `{"dependencies": {"github.com/acme/greet": "git:v1.0.0"}}`,
-		"src/main.ts":  "import { greet } from \"github.com/acme/greet\";\ngreet(\"app\");\n",
-	})
-
-	stderr := captureStderr(t, func() {
-		assert.Equal(t, 1, cli([]string{"tidy", "-cache", t.TempDir(), app}))
-	})
-
-	assert.Contains(t, stderr, "udone.experiments")
-}
-
 func TestGitDependency_RejectsAliasAndNameMismatch(t *testing.T) {
 	p := packGitRepo(t, map[string]string{
 		"package.json": `{"name": "other-pkg", "exports": "./src/index.ts"}`,
@@ -416,12 +396,12 @@ func TestGitDependency_RejectsAliasAndNameMismatch(t *testing.T) {
 		wantErr string
 	}{
 		"alias": {
-			pkgJSON: `{"name": "app", "udone": {"experiments": ["packages"]}, "dependencies": {"greet": "github:acme/greet#v1.0.0"}}`,
+			pkgJSON: `{"name": "app", "dependencies": {"greet": "github:acme/greet#v1.0.0"}}`,
 			mainTS:  "import { x } from \"greet\";\nconsole.log(x);\n",
 			wantErr: `"github.com/acme/greet": "git:v1.0.0"`,
 		},
 		"name mismatch": {
-			pkgJSON: `{"name": "app", "udone": {"experiments": ["packages"]}, "dependencies": {"github.com/acme/greet": "git:v1.0.0"}}`,
+			pkgJSON: `{"name": "app", "dependencies": {"github.com/acme/greet": "git:v1.0.0"}}`,
 			mainTS:  "import { x } from \"github.com/acme/greet\";\nconsole.log(x);\n",
 			wantErr: `declares "name": "other-pkg", want "github.com/acme/greet"`,
 		},
@@ -458,21 +438,21 @@ func TestCheck_PackageWithoutLock(t *testing.T) {
 	}{
 		"zero-dep package check": {
 			files: map[string]string{
-				"package.json": `{"name": "synctest", "type": "module", "udone": {"experiments": ["packages"]}, "exports": "./src/index.ts"}`,
+				"package.json": `{"name": "synctest", "type": "module", "exports": "./src/index.ts"}`,
 				"src/index.ts": "export const answer = 42;\n",
 			},
 			command: "check",
 		},
 		"zero-dep package env": {
 			files: map[string]string{
-				"package.json": `{"name": "synctest", "type": "module", "udone": {"experiments": ["packages"]}, "exports": "./src/index.ts"}`,
+				"package.json": `{"name": "synctest", "type": "module", "exports": "./src/index.ts"}`,
 				"src/index.ts": "export const answer = 42;\n",
 			},
 			command: "env",
 		},
 		"broken export": {
 			files: map[string]string{
-				"package.json": `{"name": "broken", "type": "module", "udone": {"experiments": ["packages"]}, "exports": "./src/missing.ts"}`,
+				"package.json": `{"name": "broken", "type": "module", "exports": "./src/missing.ts"}`,
 				"src/index.ts": "export const answer = 42;\n",
 			},
 			command:    "check",

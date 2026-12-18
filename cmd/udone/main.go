@@ -525,14 +525,12 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if slices.Contains([]string{"dev", "build", "check"}, cfg.command) && compat.ExperimentalDecorators(appDir) {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", decoratorsWarning)
 	}
-	if experiments.On(experiment.Packages) {
-		src := ghpkg.NewSource(gitHosts(), nil)
-		if err := src.UseDefaultNetrc(); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
-		}
-		client.EnableGit(src)
+	git := ghpkg.NewSource(gitHosts(), nil)
+	if err := git.UseDefaultNetrc(); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 	}
-	isPkg := experiments.On(experiment.Packages) && declaresExports(content)
+	client.EnableGit(git)
+	isPkg := declaresExports(content)
 	// A package's own shape first: what would keep an app from using it.
 	if cfg.command == "check" && isPkg {
 		problems, advice, err := ghpkg.Check(appDir)

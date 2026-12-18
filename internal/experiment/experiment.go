@@ -13,11 +13,12 @@ import (
 // Prerender writes each page's first render into the built HTML.
 const Prerender = "prerender"
 
-// Packages resolves dependencies on git tags and checks a package's shape.
-const Packages = "packages"
-
 // experiments is every experiment this udone has.
-func experiments() []string { return []string{Prerender, Packages} }
+func experiments() []string { return []string{Prerender} }
+
+// retired is every experiment udone has come to do for every app, by name,
+// with the version since which it does.
+func retired() map[string]string { return map[string]string{"packages": "0.6.0"} }
 
 // Set is the experiments an app turns on.
 type Set []string
@@ -31,7 +32,9 @@ func Read(names []string) (Set, []string) {
 	var on Set
 	var warnings []string
 	for _, name := range names {
-		switch {
+		switch since, ok := retired()[name]; {
+		case ok:
+			warnings = append(warnings, fmt.Sprintf("udone.experiments: %q is no experiment since udone %s, which does it for every app: remove it", name, since))
 		case !slices.Contains(experiments(), name):
 			warnings = append(warnings, fmt.Sprintf("udone.experiments: %q is not an experiment of this udone; it has %s", name, quoted(experiments())))
 		case !on.On(name):

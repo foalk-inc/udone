@@ -126,7 +126,7 @@ func (c *Client) resolveGit(ctx context.Context, reqs []string, locked map[strin
 		}
 		if !ok {
 			if c.git == nil {
-				return nil, nil, nil, fmt.Errorf("%s: dependencies on git hosts are an experiment: add %q to udone.experiments in package.json", req, "packages")
+				return nil, nil, nil, fmt.Errorf("%s: this client resolves no dependencies on git hosts: EnableGit gives it a source", req)
 			}
 			var err error
 			entry, err = c.lockGit(ctx, name, text, tags)

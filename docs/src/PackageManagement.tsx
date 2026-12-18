@@ -27,6 +27,13 @@ const record = `{
   }
 }`;
 
+const gitExample = `// package.json
+"github.com/owner/repo": "git:^0.1.0",
+"github.com/owner/mono/packages/ui": "git:^0.1.0"
+
+// src/main.ts
+import { greet } from "github.com/owner/repo";`;
+
 const jsrExample = `// package.json
 "@qumo/moq": "jsr:^0.31.0"
 
@@ -131,6 +138,31 @@ export default function PackageManagement() {
       <div data-since="0.6.0">
         <CodeBlock code={jsrExample} label="A JSR package" />
       </div>
+
+      <h2 id="git" data-since="0.6.0">
+        Packages from git
+      </h2>
+      <p data-since="0.6.0">
+        Depend on an ESM package straight from a git tag, without publishing to npm, by its
+        host/path name and <code>git:</code> before a range or a tag, and import it by that name.{" "}
+        <code>tidy</code> fetches it from any HTTPS git host and locks the commit and a hash of its
+        files; <code>dev</code> and <code>build</code> compile its TypeScript, and a Solid
+        package's JSX with Solid's compiler, as an app's. A package in a monorepo subdirectory is
+        tagged with the subdirectory before the version, as in Go: <code>packages/ui/v0.1.0</code>.
+        As with npm versions, a tag made less than <code>-min-age</code> ago (24 hours by default)
+        is passed over for the one before it, and a pinned one is an error: to take a tag you just
+        pushed, run <code>udone tidy -min-age 0</code>.
+      </p>
+      <div data-since="0.6.0">
+        <CodeBlock code={gitExample} label="A package from git" />
+      </div>
+      <p data-since="0.6.0">
+        A private repository needs no setup in udone: it uses the host's <code>machine</code>{" "}
+        entry in <code>~/.netrc</code>, then falls back to your <code>git</code>, so its SSH keys
+        and credential helpers work. <code>udone check</code> in a package whose{" "}
+        <code>package.json</code> declares <code>exports</code> checks it is ready to tag, and
+        with <code>-v</code> lists the files a tag would ship.
+      </p>
 
       <h2 data-since="0.6.0">Local packages</h2>
       <p data-since="0.6.0">
