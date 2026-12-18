@@ -34,7 +34,7 @@ Read these before changing anything, and list what each says:
 | In the Vite app | In udone |
 |---|---|
 | `@vitejs/plugin-react` | plugins `react` and `commonjs`; add `react-refresh` for Fast Refresh |
-| `vite-plugin-solid`, `@solidjs/vite-plugin` | plugin `solid` |
+| `vite-plugin-solid`, `@solidjs/vite-plugin` | plugin `solid`; udone compiles Solid 2 only, so an app on Solid 1 moves to Solid 2 first |
 | `@preact/preset-vite` | plugin `preact`; add `preact-compat` if the app imports `react` |
 | `@tailwindcss/vite` | plugin `tailwind` |
 | `@deno/vite-plugin` | nothing: move `deno.json`'s `imports` into `package.json` (below) |
@@ -55,10 +55,10 @@ Read these before changing anything, and list what each says:
 | `deno.json` | `package.json` `dependencies` |
 |---|---|
 | `"x": "npm:x@^1.2"` | `"x": "^1.2"` |
+| `"@scope/x": "jsr:@scope/x@^0.3"` | `"@scope/x": "jsr:^0.3"` |
 | test-only `npm:` imports | `devDependencies`, as above; keep them in `deno.json` while the tests run under Deno |
 
-udone takes packages from npm only. A `jsr:` import, or a path to code outside
-the app's directory, does not move: report it (step 5).
+A path to code outside the app's directory does not move: report it (step 5).
 
 ## 3. Plugins of the app's own
 
@@ -113,8 +113,8 @@ them:
 - Two versions of one package.
 - A package that must run its install script.
 - Node's built-in modules imported by browser code.
-- A package from JSR (`jsr:`), and code the app imports from outside its own
-  directory, such as a relative path in `deno.json`'s `imports`.
+- Code the app imports from outside its own directory, such as a relative
+  path in `deno.json`'s `imports`.
 - `Deno.*` in tests: `udone check` does not know Deno's types, so it reports
   them; the tests still run under `deno test`.
 

@@ -53,8 +53,8 @@ export default function FromVite() {
         <code>index.html</code>.
       </p>
 
-      <h2 data-since="0.5.0">With a coding agent</h2>
-      <p data-since="0.5.0">
+      <h2 data-since="0.6.0">With a coding agent</h2>
+      <p data-since="0.6.0">
         <code>vite.config.*</code> and <code>deno.json</code> say more than these steps cover: a
         proxy, <code>define</code>, aliases, plugins of the app's own. The{" "}
         <a href="https://github.com/udone-dev/udone/tree/main/skills/move-to-udone">
