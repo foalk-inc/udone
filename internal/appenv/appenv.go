@@ -26,6 +26,9 @@ type Env struct {
 	// its runtime plugin, or empty for none.
 	JSXImportSource string   `json:"jsxImportSource,omitempty"`
 	Plugins         []string `json:"plugins,omitempty"` // the app's, which may load one package in place of another
+	// Locals are the directories of the app's local packages, absolute,
+	// with slashes: their modules import packages as the app's do.
+	Locals []string `json:"locals,omitempty"`
 	// JSR maps the name the app imports each JSR package by, such as
 	// @qumo/moq, to the name of its package in Packages, @jsr/qumo__moq.
 	// It is not an alias of the app's: it names the package JSR publishes

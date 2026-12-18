@@ -24,6 +24,7 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/files"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/testapi"
@@ -371,6 +372,10 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	for _, test := range tests {
 		starts = append(starts, filepath.Join(appDir, filepath.FromSlash(test)))
 	}
+	locals, err := localpkg.Read(appDir)
+	if err != nil {
+		return nil, err
+	}
 	app, err := WalkApp(ctx, c, appDir, starts)
 	if err != nil {
 		return nil, err
@@ -404,16 +409,44 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 			if slices.Contains(plugins, PreactCompatPlugin) {
 				b.OnResolve(api.OnResolveOptions{Filter: compatFilter}, toPreactCompat(b))
 			}
+			// fromTree resolves a package that a module of the app or of a
+			// local package imports in the package tree, as the import map
+			// does. Left to esbuild, it would be looked for in a node_modules
+			// beside the importer first, such as a local package's own, or
+			// one above the app.
+			fromTree := func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+				if args.Kind == api.ResolveCSSImportRule {
+					// A sheet's, which styleSheetsAlone has let through:
+					// asked again, it would take it for one of its own.
+					return api.OnResolveResult{}, nil
+				}
+				found := b.Resolve(args.Path, api.ResolveOptions{ResolveDir: pkgDir, Kind: args.Kind, With: args.With, PluginData: inTreeData{}})
+				if len(found.Errors) > 0 {
+					// Not in the tree: esbuild says so, as it would of any
+					// import, or leaves an import() that handles its own
+					// failure, and the record says which import nothing
+					// provides.
+					return api.OnResolveResult{}, nil
+				}
+				sideEffects := api.SideEffectsTrue
+				if !found.SideEffects {
+					sideEffects = api.SideEffectsFalse
+				}
+				return api.OnResolveResult{
+					Path: found.Path, Namespace: found.Namespace, Suffix: found.Suffix, External: found.External, SideEffects: sideEffects,
+				}, nil
+			}
 			b.OnResolve(api.OnResolveOptions{Filter: `^[^./]`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-				if compat.Probing(args) {
+				if _, ok := args.PluginData.(inTreeData); ok || compat.Probing(args) {
 					return api.OnResolveResult{}, nil
 				}
 				if args.Path == testapi.Specifier {
 					return api.OnResolveResult{Path: args.Path, External: true}, nil
 				}
-				// A package.json that names itself makes a bare specifier a file of the app.
+				// A package.json that names itself, or a local package's name,
+				// makes a bare specifier a file of the app or of a local package.
 				if relPkg, err := filepath.Rel(pkgDir, args.Importer); err != nil || !filepath.IsLocal(relPkg) {
-					if rel, err := filepath.Rel(appDir, args.Importer); err == nil && filepath.IsLocal(rel) && args.Namespace == "file" {
+					if _, ok := compat.Name(appDir, locals, args.Importer); ok && args.Namespace == "file" {
 						if target, ok := resolveApp(args); ok {
 							return api.OnResolveResult{Path: target}, nil
 						}
@@ -449,7 +482,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 					if target, ok, err := resolveGitPackage(pkgDir, packages, args.Path, conditions); ok {
 						return api.OnResolveResult{Path: target}, err
 					}
-					return api.OnResolveResult{}, nil
+					return fromTree(args)
 				}
 				f, ok := barrels[args.Path]
 				if !ok {
@@ -464,7 +497,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 					if target, ok, err := resolveGitPackage(pkgDir, packages, args.Path, conditions); ok {
 						return api.OnResolveResult{Path: target}, err
 					}
-					return api.OnResolveResult{}, nil
+					return fromTree(args)
 				}
 				return api.OnResolveResult{Path: args.Path, Namespace: barrelNamespace}, nil
 			})
@@ -539,7 +572,8 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		return filepath.IsLocal(file) && meta.Inputs[file].Format == "cjs"
 	}
 	isBarrel := func(file string) bool { return strings.HasPrefix(file, barrelNamespace+":") }
-	// appName is the name of a file of the app, relative to it.
+	// appName is the name of a file of the app, or of a local package, as
+	// compat.Name gives it.
 	appName := func(file string) (string, bool) {
 		if isBarrel(file) || filepath.IsLocal(file) {
 			return "", false
@@ -550,8 +584,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		if rel, err := filepath.Rel(pkgDir, file); err == nil && filepath.IsLocal(rel) {
 			return "", false
 		}
-		rel, err := filepath.Rel(appDir, file)
-		return filepath.ToSlash(rel), err == nil && filepath.IsLocal(rel)
+		return compat.Name(appDir, locals, file)
 	}
 	hash := func(file string) (name string, body []byte, err error) {
 		if name, err = versioned(file); err != nil {
@@ -656,7 +689,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 			continue // not a module: its importer's turn says what it needs
 		}
 		if ofApp && !slices.Contains(plugins, viteenv.Plugin) {
-			source, err := os.ReadFile(filepath.Join(appDir, filepath.FromSlash(importer)))
+			source, err := os.ReadFile(compat.File(appDir, locals, importer))
 			if err != nil {
 				return nil, err
 			}
@@ -947,8 +980,8 @@ type App struct {
 	// NamedIn names, by specifier and then by name, a module that imports
 	// the name from it.
 	NamedIn map[string]map[string]string
-	// Files are the files of the app the walk read, relative to it: the
-	// entries and all they reach.
+	// Files are the files of the app and its local packages the walk read,
+	// as compat.Name names them: the entries and all they reach.
 	Files map[string]bool
 }
 
@@ -957,6 +990,10 @@ type App struct {
 func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (*App, error) {
 	appDir = compat.Real(appDir)
 	sheets, err := sheetEntries(appDir)
+	if err != nil {
+		return nil, err
+	}
+	locals, err := localpkg.Read(appDir)
 	if err != nil {
 		return nil, err
 	}
@@ -987,7 +1024,8 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 				if args.Path == testapi.Specifier { // udone's, not a package's
 					return api.OnResolveResult{Path: args.Path, External: true}, nil
 				}
-				// A package.json that names itself makes a bare specifier a file of the app.
+				// A package.json that names itself, or a local package's name,
+				// makes a bare specifier a file of the app or of a local package.
 				if target, ok := resolveApp(args); ok {
 					return api.OnResolveResult{Path: target}, nil
 				}
@@ -1014,8 +1052,12 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 		return nil, err
 	}
 	inputs := make(map[string]bool, len(meta.Inputs))
+	files := make(map[string]bool, len(meta.Inputs))
 	for file := range meta.Inputs {
 		inputs[file] = true
+		if name, ok := compat.Name(appDir, locals, filepath.Join(appDir, filepath.FromSlash(file))); ok {
+			files[name] = true
+		}
 	}
 	for _, file := range slices.Sorted(maps.Keys(inputs)) {
 		if compat.IsTest(file) {
@@ -1027,7 +1069,7 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 			}
 		}
 	}
-	app := &App{Imports: found, Files: inputs}
+	app := &App{Imports: found, Files: files}
 	app.Names, app.Whole, app.NamedIn = importedNames(result.OutputFiles, meta, found)
 	for specifier, names := range added {
 		found[specifier] = true
@@ -1042,7 +1084,8 @@ type Module struct {
 	// as in App. Taken from the whole module, they may be more than a walk
 	// finds, which leaves out what no other module uses.
 	Names map[string][]string
-	// Files are the files of the app it imports, relative to the app.
+	// Files are the files of the app and its local packages it imports, as
+	// compat.Name names them.
 	Files []string
 }
 
@@ -1053,13 +1096,17 @@ type Module struct {
 // resolves to nothing.
 func ReadModule(appDir, file, code string) (*Module, error) {
 	appDir = compat.Real(appDir)
+	locals, err := localpkg.Read(appDir)
+	if err != nil {
+		return nil, err
+	}
 	var mu sync.Mutex
 	found := map[string]bool{}
 	files := map[string]bool{}
 	result := api.Build(api.BuildOptions{
 		Stdin: &api.StdinOptions{
 			Contents: code, Sourcefile: path.Base(file), Loader: api.LoaderJS,
-			ResolveDir: filepath.Dir(filepath.Join(appDir, filepath.FromSlash(file))),
+			ResolveDir: filepath.Dir(compat.File(appDir, locals, file)),
 		},
 		AbsWorkingDir: appDir,
 		Bundle:        true, Write: false, Metafile: true,
@@ -1076,7 +1123,8 @@ func ReadModule(appDir, file, code string) (*Module, error) {
 				if target, ok := resolveApp(args); ok {
 					mu.Lock()
 					defer mu.Unlock()
-					files[metaName(appDir, target)] = true
+					name, _ := compat.Name(appDir, locals, target) // resolveApp gives only those
+					files[name] = true
 					return external, nil
 				}
 				if strings.HasPrefix(args.Path, ".") || strings.HasPrefix(args.Path, "/") || strings.Contains(args.Path, "://") {
@@ -1190,6 +1238,10 @@ func PackageName(specifier string) string {
 	}
 	return parts[0]
 }
+
+// inTreeData marks the resolution fromTree asks esbuild for, which the
+// plugin leaves to esbuild.
+type inTreeData struct{}
 
 // inTree is specifier with the name of a JSR package, as the app imports it,
 // replaced by the name of its package in the tree, as jsr maps them.

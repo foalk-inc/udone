@@ -350,6 +350,7 @@ func TestManifest_Reqs(t *testing.T) {
 			content: npmJSRManifest,
 			want:    []string{"@jsr/qumo__moq@^0.31.0", "@jsr/std__assert@1", "b@^1"},
 		},
+		"a local package": {content: `{"dependencies":{"b":"^1","@acme/client":"file:../client"}}`, want: []string{"b@^1"}},
 		"no dependencies": {content: `{}`, want: nil},
 		"without Vite's own": {
 			content: `{"dependencies": {"react": "^19"}, "devDependencies": {"vite": "^8", "@vitejs/plugin-react": "^6"}}`,

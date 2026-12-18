@@ -2,6 +2,7 @@ package build
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -12,7 +13,9 @@ import (
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/localpkg"
 )
 
 // hostedSheetNamespace holds, in a join, the style sheets of packages, by
@@ -31,6 +34,9 @@ type sheetJoiner struct {
 	// made is the production map js.importmap.json records: its Styles name
 	// the packages' sheets, and its Integrity their hashes.
 	made *importmap.Map
+	// locals are the app's local packages, whose sheets an app sheet
+	// @imports by their names: see localSheet.
+	locals []localpkg.Package
 }
 
 // join gives the plain style sheet name of the app, slash-separated from its
@@ -112,12 +118,18 @@ func (j sheetJoiner) joined(entry, namespace, name string) (css []byte, hoisted 
 				external.Path = rebased(args.Importer, args.Path, packageFile)
 				return external, nil
 			}
+			if p, _, ok := localpkg.Holding(j.locals, args.Importer); ok {
+				return j.localSheet(p, args)
+			}
 			rel, err := filepath.Rel(j.appDir, args.Importer)
 			if err != nil || !filepath.IsLocal(rel) {
 				return external, nil
 			}
 			importer := filepath.ToSlash(rel)
 			if args.Kind == api.ResolveCSSImportRule {
+				if importmap.LocalImport(app, args.Path) {
+					return j.localImport(importer, args.Path)
+				}
 				if importmap.PackageImport(app, importer, args.Path) {
 					file, _, ok := j.made.Style(args.Path)
 					if !ok {
@@ -331,4 +343,52 @@ func minifiedSheet(name string, css []byte) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %s", name, minified.Errors[0].Text)
 	}
 	return minified.Code, nil
+}
+
+// localImport resolves the @import of specifier, a local package's sheet by
+// the package's name, in the app's sheet importer: the sheet the package
+// exports, which join joins in. A CSS module is not.
+func (j sheetJoiner) localImport(importer, specifier string) (api.OnResolveResult, error) {
+	file, ok, err := localpkg.Resolve(j.locals, specifier)
+	if err == nil && !ok {
+		err = errors.New("no local package has that name")
+	}
+	if err == nil && compat.IsCSSModule(file) {
+		err = compat.LocalImport(file, false)
+	}
+	if err != nil {
+		return api.OnResolveResult{}, fmt.Errorf("%s imports %q: %w", importer, specifier, err)
+	}
+	return api.OnResolveResult{Path: file}, nil
+}
+
+// localSheet resolves what a sheet of the local package p, which join joins
+// in, refers to: its own plain sheets, which it @imports by path, and other
+// local packages' by their names. A file it names by url(), as a font, is an
+// asset of the package, which udone does not write into the output yet; a
+// URL of another origin stays as it is.
+func (j sheetJoiner) localSheet(p localpkg.Package, args api.OnResolveArgs) (api.OnResolveResult, error) {
+	name, _ := localpkg.Name(j.locals, args.Importer)
+	if args.Kind == api.ResolveCSSImportRule && !strings.ContainsAny(args.Path, "?#") {
+		if strings.HasPrefix(args.Path, ".") {
+			file := filepath.Join(filepath.Dir(args.Importer), filepath.FromSlash(args.Path))
+			if q, _, ok := localpkg.Holding(j.locals, file); !ok || q.Name != p.Name {
+				return api.OnResolveResult{}, fmt.Errorf("%s @imports %q, which is outside its package: import another package's sheet by its name", name, args.Path)
+			}
+			if err := compat.LocalImport(file, false); err != nil && compat.IsCSSModule(file) {
+				return api.OnResolveResult{}, fmt.Errorf("%s @imports %q: %w", name, args.Path, err)
+			}
+			return api.OnResolveResult{Path: file}, nil
+		}
+		if file, ok, err := localpkg.Resolve(j.locals, args.Path); ok {
+			if err == nil && compat.IsCSSModule(file) {
+				err = compat.LocalImport(file, false)
+			}
+			if err != nil {
+				return api.OnResolveResult{}, fmt.Errorf("%s @imports %q: %w", name, args.Path, err)
+			}
+			return api.OnResolveResult{Path: file}, nil
+		}
+	}
+	return api.OnResolveResult{}, fmt.Errorf("%s refers to %q: %w", name, args.Path, compat.ErrLocalAsset)
 }

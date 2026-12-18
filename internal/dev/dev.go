@@ -24,6 +24,7 @@ import (
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/hot"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/reach"
 	"github.com/foalk-inc/udone/internal/tailwind"
@@ -76,10 +77,11 @@ type Checked struct {
 
 type server struct {
 	c       compiler
-	sheets  *sheets  // nil without the tailwind plugin
-	dir     string   // the app on disk
-	app     fs.FS    // the same app
-	plugins []string // as package.json turns them on
+	sheets  *sheets            // nil without the tailwind plugin
+	dir     string             // the app on disk
+	locals  []localpkg.Package // its local packages
+	app     fs.FS              // the same app, with its local packages, as appFS has them
+	plugins []string           // as package.json turns them on
 	imports *mapping
 	prefix  string // where the package files are, as the import map has them
 	clients *hub
@@ -164,8 +166,22 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, appRoot.Close()) }()
+	// Read once: a change to package.json needs a restart.
+	locals, err := localpkg.Read(o.AppDir)
+	if err != nil {
+		return err
+	}
+	files := appFS{app: appRoot.FS(), locals: map[string]fs.FS{}}
+	for _, p := range locals {
+		root, openErr := os.OpenRoot(p.Dir)
+		if openErr != nil {
+			return fmt.Errorf("local package %s: %w", p.Name, openErr)
+		}
+		defer func() { err = errors.Join(err, root.Close()) }()
+		files.locals[p.Name] = root.FS()
+	}
 	s := &server{
-		c: c, dir: o.AppDir, app: appRoot.FS(), imports: imports, prefix: prefix,
+		c: c, dir: o.AppDir, locals: locals, app: files, imports: imports, prefix: prefix,
 		plugins: o.Declared.Udone.Plugins,
 		clients: &hub{log: o.Log, conns: map[*websocket.Conn]bool{}}, log: o.Log,
 		refresh: slices.Contains(o.Declared.Udone.Plugins, importmap.ReactRefreshPlugin),
@@ -264,6 +280,7 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 		page(w, r)
 	})
 	mux.HandleFunc("GET /src/", s.source)
+	mux.HandleFunc("GET /"+localpkg.Prefix, s.source)
 	if o.Tests != nil {
 		s.handleTests(mux, o.Tests, prefix)
 	}
@@ -506,7 +523,8 @@ func (s *server) warnLinks(page []byte) {
 	}
 }
 
-// source serves files below src, compiling TSX, TS and JSX.
+// source serves files below src, and those of the local packages,
+// compiling TSX, TS and JSX.
 func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
@@ -517,6 +535,22 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	if compat.IsTest(name) && !s.servesTest(name) {
 		http.Error(w, quote("/"+name)+" is a test: tests are not part of the app", http.StatusNotFound)
 		return
+	}
+	if isLocal(name) {
+		// As build takes a local package: its modules, and the sheets an app
+		// sheet @imports.
+		imported := name
+		if sheet, ok := strings.CutSuffix(name, ".js"); ok && path.Ext(sheet) == ".css" {
+			imported = sheet
+		}
+		err := compat.LocalImport(imported, false)
+		if imported == name && path.Ext(name) == ".css" && !compat.IsCSSModule(name) {
+			err = nil
+		}
+		if err != nil {
+			http.Error(w, quote("/"+name)+" is not served: it is "+err.Error(), http.StatusNotFound)
+			return
+		}
 	}
 	if sheet, ok := strings.CutSuffix(name, ".js"); ok && path.Ext(sheet) == ".css" {
 		// A file of that name is served as it is.
@@ -537,7 +571,7 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	plain := path.Ext(name) == ".js" || path.Ext(name) == ".mjs"
-	if !importmap.Compiled(path.Ext(name)) && !plain && !s.referred(name) {
+	if !importmap.Compiled(path.Ext(name)) && !plain && !isLocal(name) && !s.referred(name) {
 		if _, err := fs.Stat(s.app, name); err == nil {
 			s.notServed(w, name)
 			return
@@ -562,6 +596,10 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	}
 	if path.Ext(name) == ".css" {
 		if uses, err := tailwind.UsesFile(s.app, name); err == nil && uses {
+			if isLocal(name) {
+				http.Error(w, name+": a local package's style sheet that uses Tailwind is not supported", http.StatusInternalServerError)
+				return
+			}
 			s.stylesheet(w, r, name)
 			return
 		}
@@ -776,7 +814,10 @@ func (s *server) plainSheet(w http.ResponseWriter, r *http.Request, name string)
 		http.NotFound(w, r)
 		return
 	}
-	css, err = s.imports.sheet(s.app, name, css, func(file string) string { return s.prefix + file })
+	css, err = s.localImports(css)
+	if err == nil {
+		css, err = s.imports.sheet(s.app, name, css, func(file string) string { return s.prefix + file })
+	}
 	if err != nil {
 		s.log.Error("style sheet", "err", err) // a page does not show why a style sheet failed
 	}
@@ -799,4 +840,28 @@ func javascript(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// localImports points each @import in css of a local package's style sheet,
+// by the package's name, at the sheet as dev serves it from the package.
+func (s *server) localImports(css []byte) ([]byte, error) {
+	var out []byte
+	last := 0
+	for _, at := range tailwind.ImportURLs(css) {
+		specifier := string(css[at[0]:at[1]])
+		if !importmap.LocalImport(s.app, specifier) {
+			continue
+		}
+		file, ok, err := localpkg.Resolve(s.locals, specifier)
+		if err == nil && !ok {
+			err = errors.New("no local package has that name")
+		}
+		if err != nil {
+			return css, fmt.Errorf("@import %q: %w", specifier, err)
+		}
+		name, _ := localpkg.Name(s.locals, file)
+		out = append(append(out, css[last:at[0]]...), "/"+name...)
+		last = at[1]
+	}
+	return append(out, css[last:]...), nil
 }

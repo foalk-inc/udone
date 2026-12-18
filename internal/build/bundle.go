@@ -21,6 +21,7 @@ import (
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/jsx"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/reach"
 )
 
@@ -168,6 +169,10 @@ func (b *bundled) covers(appDir string, made *importmap.Map) bool {
 //
 // bundle writes nothing; bundled.write does.
 func bundle(ctx context.Context, c compiler, env rewriter, appDir, outDir string, entries []string) (*bundled, error) {
+	locals, err := localpkg.Read(appDir)
+	if err != nil {
+		return nil, err
+	}
 	made := &bundled{
 		entries: map[string]string{}, files: map[string]string{}, imports: map[string]bool{},
 		compiled: map[string]string{}, resolved: map[string]map[string]bool{},
@@ -202,7 +207,7 @@ func bundle(ctx context.Context, c compiler, env rewriter, appDir, outDir string
 	}
 	b, ok := c.(bundler)
 	loads := ok && b.Bundle(&options)
-	options.Plugins = []api.Plugin{appModules(ctx, c, loads, env, appDir, relEntries, made)}
+	options.Plugins = []api.Plugin{appModules(ctx, c, loads, env, appDir, locals, relEntries, made)}
 	result := api.Build(options)
 	if len(result.Errors) > 0 {
 		return nil, bundleError(appDir, result.Errors[0])
@@ -247,13 +252,16 @@ func bundle(ctx context.Context, c compiler, env rewriter, appDir, outDir string
 	return made, nil
 }
 
-// appModules resolves and loads the app's modules for esbuild, as the
-// browser would find them: by the exact file an import names. It notes in
-// made the packages they import, as importmap.WalkApp finds them, the files
-// of the app each module's imports resolve to, and the modules it rewrote, as
-// compiled. With loads, esbuild compiles the files that c would, as c would
-// (see bundler), but for those it may rewrite.
-func appModules(ctx context.Context, c compiler, loads bool, env rewriter, appDir string, entries []string, made *bundled) api.Plugin {
+// appModules resolves and loads the app's modules, and those of its local
+// packages, for esbuild, as the browser would find them: by the exact file
+// an import names. It notes in made the packages they import, as
+// importmap.WalkApp finds them, the files of the app each module's imports
+// resolve to, and the modules it rewrote, as compiled. With loads, esbuild
+// compiles the files that c would, as c would (see bundler), but for those
+// it may rewrite. A local package gives the bundle its modules only: its
+// style sheets reach the page through an app sheet's @import of them, and
+// its assets are not supported yet.
+func appModules(ctx context.Context, c compiler, loads bool, env rewriter, appDir string, locals []localpkg.Package, entries []string, made *bundled) api.Plugin {
 	var mu sync.Mutex
 	return api.Plugin{Name: "app", Setup: func(b api.PluginBuild) {
 		resolve := compat.Resolver(b, appDir)
@@ -277,13 +285,16 @@ func appModules(ctx context.Context, c compiler, loads bool, env rewriter, appDi
 				return api.OnResolveResult{}, nil
 			}
 			importer := args.Importer
-			if rel, err := filepath.Rel(appDir, importer); err == nil && filepath.IsLocal(rel) {
-				importer = filepath.ToSlash(rel)
+			_, _, fromLocal := localpkg.Holding(locals, importer)
+			if name, ok := compat.Name(appDir, locals, importer); ok {
+				importer = name
 			}
 			file, ok := resolve(args)
 			switch {
+			case !ok && fromLocal && (strings.HasPrefix(args.Path, "./") || strings.HasPrefix(args.Path, "../")):
+				return api.OnResolveResult{}, fmt.Errorf("%s %w", importer, compat.OutsidePackage(args.Path))
 			case !ok && (args.Path == "." || args.Path == ".." || strings.HasPrefix(args.Path, "./") || strings.HasPrefix(args.Path, "../")):
-				return api.OnResolveResult{}, fmt.Errorf("%s imports %q, which is not a file of the app", importer, args.Path)
+				return api.OnResolveResult{}, fmt.Errorf("%s %w", importer, outsideApp(appDir, locals, args))
 			case !ok && path.Ext(args.Path) == ".css" && len(args.With) == 0 && !strings.HasPrefix(args.Path, "/") && !strings.Contains(args.Path, ":"):
 				// A style sheet of a package, linked from index.html too.
 				if args.Kind == api.ResolveJSDynamicImport {
@@ -302,18 +313,20 @@ func appModules(ctx context.Context, c compiler, loads bool, env rewriter, appDi
 				return api.OnResolveResult{Path: args.Path, External: true}, nil
 			}
 			// As dev serves the app's modules: see compat.Rewrite.
-			rel, err := filepath.Rel(appDir, file)
-			if err != nil {
-				return api.OnResolveResult{}, err
-			}
-			rel, with := filepath.ToSlash(rel), len(args.With) > 0
+			rel, _ := compat.Name(appDir, locals, file) // resolve gives only those
+			_, toLocal := localpkg.File(locals, rel)
+			with := len(args.With) > 0
 			mu.Lock()
 			if made.resolved[importer] == nil {
 				made.resolved[importer] = map[string]bool{}
 			}
 			made.resolved[importer][rel] = true
 			mu.Unlock()
-			if !strings.HasPrefix(rel, "src/") {
+			if toLocal {
+				if err := compat.LocalImport(rel, with); err != nil {
+					return api.OnResolveResult{}, fmt.Errorf("%s imports %q, %w", importer, args.Path, err)
+				}
+			} else if !strings.HasPrefix(rel, "src/") {
 				return api.OnResolveResult{}, fmt.Errorf("%s imports %q, which is outside src: only what is under src is served", importer, args.Path)
 			}
 			if compat.IsTest(rel) {
@@ -359,9 +372,9 @@ func appModules(ctx context.Context, c compiler, loads bool, env rewriter, appDi
 			if err != nil {
 				return api.OnLoadResult{}, err
 			}
-			rel, err := filepath.Rel(appDir, args.Path)
-			if err != nil {
-				return api.OnLoadResult{}, err
+			rel, ok := compat.Name(appDir, locals, args.Path)
+			if !ok {
+				return api.OnLoadResult{}, fmt.Errorf("%s is not a file of the app", args.Path)
 			}
 			code, loader := string(source), api.LoaderJS
 			switch {
@@ -374,17 +387,20 @@ func appModules(ctx context.Context, c compiler, loads bool, env rewriter, appDi
 			}
 			compiled := code
 			if err == nil {
-				code, err = env.Module(filepath.ToSlash(rel), code)
+				code, err = env.Module(rel, code)
 			}
 			if err == nil {
-				files, patterns := reach.Module(builtName(filepath.ToSlash(rel)), code)
+				files, patterns := reach.Module(builtName(rel), code)
+				if _, local := localpkg.File(locals, rel); local && (len(files) > 0 || len(patterns) > 0) {
+					return api.OnLoadResult{}, fmt.Errorf("%s names a file by its URL: %w", rel, compat.ErrLocalAsset)
+				}
 				mu.Lock()
 				made.refs, made.patterns = append(made.refs, files...), append(made.patterns, patterns...)
 				mu.Unlock()
-				code, err = ownURL(code, builtName(filepath.ToSlash(rel)))
+				code, err = ownURL(code, builtName(rel))
 			}
 			if err != nil {
-				return api.OnLoadResult{}, fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
+				return api.OnLoadResult{}, fmt.Errorf("%s: %w", rel, err)
 			}
 			if code != compiled {
 				mu.Lock()
@@ -682,4 +698,18 @@ func (cc *cachedCompiler) keep() {
 		b.WriteString(entry + " " + strconv.Itoa(len(code)) + "\n" + code)
 	}
 	keep(cc.pack, []byte(b.String()))
+}
+
+// outsideApp is the error of an import by path, of args, that names no file
+// of the app: one that leaves the app names the fix, the package's name for
+// a file of a local package, and @/ for one below src.
+func outsideApp(appDir string, locals []localpkg.Package, args api.OnResolveArgs) error {
+	target := filepath.Join(args.ResolveDir, filepath.FromSlash(args.Path))
+	if rel, err := filepath.Rel(appDir, target); err == nil && filepath.IsLocal(rel) {
+		return fmt.Errorf("imports %q, which is not a file of the app", args.Path)
+	}
+	if p, _, ok := localpkg.Holding(locals, target); ok {
+		return fmt.Errorf("imports %q, which is outside the app: import the local package %s by its name, as %q", args.Path, p.Name, p.Name)
+	}
+	return fmt.Errorf(`imports %q, which is outside the app: import a local package by its name, declared in package.json as "file:", and a file of the app below src as "@/..."`, args.Path)
 }

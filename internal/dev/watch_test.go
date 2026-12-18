@@ -134,7 +134,7 @@ func TestSources_Run_Unreported(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			dir := testApp(t)
-			s := newSources(dir, os.DirFS(dir), slog.New(slog.DiscardHandler))
+			s := newSources(dir, nil, os.DirFS(dir), slog.New(slog.DiscardHandler))
 			require.NotNil(t, s.notify)
 			defer func() { assert.NoError(t, s.Close()) }()
 			if tt.silent {
@@ -264,7 +264,7 @@ func write(tb testing.TB, file, content string) {
 // returns the first source reported and how long after the edit it was.
 func watchFor(tb testing.TB, dir string, edit func()) (string, time.Duration) {
 	tb.Helper()
-	s := newSources(dir, os.DirFS(dir), slog.New(slog.DiscardHandler))
+	s := newSources(dir, nil, os.DirFS(dir), slog.New(slog.DiscardHandler))
 	require.NotNil(tb, s.notify)
 	defer func() { assert.NoError(tb, s.Close()) }()
 	return runFor(tb, s, edit)
@@ -342,7 +342,7 @@ func TestSources_ScanGlobs_Skips(t *testing.T) {
 	}
 	write(t, filepath.Join(dir, "docs", "a.md"), "# A\n")
 	write(t, filepath.Join(dir, "node_modules", "pkg", "b.md"), "# B\n")
-	s := newSources(dir, os.DirFS(dir), slog.New(slog.DiscardHandler))
+	s := newSources(dir, nil, os.DirFS(dir), slog.New(slog.DiscardHandler))
 	defer func() { assert.NoError(t, s.Close()) }()
 	s.globs = func() []string { return []string{"**/*.md"} } // a walk from the app's root
 

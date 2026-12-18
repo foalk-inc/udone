@@ -46,6 +46,9 @@ type Config struct {
 	// or empty for none.
 	JSXImportSource string
 	Plugins         []string // the app's, which may load one package in place of another
+	// Locals are the directories of the app's local packages, absolute with
+	// slashes: their modules import packages from PkgDir too.
+	Locals []string
 	// JSR maps the name the app imports each JSR package by, such as
 	// @qumo/moq, to the name of its package in PkgDir, @jsr/qumo__moq.
 	JSR map[string]string
@@ -178,10 +181,11 @@ func appOverlay(c Config, app, config string, include []string) (*overlay, error
 		return nil, err
 	}
 	return &overlay{
-		FS:   osvfs.FS(),
-		app:  app,
-		tree: filepath.ToSlash(c.PkgDir),
-		jsr:  c.JSR,
+		FS:     osvfs.FS(),
+		app:    app,
+		tree:   filepath.ToSlash(c.PkgDir),
+		locals: c.Locals,
+		jsr:    c.JSR,
 		files: map[string]string{
 			app + "/" + config:       tsconfig,
 			app + "/" + envTypesName: envTypes(c.Plugins),
@@ -385,7 +389,13 @@ func format(app string, diags []*ast.Diagnostic) []string {
 			continue
 		}
 		name := relAppPath(app, d.File().FileName())
-		if name == "node_modules" || strings.HasPrefix(name, "node_modules/") {
+		if name == d.File().FileName() {
+			// A local package's, beside the app.
+			if rel, err := filepath.Rel(filepath.FromSlash(app), filepath.FromSlash(name)); err == nil {
+				name = filepath.ToSlash(rel)
+			}
+		}
+		if name == "node_modules" || strings.HasPrefix(name, "node_modules/") || strings.Contains(name, "/node_modules/") {
 			continue
 		}
 		line, character := scanner.GetECMALineAndUTF16CharacterOfPosition(d.File(), d.Pos())

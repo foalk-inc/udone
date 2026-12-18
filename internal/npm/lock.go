@@ -419,12 +419,31 @@ var rangeForm = regexp.MustCompile(`^([\^~]?)(0|[1-9][0-9]{0,8})(?:\.(0|[1-9][0-
 // normalizeRange writes an npm range as deno_semver writes it in the lock,
 // "^1.0.0" as "1", for the forms rangeForm takes, or ok false for another.
 func normalizeRange(text string) (string, bool) {
-	if text == "" || text == "*" || text == "x" || text == "X" {
+	start, end, ok := rangeBounds(text)
+	switch {
+	case !ok:
+		return "", false
+	case end == anyVersion:
 		return "*", true
+	case end == version{}:
+		return start.String(), true // exactly this version
+	}
+	return printRange(start, end), true
+}
+
+// anyVersion is the end of the range "*", which every version is below.
+var anyVersion = version{^uint64(0), ^uint64(0), ^uint64(0)}
+
+// rangeBounds is the range text takes, for the forms rangeForm takes: the
+// versions from start up to end, not included; end is anyVersion for "*",
+// and zero for exactly start. ok is false for another form.
+func rangeBounds(text string) (start, end version, ok bool) {
+	if text == "" || text == "*" || text == "x" || text == "X" {
+		return version{}, anyVersion, true
 	}
 	m := rangeForm.FindStringSubmatch(text)
 	if m == nil {
-		return "", false
+		return version{}, version{}, false
 	}
 	op := m[1]
 	var parts []uint64
@@ -434,7 +453,7 @@ func normalizeRange(text string) (string, bool) {
 		}
 		n, err := strconv.ParseUint(p, 10, 64)
 		if err != nil {
-			return "", false
+			return version{}, version{}, false
 		}
 		parts = append(parts, n)
 	}
@@ -442,10 +461,9 @@ func normalizeRange(text string) (string, bool) {
 	// to leave to the resolver.
 	for _, p := range m[2+len(parts):] {
 		if p != "" && p != "x" && p != "X" && p != "*" {
-			return "", false
+			return version{}, version{}, false
 		}
 	}
-	var start, end version
 	switch len(parts) {
 	case 1:
 		start, end = version{parts[0], 0, 0}, version{parts[0] + 1, 0, 0}
@@ -460,7 +478,7 @@ func normalizeRange(text string) (string, bool) {
 		start = version{parts[0], parts[1], parts[2]}
 		switch {
 		case op == "":
-			return start.String(), true // exactly this version
+			// exactly this version
 		case op == "~":
 			end = version{parts[0], parts[1] + 1, 0}
 		case parts[0] > 0:
@@ -471,7 +489,41 @@ func normalizeRange(text string) (string, bool) {
 			end = version{0, 0, parts[2] + 1}
 		}
 	}
-	return printRange(start, end), true
+	return start, end, true
+}
+
+// InRange reports whether the version v, as "1.2.3", is in the range text,
+// as package.json writes one. ok is false for a range or a version that is
+// not of the common forms rangeForm takes, as one with a prerelease.
+func InRange(text, v string) (in, ok bool) {
+	start, end, ok := rangeBounds(text)
+	m := lockVersion.FindStringSubmatch(v)
+	if !ok || m == nil || m[4] != "" {
+		return false, false
+	}
+	var got version
+	for i, field := range []*uint64{&got.major, &got.minor, &got.patch} {
+		n, err := strconv.ParseUint(m[i+1], 10, 64)
+		if err != nil {
+			return false, false
+		}
+		*field = n
+	}
+	if end == (version{}) {
+		return got == start, true
+	}
+	return !got.less(start) && got.less(end), true
+}
+
+// less reports whether v comes before w.
+func (v version) less(w version) bool {
+	if v.major != w.major {
+		return v.major < w.major
+	}
+	if v.minor != w.minor {
+		return v.minor < w.minor
+	}
+	return v.patch < w.patch
 }
 
 // printRange writes the range from start up to end, not included, as

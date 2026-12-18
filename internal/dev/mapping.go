@@ -8,14 +8,15 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/tailwind"
 )
@@ -306,18 +307,20 @@ func covers(appDir string, made *importmap.Record, w *walked, name, code string)
 			return false
 		}
 	}
-	return present(appDir, w.files)
+	locals, err := localpkg.Read(appDir)
+	return err == nil && present(appDir, locals, w.files)
 }
 
-// present reports whether the files, relative to appDir, are all still
-// there, since the walk would fail at an import of one that is gone.
-func present(appDir string, files map[string]bool) bool {
+// present reports whether the files, named as compat.Name names them, are
+// all still there, since the walk would fail at an import of one that is
+// gone.
+func present(appDir string, locals []localpkg.Package, files map[string]bool) bool {
 	listed := map[string]map[string]bool{} // the names in each directory
 	for file := range files {
-		dir, base := path.Split(file)
+		dir, base := filepath.Split(compat.File(appDir, locals, file))
 		names, ok := listed[dir]
 		if !ok {
-			entries, err := os.ReadDir(filepath.Join(appDir, filepath.FromSlash(dir)))
+			entries, err := os.ReadDir(dir)
 			if err != nil {
 				return false
 			}

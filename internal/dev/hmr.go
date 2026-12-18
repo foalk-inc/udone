@@ -87,10 +87,10 @@ func quote(s string) string {
 	return string(b)
 }
 
-// watch reports what changes under src/, index.html and the env files to the
-// pages until ctx is done.
+// watch reports what changes under src/, in the local packages, index.html
+// and the env files to the pages until ctx is done.
 func (s *server) watch(ctx context.Context) {
-	src := newSources(s.dir, s.app, s.log)
+	src := newSources(s.dir, s.locals, s.app, s.log)
 	src.globs = s.globPatterns
 	defer func() {
 		if err := src.Close(); err != nil {
@@ -190,7 +190,7 @@ func (s *server) change(ctx context.Context, name string) (m message, code strin
 	case ext == ".css":
 		s.log.Info("hmr: css", "id", id)
 		return message{Type: "css", ID: id}, "", false
-	case (ext == ".js" || ext == ".mjs") && strings.HasPrefix(name, "src/"):
+	case (ext == ".js" || ext == ".mjs") && (strings.HasPrefix(name, "src/") || isLocal(name)):
 		if source, err := fs.ReadFile(s.app, name); err == nil {
 			code, read = string(source), true
 			if _, err := s.module(name, code); err != nil {

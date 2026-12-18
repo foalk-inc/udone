@@ -3,9 +3,12 @@ package compat
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+
+	"github.com/foalk-inc/udone/internal/localpkg"
 )
 
 // Tsconfig is the tsconfig.json esbuild is to take for the app at appDir,
@@ -22,9 +25,18 @@ func Tsconfig(appDir string) string {
 // lead, as tsconfig.json's paths: one that starts with / starts at the app's
 // root, as the browser takes it from the page, and one that starts with @/
 // starts at src, as shadcn/ui, Next.js and most apps an AI writes have it.
+// The names of the app's local packages, and their subpaths, lead to the
+// files they export. Local packages udone cannot read give none; whoever
+// reads them says what is wrong.
 func Paths(appDir string) map[string][]string {
 	root := filepath.ToSlash(appDir)
-	return map[string][]string{"/*": {root + "/*"}, "@/*": {root + "/src/*"}}
+	paths := map[string][]string{}
+	packages, _ := localpkg.Read(appDir)
+	for _, p := range packages {
+		maps.Copy(paths, p.Aliases)
+	}
+	maps.Copy(paths, map[string][]string{"/*": {root + "/*"}, "@/*": {root + "/src/*"}})
+	return paths
 }
 
 // experimentalDecorators matches the option turned on, once comments are out.

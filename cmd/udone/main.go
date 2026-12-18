@@ -39,7 +39,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -72,6 +74,7 @@ import (
 	"github.com/foalk-inc/udone/internal/ghpkg"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/jsx"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/offline"
 	"github.com/foalk-inc/udone/internal/prerender"
@@ -493,6 +496,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	h := wasm.New(ctx, binary, filepath.Join(cacheDir, "wazero"), log)
 	defer func() { err = errors.Join(err, h.Close(context.WithoutCancel(ctx))) }()
 	client := npm.NewClient(npm.Public, h, cfg.minAge, filepath.Join(cacheDir, "resolved"), log)
+	client.UseSolidCompiler(h.Production())
 
 	manifestPath := filepath.Join(appDir, "package.json")
 	content, err := os.ReadFile(manifestPath)
@@ -559,6 +563,11 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if locked == nil && len(declared.Reqs()) == 0 && (cfg.command == "check" || cfg.command == "env") && isPkg {
 		locked = []byte("{\n  \"version\": \"5\"\n}\n")
 	}
+	// Read here so that every command says what is wrong with them.
+	locals, err := localpkg.Read(appDir)
+	if err != nil {
+		return err
+	}
 	// From the plugins, which tidy leaves as they are.
 	runtime, err := importmap.Runtime(declared.Udone.Plugins)
 	if err != nil {
@@ -596,7 +605,18 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
+	if cfg.command == "tidy" {
+		for _, w := range tidy.OutsideRanges(locals, packages, declared.JSR()) {
+			fmt.Fprintln(os.Stderr, "warning: "+w)
+		}
+	}
 	lockID := importmap.LockID(newLock)
+	// Packages from git are compiled as they are unpacked, so their tree is
+	// named by what compiled them too.
+	treeID := lockID
+	if slices.ContainsFunc(packages, npm.IsGit) {
+		treeID = compiledTreeID(lockID, h.ID())
+	}
 	// Nil without the plugin, and for env and check, which compile no styles.
 	var pin *tailwind.Pin
 	if cfg.command != "env" && cfg.command != "check" {
@@ -620,7 +640,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	// appEnv fetches the app's packages, and web-features when withWebFeatures,
 	// and says what udonels needs to know of the app.
 	appEnv := func(ctx context.Context, withWebFeatures bool) (appenv.Env, error) {
-		pkgDir := treeDir(cacheDir, lockID)
+		pkgDir := treeDir(cacheDir, treeID)
 		if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 			return appenv.Env{}, err
 		}
@@ -631,6 +651,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		env := appenv.Env{
 			App: filepath.ToSlash(appDir), Packages: filepath.ToSlash(pkgDir), JSXImportSource: jsxSource,
 			Plugins: declared.Udone.Plugins, JSR: declared.JSR(),
+		}
+		for _, p := range locals {
+			env.Locals = append(env.Locals, filepath.ToSlash(p.Dir))
 		}
 		if withWebFeatures {
 			data, err := webFeatures(ctx, client, cacheDir)
@@ -684,7 +707,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		if err != nil {
 			return err
 		}
-		pkgDir := treeDir(cacheDir, lockID)
+		pkgDir := treeDir(cacheDir, treeID)
 		if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 			return err
 		}
@@ -734,7 +757,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 		// Every package from the cache, so that the page loads nothing from
 		// the CDN, and Tailwind reads the packages' style sheets.
-		pkgDir := treeDir(cacheDir, lockID)
+		pkgDir := treeDir(cacheDir, treeID)
 		if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 			return err
 		}
@@ -770,7 +793,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			Out: os.Stdout, Log: os.Stderr,
 		})
 	case "dev":
-		pkgDir := treeDir(cacheDir, lockID)
+		pkgDir := treeDir(cacheDir, treeID)
 		if cfg.offline || pin != nil || slices.ContainsFunc(packages, func(p npm.Package) bool { return npm.IsGit(p) || npm.OfJSR(p) }) {
 			// Not from -cdn, where the browser would go: from the cache. So
 			// too for Tailwind, which reads the packages' style sheets, for
@@ -833,7 +856,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	}
 
 	// Only tidy, and new through it, gets this far.
-	pkgDir := treeDir(cacheDir, lockID)
+	pkgDir := treeDir(cacheDir, treeID)
 	if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 		return err
 	}
@@ -1049,6 +1072,26 @@ func fileExists(name string) bool {
 // change never collides.
 func treeDir(cacheDir, lockID string) string {
 	return filepath.Join(cacheDir, "trees", lockID)
+}
+
+// compiledTreeID names the tree of a lock with packages compiled on unpack:
+// by the lock, the build of udone and the Solid compiler, by its module's ID.
+func compiledTreeID(lockID, solidID string) string {
+	build := version
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range info.Settings {
+			if s.Key == "vcs.revision" || s.Key == "vcs.modified" {
+				build += " " + s.Value
+			}
+		}
+		for _, dep := range info.Deps {
+			if dep.Path == "github.com/evanw/esbuild" {
+				build += " " + dep.Version + " " + dep.Sum
+			}
+		}
+	}
+	sum := sha256.Sum256([]byte(lockID + "\x00" + build + "\x00" + solidID))
+	return hex.EncodeToString(sum[:16])
 }
 
 func replace(name string, content []byte) error {
