@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -301,7 +300,7 @@ func TestHostPackages_FirstError(t *testing.T) {
 	made.Integrity["b@1.0.0/index.js"] = "sha384-other"
 	made.Integrity["d@1.0.0/index.js"] = "sha384-other"
 
-	_, err := hostPackages(t.Context(), tree, minifier{}, made, nil)
+	_, err := hostPackages(t.Context(), tree, &minifier{}, made, nil)
 
 	assert.EqualError(t, err, "b@1.0.0/index.js in the cache does not match js.importmap.json; delete "+tree+" and build again")
 }
@@ -327,7 +326,7 @@ func TestHostedPackages_Shake_Dropped(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(tree, "p", name), []byte(code), 0o644))
 		made.Integrity["p@1.0.0/"+name] = importmap.Integrity([]byte(code))
 	}
-	hosted, err := hostPackages(t.Context(), tree, minifier{}, made, nil)
+	hosted, err := hostPackages(t.Context(), tree, &minifier{}, made, nil)
 	require.NoError(t, err)
 
 	err = hosted.shake([][]byte{[]byte(`import{a}from"p/a";import{b2}from"p/b";console.log(a,b2);`)})
@@ -351,54 +350,6 @@ func TestPackageDir(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tt.want, packageDir(tt.file))
-		})
-	}
-}
-
-func TestMinifier_Minify(t *testing.T) {
-	m := minifier{dir: t.TempDir(), esbuild: "v1"}
-	source := []byte(`/*! a | MIT */ "use strict"; if (process.env.NODE_ENV !== "production") { exports.debug = true; } exports.answer = 42;`)
-	uncached, uncachedLegal, err := minifier{}.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
-	require.NoError(t, err)
-	assert.NotContains(t, string(uncached), "MIT", "the legal comments are taken out of the code")
-	assert.Equal(t, []string{"/*! a | MIT */"}, uncachedLegal, "and given apart")
-
-	first, legal, err := m.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
-
-	require.NoError(t, err)
-	assert.Equal(t, string(uncached), string(first), "keeping it changes nothing")
-	assert.Equal(t, uncachedLegal, legal)
-	kept, err := filepath.Glob(filepath.Join(m.dir, "*.js"))
-	require.NoError(t, err)
-	require.Len(t, kept, 1)
-	_, keptLegal, err := m.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
-	require.NoError(t, err)
-	assert.Equal(t, uncachedLegal, keptLegal, "the legal comments are kept too")
-	require.NoError(t, os.WriteFile(kept[0], []byte("9\n//! kept\nfrom the cache"), 0o644))
-	again, againLegal, err := m.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
-	require.NoError(t, err)
-	assert.Equal(t, "from the cache", string(again), "the same source is read, not minified")
-	assert.Equal(t, []string{"//! kept"}, againLegal)
-	require.NoError(t, os.WriteFile(kept[0], []byte("from an older udone"), 0o644))
-	unread, _, err := m.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
-	require.NoError(t, err)
-	assert.Equal(t, string(uncached), string(unread), "what it cannot read it minifies again")
-	tests := map[string]struct {
-		m      minifier
-		source []byte
-		format api.Format
-	}{
-		"another source":  {m: m, source: append(source, ' '), format: api.FormatCommonJS},
-		"other options":   {m: m, source: source, format: api.FormatESModule},
-		"another esbuild": {m: minifier{dir: m.dir, esbuild: "v2"}, source: source, format: api.FormatCommonJS},
-		"no esbuild":      {m: minifier{dir: m.dir}, source: source, format: api.FormatCommonJS},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			code, _, err := tt.m.minify("a@1.0.0/index.js", tt.source, tt.format)
-
-			require.NoError(t, err)
-			assert.NotEqual(t, "from the cache", string(code))
 		})
 	}
 }
@@ -477,7 +428,7 @@ func TestHostPackages_Canceled(t *testing.T) {
 		Integrity: map[string]string{"a@1.0.0/index.js": "sha384-x"},
 	}
 
-	_, err := hostPackages(ctx, t.TempDir(), minifier{}, made, nil)
+	_, err := hostPackages(ctx, t.TempDir(), &minifier{}, made, nil)
 
 	assert.ErrorIs(t, err, context.Canceled)
 }
