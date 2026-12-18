@@ -38,6 +38,13 @@ func (c *Client) Fetch(ctx context.Context, cacheDir, pkgDir string, packages []
 		}
 		seen[p.Name] = p.ID
 	}
+	for _, a := range packages {
+		for _, b := range packages {
+			if strings.HasPrefix(a.Name, b.Name+"/") {
+				return fmt.Errorf("package path conflict: %s and %s cannot share a parent directory", b.ID, a.ID)
+			}
+		}
+	}
 	if _, err := os.Stat(pkgDir); err == nil {
 		return nil
 	}
@@ -54,6 +61,16 @@ func (c *Client) Fetch(ctx context.Context, cacheDir, pkgDir string, packages []
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	for _, p := range packages {
+		if IsGit(p) {
+			if p.Name == "." || !filepath.IsLocal(p.Name) {
+				return fmt.Errorf("unsafe package name %q", p.Name)
+			}
+			if err := c.fetchGit(ctx, cacheDir, filepath.Join(tmp, filepath.FromSlash(p.Name)), p); err != nil {
+				return err
+			}
+			c.log.Debug("fetched", "package", p.ID)
+			continue
+		}
 		body, err := c.tarball(ctx, tarballDir, p)
 		if err != nil {
 			return err
@@ -144,12 +161,16 @@ func (c *Client) tarball(ctx context.Context, dir string, p Package) ([]byte, er
 		return body, nil
 	}
 	body, err := c.get(ctx, p.Dist.Tarball, "application/octet-stream")
+	var status statusError
+	if errors.As(err, &status) && (status == http.StatusNotFound || status == http.StatusGone) {
+		return nil, rebuilt(p, err)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if sum := sha512.Sum512(body); sum != [sha512.Size]byte(want) {
-		return nil, fmt.Errorf("%s: integrity mismatch: got sha512-%s, want %q",
-			p.ID, base64.StdEncoding.EncodeToString(sum[:]), p.Dist.Integrity)
+		return nil, rebuilt(p, fmt.Errorf("%s: integrity mismatch: got sha512-%s, want %q",
+			p.ID, base64.StdEncoding.EncodeToString(sum[:]), p.Dist.Integrity))
 	}
 	f, err := os.CreateTemp(dir, ".tgz-*")
 	if err != nil {
@@ -237,4 +258,15 @@ func Files(tree fs.FS, packages []Package) http.Handler {
 		}
 		http.NotFound(w, r)
 	})
+}
+
+// rebuilt adds to err, of the tarball js.lock names for p, how to lock the one
+// JSR's registry serves now. npm.jsr.io builds its tarballs from what was
+// published to JSR, and may build a version's again, at another URL; nothing
+// promises that it keeps serving the old one, with the same content.
+func rebuilt(p Package, err error) error {
+	if !OfJSR(p) {
+		return err
+	}
+	return fmt.Errorf("%w (npm.jsr.io may have rebuilt the tarball that js.lock names; run udone tidy -u to lock the one it serves now)", err)
 }

@@ -212,14 +212,18 @@ func (d *Data) Lookup(key string) (Status, bool) {
 // for "api.Document.startViewTransition", "ResizeObserver()" for its
 // constructor, "api.ResizeObserver.ResizeObserver", "display: grid" for
 // "css.properties.display.grid", "color-mix()" for
-// "css.types.color.color-mix", or <script type="importmap"> for
-// "html.elements.script.type.importmap".
+// "css.types.color.color-mix", <script type="importmap"> for
+// "html.elements.script.type.importmap", or with { type: "json" } for
+// "javascript.statements.import.import_attributes.type_json".
 func Name(key string) string {
 	switch {
 	case strings.HasPrefix(key, "css."):
 		return cssName(key)
 	case strings.HasPrefix(key, "html."):
 		return htmlName(key)
+	}
+	if typ, ok := strings.CutPrefix(key, "javascript.statements.import.import_attributes.type_"); ok {
+		return `with { type: "` + typ + `" }`
 	}
 	name := strings.TrimPrefix(strings.TrimPrefix(key, "api."), "javascript.builtins.")
 	if owner, member, ok := strings.Cut(name, "."); ok && owner == member {
@@ -415,6 +419,12 @@ type Use struct {
 	// By is what needs the feature when no file uses it, such as "the
 	// tailwind plugin", in place of File, Line and Col.
 	By string
+	// Guarded reports whether the app tests that the browser has the
+	// feature before it uses it, as inside @supports (display: grid) or
+	// if (document.startViewTransition): a browser without it skips the
+	// use, so it counts neither toward the browsers that run the app nor
+	// against a Baseline.
+	Guarded bool
 	Status
 }
 
@@ -445,7 +455,7 @@ func (d *Data) Needs(by string, keys ...string) ([]Use, error) {
 func (d *Data) Violations(t Target, uses []Use) []string {
 	var lines []string
 	for _, u := range uses {
-		if t.Allows(u.Status) || finish(u.Key) {
+		if t.Allows(u.Status) || u.Guarded || finish(u.Key) {
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("%s: %s is %s, beyond the baseline of %s: %s",
@@ -527,7 +537,7 @@ func (d *Data) Requirements(uses []Use) ([]Requirement, error) {
 		r := Requirement{Browser: b}
 		var newest []int
 		for i, u := range uses {
-			if finish(u.Key) {
+			if u.Guarded || finish(u.Key) {
 				continue
 			}
 			v, ok := u.Support[b.ID]

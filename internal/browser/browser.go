@@ -157,6 +157,10 @@ func (b *Browser) Version(ctx context.Context) (string, error) {
 	return version.Product, err
 }
 
+// ErrNotLoaded is the error of Open when the browser could not load the
+// page at all, as net::ERR_CONNECTION_REFUSED says.
+var ErrNotLoaded = errors.New("the browser could not load the page")
+
 // Page is a page that Open opened.
 type Page struct {
 	b       *Browser
@@ -215,7 +219,7 @@ func (b *Browser) Open(ctx context.Context, url, script string, listen func(meth
 		err = b.cdp.callIn(ctx, attached.SessionID, "Page.navigate", map[string]any{"url": url}, &navigated)
 	}
 	if err == nil && navigated.ErrorText != "" {
-		err = errors.New("the browser could not load the page: " + navigated.ErrorText)
+		err = fmt.Errorf("%w: %s", ErrNotLoaded, navigated.ErrorText)
 	}
 	if err != nil {
 		return nil, errors.Join(err, dispose())
@@ -225,6 +229,12 @@ func (b *Browser) Open(ctx context.Context, url, script string, listen func(meth
 
 // Close closes the page and its browser context.
 func (p *Page) Close() error { return p.close() }
+
+// Call sends the DevTools command method with params to the page, and
+// decodes its result into result, which may be nil.
+func (p *Page) Call(ctx context.Context, method string, params, result any) error {
+	return p.b.cdp.callIn(ctx, p.session, method, params, result)
+}
 
 // Eval evaluates the JavaScript expression expr in the page, awaiting it if
 // it is a promise, and decodes its value, as JSON, into result. An

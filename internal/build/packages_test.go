@@ -272,21 +272,32 @@ func TestPackageDir(t *testing.T) {
 
 func TestMinifier_Minify(t *testing.T) {
 	m := minifier{dir: t.TempDir(), esbuild: "v1"}
-	source := []byte(`"use strict"; if (process.env.NODE_ENV !== "production") { exports.debug = true; } exports.answer = 42;`)
-	uncached, err := minifier{}.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
+	source := []byte(`/*! a | MIT */ "use strict"; if (process.env.NODE_ENV !== "production") { exports.debug = true; } exports.answer = 42;`)
+	uncached, uncachedLegal, err := minifier{}.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
 	require.NoError(t, err)
+	assert.NotContains(t, string(uncached), "MIT", "the legal comments are taken out of the code")
+	assert.Equal(t, []string{"/*! a | MIT */"}, uncachedLegal, "and given apart")
 
-	first, err := m.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
+	first, legal, err := m.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
 
 	require.NoError(t, err)
 	assert.Equal(t, string(uncached), string(first), "keeping it changes nothing")
+	assert.Equal(t, uncachedLegal, legal)
 	kept, err := filepath.Glob(filepath.Join(m.dir, "*.js"))
 	require.NoError(t, err)
 	require.Len(t, kept, 1)
-	require.NoError(t, os.WriteFile(kept[0], []byte("from the cache"), 0o644))
-	again, err := m.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
+	_, keptLegal, err := m.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
+	require.NoError(t, err)
+	assert.Equal(t, uncachedLegal, keptLegal, "the legal comments are kept too")
+	require.NoError(t, os.WriteFile(kept[0], []byte("9\n//! kept\nfrom the cache"), 0o644))
+	again, againLegal, err := m.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
 	require.NoError(t, err)
 	assert.Equal(t, "from the cache", string(again), "the same source is read, not minified")
+	assert.Equal(t, []string{"//! kept"}, againLegal)
+	require.NoError(t, os.WriteFile(kept[0], []byte("from an older udone"), 0o644))
+	unread, _, err := m.minify("a@1.0.0/index.js", source, api.FormatCommonJS)
+	require.NoError(t, err)
+	assert.Equal(t, string(uncached), string(unread), "what it cannot read it minifies again")
 	tests := map[string]struct {
 		m      minifier
 		source []byte
@@ -299,10 +310,50 @@ func TestMinifier_Minify(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			code, err := tt.m.minify("a@1.0.0/index.js", tt.source, tt.format)
+			code, _, err := tt.m.minify("a@1.0.0/index.js", tt.source, tt.format)
 
 			require.NoError(t, err)
 			assert.NotEqual(t, "from the cache", string(code))
+		})
+	}
+}
+
+func TestLegalComments(t *testing.T) {
+	tests := map[string]struct {
+		text string
+		want []string
+	}{
+		"none":            {text: "", want: nil},
+		"a block":         {text: "/*! a */\n", want: []string{"/*! a */"}},
+		"a line":          {text: "//! a\n", want: []string{"//! a"}},
+		"lines in blocks": {text: "/**\n * @license a\n * // b\n */\n//! c\n/*! d */\n", want: []string{"/**\n * @license a\n * // b\n */", "//! c", "/*! d */"}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, legalComments([]byte(tt.text)))
+		})
+	}
+}
+
+func TestLicenses(t *testing.T) {
+	tests := map[string]struct {
+		legal map[string][]string
+		want  string
+	}{
+		"none": {legal: map[string][]string{"a@1.0.0": nil}, want: ""},
+		"by package, in order, each once": {
+			legal: map[string][]string{
+				"b@2.0.0":    {"/*! b */"},
+				"a@1.0.0":    {"/*! a2 */", "/*! a1 */", "/*! a2 */"},
+				"@s/c@3.0.0": {"//! c"},
+				"d@1.0.0":    nil,
+			},
+			want: "@s/c@3.0.0:\n\n//! c\n\na@1.0.0:\n\n/*! a2 */\n\n/*! a1 */\n\nb@2.0.0:\n\n/*! b */\n",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, string(licenses(tt.legal)))
 		})
 	}
 }

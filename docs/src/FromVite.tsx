@@ -14,7 +14,7 @@ export default function FromVite() {
         <code>import.meta.env</code> with the <code>vite-env</code> plugin. Moving one takes a few
         steps, and udone says each one when it is missing.
       </p>
-      <p data-since="0.5.1">
+      <p data-since="0.6.0">
         A Solid app must be on Solid 2 first, with <code>solid-js</code> 2 and{" "}
         <code>@solidjs/web</code>: udone compiles Solid with Solid's own 2.0 compiler, whose code
         needs Solid 2's runtime, and Solid 1 has no compiler that runs without Node. With{" "}

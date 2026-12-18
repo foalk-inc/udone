@@ -41,6 +41,11 @@ export default function Playground() {
         <code>Sandpack</code>, and StackBlitz <code>WebContainer</code>. Each bar shows the median
         of {playground.runs} cold/warm runs and {playground.runs * playground.edits} live edits.
       </p>
+      <p data-since="0.6.0">
+        An edit updates the preview in place, as <code>udone dev</code> does, so components keep
+        their state. Where <code>udone dev</code> would reload the page, such as an edit of{" "}
+        <code>index.html</code>, the preview loads anew.
+      </p>
 
       <div class="chart-grid">
         <BarChart

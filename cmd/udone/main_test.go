@@ -103,6 +103,24 @@ func TestParse(t *testing.T) {
 			args: []string{"check", "my-app"},
 			want: config{command: "check", app: "my-app", cache: "/cache", minAge: 24 * time.Hour},
 		},
+		"test, its own flags and the common ones": {
+			args: []string{"test", "-run", "^adds$", "-timeout", "5s", "-parallel", "2", "-v", "my-app"},
+			want: config{command: "test", app: "my-app", cache: "/cache", minAge: 24 * time.Hour, run: "^adds$", timeout: 5 * time.Second, parallel: 2, verbose: true},
+		},
+		"shot of the app here": {
+			args: []string{"shot"},
+			want: config{command: "shot", app: ".", cache: "/cache", minAge: 24 * time.Hour, shot: shotConfig{routes: []string{"/"}, width: 1280, height: 800, scale: 2}},
+		},
+		"shot of routes of an app": {
+			args: []string{"shot", "-width", "375", "-dark", "-build", "-o", "shots", "my-app", "/", "/milestones"},
+			want: config{
+				command: "shot", app: "my-app", cache: "/cache", minAge: 24 * time.Hour,
+				shot: shotConfig{routes: []string{"/", "/milestones"}, out: "shots", width: 375, height: 800, scale: 2, dark: true, build: true},
+			},
+		},
+		"shot, not a route":         {args: []string{"shot", "/", "milestones"}, wantErr: `"milestones" is not a route`},
+		"shot at no width":          {args: []string{"shot", "-width", "0", "/"}, wantErr: "-width and -height must be above 0"},
+		"shot at no scale":          {args: []string{"shot", "-scale", "0", "/"}, wantErr: "-scale must be above 0"},
 		"check with a bad baseline": {args: []string{"check", "-baseline", "wide", "app"}, wantErr: `not "wide"`},
 		"new without a directory":   {args: []string{"new"}, wantErr: "usage: udone new"},
 		"flag after the directory":  {args: []string{"build", "my-app", "-out", "x"}, wantErr: "flags before it"},
@@ -134,7 +152,8 @@ func TestUsage(t *testing.T) {
 		heading  string
 		commands []string
 	}{
-		{"The app:", []string{"new", "dev", "build", "check"}},
+		{"The app:", []string{"new", "dev", "build", "check", "test"}},
+		{"Look and run:", []string{"shot"}},
 		{"Packages:", []string{"tidy"}},
 		{"udone itself:", []string{"upgrade", "version"}},
 		{"For editors and tools:", []string{"env"}},

@@ -22,6 +22,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/foalk-inc/udone/internal/compat"
+	"github.com/foalk-inc/udone/internal/hot"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/reach"
@@ -62,6 +63,8 @@ type Options struct {
 	// changes. Nil checks nothing.
 	Check func(ctx context.Context) (Checked, error)
 	Out   io.Writer // for what Check finds
+	// Tests, when not nil, make this the server of udone test.
+	Tests *Tests
 }
 
 // Checked is what Options.Check found in the app.
@@ -79,6 +82,7 @@ type server struct {
 	imports *mapping
 	prefix  string // where the package files are, as the import map has them
 	clients *hub
+	tests   *Tests        // nil but for udone test
 	refresh bool          // the react-refresh plugin is on
 	checks  chan struct{} // asks for Check; one waiting request stands for any number
 	log     *slog.Logger
@@ -120,18 +124,28 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	for _, r := range proxy {
 		o.Log.Info("proxy", "prefix", r.prefix, "to", r.origin)
 	}
+	c := o.Compiler
+	if o.Tests != nil {
+		c = newCompileOnce(ctx, c)
+	}
 	imports := &mapping{
-		c: o.Compiler, production: o.Production, fetcher: o.Fetcher, appDir: o.AppDir, cacheDir: o.CacheDir, pkgDir: o.PkgDir,
+		c: c, production: o.Production, fetcher: o.Fetcher, appDir: o.AppDir, cacheDir: o.CacheDir, pkgDir: o.PkgDir,
 		lockID: o.LockID, packages: o.Packages, declared: o.Declared, tailwind: o.Tailwind, log: o.Log,
 		nonce: rand.Text()[:8],
 	}
-	if err := imports.load(); err != nil {
-		return err
-	}
-	if updated, err := imports.refresh(ctx); err != nil {
-		return err
-	} else if !updated {
-		imports.warn() // refresh warns about a record it makes
+	if o.Tests != nil {
+		if err := imports.forTests(ctx, o.Tests); err != nil {
+			return err
+		}
+	} else {
+		if err := imports.load(); err != nil {
+			return err
+		}
+		if updated, err := imports.refresh(ctx); err != nil {
+			return err
+		} else if !updated {
+			imports.warn() // refresh warns about a record it makes
+		}
 	}
 	prefix, local := o.CDN, false
 	if o.PkgDir != "" {
@@ -149,11 +163,12 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	}
 	defer func() { err = errors.Join(err, appRoot.Close()) }()
 	s := &server{
-		c: o.Compiler, dir: o.AppDir, app: appRoot.FS(), imports: imports, prefix: prefix,
+		c: c, dir: o.AppDir, app: appRoot.FS(), imports: imports, prefix: prefix,
 		plugins: o.Declared.Udone.Plugins,
 		clients: &hub{log: o.Log, conns: map[*websocket.Conn]bool{}}, log: o.Log,
 		refresh: slices.Contains(o.Declared.Udone.Plugins, importmap.ReactRefreshPlugin),
 		checks:  make(chan struct{}, 1),
+		tests:   o.Tests,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("GET /@udone/ws", s.clients)
@@ -247,6 +262,9 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 		page(w, r)
 	})
 	mux.HandleFunc("GET /src/", s.source)
+	if o.Tests != nil {
+		s.handleTests(mux, o.Tests, prefix)
+	}
 
 	o.Log.Info("ready", "url", "http://"+ln.Addr().String()+"/")
 	g, ctx := errgroup.WithContext(ctx)
@@ -271,15 +289,24 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 				route.proxy.ServeHTTP(w, r)
 				return
 			}
+			if o.Tests != nil {
+				// A module that fails fails its test file with no more said
+				// in the page than that it did not load.
+				f := &failures{ResponseWriter: w, log: o.Log, path: r.URL.Path}
+				defer f.abandoned(ctx, r, time.Now())
+				w = f
+			}
 			mux.ServeHTTP(w, r)
 		}),
 		BaseContext:       func(net.Listener) context.Context { return ctx }, // ends HMR connections too
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	g.Go(func() error {
-		s.watch(ctx)
-		return nil
-	})
+	if o.Tests == nil { // the tests run once, on the app as it is
+		g.Go(func() error {
+			s.watch(ctx)
+			return nil
+		})
+	}
 	if o.Check != nil {
 		ask(s.checks)
 		g.Go(func() error {
@@ -295,6 +322,9 @@ func Serve(ctx context.Context, ln net.Listener, o Options) (err error) {
 	})
 	g.Go(func() error {
 		serving = true
+		if o.Tests != nil && o.Tests.Ready != nil {
+			o.Tests.Ready() // the listener holds what comes meanwhile
+		}
 		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
@@ -452,7 +482,7 @@ func (s *server) page(prefix string) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "no-cache")
 		tag := head
 		if s.refresh {
-			tag += "<script>" + refreshJS + "</script>"
+			tag += "<script>" + hot.Refresh + "</script>"
 		}
 		tag += `<script type="module" src="/@udone/client"></script>`
 		_, _ = io.WriteString(w, strings.Replace(string(page), "<!-- importmap -->", tag, 1)) // not actionable: the page has gone
@@ -482,7 +512,7 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "import "+quote("/"+name)+" with its file name, extension included", http.StatusNotFound)
 		return
 	}
-	if compat.IsTest(name) {
+	if compat.IsTest(name) && !s.servesTest(name) {
 		http.Error(w, quote("/"+name)+" is a test: tests are not part of the app", http.StatusNotFound)
 		return
 	}
@@ -552,14 +582,26 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		code, err = s.module(name, code)
 	}
+	if r.Context().Err() != nil {
+		return // the page gave up on it
+	}
 	if err != nil {
 		s.log.Error("module", "file", name, "err", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	s.note(name, code)
+	if s.tests == nil { // a test is not hot
+		code = hot.WithContext("/@udone/client", "/"+name, code)
+	} else {
+		var err error
+		if code, err = wrapWorkerPrelude(code, r.URL.Query()); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-	_, _ = io.WriteString(w, withHotContext("/"+name, code)) // not actionable: the page has gone
+	_, _ = io.WriteString(w, code) // not actionable: the page has gone
 }
 
 // named is what a module names, as reach.Module finds it.
@@ -660,7 +702,7 @@ func (s *server) module(name, code string) (string, error) {
 
 func (s *server) env() (viteenv.Env, error) {
 	var stamps [4]envStamp
-	for i, name := range []string{".env", ".env.local", ".env.development", ".env.development.local"} {
+	for i, name := range viteenv.Files("development") {
 		if info, err := fs.Stat(s.app, name); err == nil && !info.IsDir() {
 			stamps[i] = envStamp{exists: true, mod: info.ModTime(), size: info.Size()}
 		}

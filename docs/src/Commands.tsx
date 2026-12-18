@@ -6,6 +6,8 @@ const usage = `udone new [flags] DIR
 udone dev [flags] [DIR]
 udone build [flags] [DIR]
 udone check [flags] [DIR]
+udone test [flags] [DIR]
+udone shot [flags] [DIR] [ROUTE...]
 udone env [flags] [DIR]
 udone tidy [flags] [DIR]
 udone version`;
@@ -50,6 +52,18 @@ const commands: readonly Command[] = [
     since: "0.5.0",
   },
   {
+    name: "test",
+    body:
+      'Runs the app\'s tests in a real browser, headless: the files below src named as a_test.ts, a.test.tsx or a.spec.ts. A test imports its API, import { test } from "udone:test", whose test takes what Deno.test takes: test(name, fn), test({ name, fn, ignore, only }), and t.step(name, fn) inside, all of them async if need be; so a Deno test moves by replacing Deno.test( with test( and adding the import. Assertions are the app\'s own, such as @std/assert. The tests and what they import are compiled and served as dev serves the app, so they run on the DOM, AudioContext, fetch and the rest of the browser as the page has them. Each file runs in a page of its own, with storage of its own, up to four at once. It prints how the tests went as go test does, ok or FAIL for each file and the tests that failed with their stacks and what they logged, and exits with 1 when one failed. The browser is chrome-headless-shell from Chrome for Testing, at a version udone pins with the SHA-256 of each platform\'s build: the first run downloads it, about 130 MB, checks it and keeps it in the cache, and -offline uses that one. udone starts it with a profile of its own, in English, and stops it and removes the profile when it ends, also on Ctrl-C. The one setting UDONE_BROWSER, the DevTools endpoint of a running Chromium (http://host:port or ws://…), runs the tests there instead, with the flags it was started with. See Testing. A test fails as in deno test when it throws anything, null too, or ends before a step it did not await; once a file\'s tests have ended, it waits for the timers they started, but for those of a test with sanitizeOps: false, so that one that throws fails it. A test file that imports what js.lock does not have fails alone, saying so; a module the tests import that does, such as a helper, stops the run, named. Needs js.lock, as dev does. For now it reads no files: a test that needs the file system stays with deno test.',
+    since: "0.6.0",
+  },
+  {
+    name: "shot",
+    body:
+      "Writes a PNG of each route it is given, such as / or /milestones (/ when none is), as a headless browser shows the page: the browser udone test drives, chrome-headless-shell or the one UDONE_BROWSER names. The app is served as dev serves it, or with -build as a static host serves dist, so a route with no file of its own gets index.html, as on the host; one the server answers with an error, such as 404, fails. Each page loads at a viewport of 1280 by 800 (-width, -height), at device scale 2 (-scale), in the light color scheme or with -dark the dark one, and is shot once it has gone 500 ms with no requests and its fonts have loaded, from top to bottom however tall. A route's shot is named after it, / as index.png, /milestones as milestones.png and /docs/a as docs/a.png, in the app's directory or the one -o names; -o a.png names the file of a single route. Requests that failed in the browser are printed. Several routes run in one browser, each in a page with storage of its own. In Git Bash, which rewrites arguments that start with /, set MSYS_NO_PATHCONV=1.",
+    since: "0.6.0",
+  },
+  {
     name: "env",
     body:
       "Prints the app as udonels takes it, as JSON: where its packages are in the cache, the package that gives its JSX its types, and its plugins. It fetches the packages first. udonels asks for it when it runs by itself; udone check and dev hand it over. -web-features fetches web-features too.",
@@ -67,7 +81,7 @@ const commands: readonly Command[] = [
   {
     name: "build",
     body:
-      "Writes the app as static files for any host and base path. TSX, TS and JSX under src are compiled to .js, and the app's own modules are bundled into one file per page. Packages stay imports of that file, so they run before any of the app's modules, and a package only an import() needs loads with the page. Before 0.5.0 the other files are copied, except package.json, js.lock, js.importmap.json, tsconfig.json, node_modules, dist and dotfiles; from 0.5.0 the output holds only what the page refers to and the files asked for by a fixed URL, as What goes into the output says, and never vite.config.*, other package managers' lockfiles such as package-lock.json, or the tests below src, such as a_test.ts, a.test.tsx and a.spec.ts. An -out inside the app, such as the default, is emptied first; one outside it is written over. The output is for production: no dev checks and no hot module code, with the compiled TSX and the CSS under src minified. index.html declares the modules the page always loads with modulepreload, so the browser need not find them one import at a time: the packages' with their hashes. Packages load through the recorded import map, using their production files, and are never bundled with the app: one file per package file, and from 0.5.0 one module for the files that only one entry of a package reaches (see What udone does). build writes them into the output below udone/npm/ (@udone/npm/ before 0.5.0), minified with their license comments kept, so the page loads them from its own host and nothing from a third party: each file must match its recorded hash before it is minified, and the page checks it against the hash of the file as written. With the commonjs plugin, build also makes each CommonJS file an ES module, so the page needs no loader, and leaves out the files that only pass on another file's exports once NODE_ENV is production, such as react/index.js. build fetches the package files into the cache if they are not there yet. Reads js.lock and js.importmap.json and fails if they are out of date; never rewrites them. From 0.5.0, with the prerender experiment, build also writes each page's first render into its HTML, rendered in a headless browser: see Experiments.",
+      "Writes the app as static files for any host and base path. TSX, TS and JSX under src are compiled to .js, and the app's own modules are bundled into one file per page. Packages stay imports of that file, so they run before any of the app's modules, and a package only an import() needs loads with the page. Before 0.5.0 the other files are copied, except package.json, js.lock, js.importmap.json, tsconfig.json, node_modules, dist and dotfiles; from 0.5.0 the output holds only what the page refers to and the files asked for by a fixed URL, as What goes into the output says, and never vite.config.*, other package managers' lockfiles such as package-lock.json, or the tests below src, such as a_test.ts, a.test.tsx and a.spec.ts. An -out inside the app, such as the default, is emptied first; one outside it is written over. The output is for production: no dev checks and no hot module code, with the compiled TSX and the CSS under src minified. index.html declares the modules the page always loads with modulepreload, so the browser need not find them one import at a time: the packages' with their hashes. Packages load through the recorded import map, using their production files, and are never bundled with the app: one file per package file, and from 0.5.0 one module for the files that only one entry of a package reaches (see What udone does). build writes them into the output below udone/npm/ (@udone/npm/ before 0.5.0), minified, with their license comments kept in each file before 0.6.0 and from 0.6.0 gathered in udone/licenses.txt instead (see What goes into the output), so the page loads them from its own host and nothing from a third party: each file must match its recorded hash before it is minified, and the page checks it against the hash of the file as written. With the commonjs plugin, build also makes each CommonJS file an ES module, so the page needs no loader, and leaves out the files that only pass on another file's exports once NODE_ENV is production, such as react/index.js. build fetches the package files into the cache if they are not there yet. Reads js.lock and js.importmap.json and fails if they are out of date; never rewrites them. From 0.5.0, with the prerender experiment, build also writes each page's first render into its HTML, rendered in a headless browser: see Experiments.",
   },
 ];
 
@@ -114,6 +128,64 @@ const flags = [
     since: "0.5.0",
   },
   {
+    name: "-run",
+    value: "regexp",
+    body:
+      "test only: run only the tests whose names match this regular expression, in the syntax Go and JavaScript share. One the browser does not read, such as (?i)a, fails each file, saying so.",
+    since: "0.6.0",
+  },
+  {
+    name: "-timeout",
+    value: "duration",
+    body: "test only: fail a test file whose tests have not all ended in this time. Default: 1m. 0: no limit.",
+    since: "0.6.0",
+  },
+  {
+    name: "-parallel",
+    value: "n",
+    body: "test only: how many test files run at once, each in a page of its own. Default: up to 4.",
+    since: "0.6.0",
+  },
+  {
+    name: "-o",
+    value: "path",
+    body: "shot only: the directory the shots go to, or, for one route, a file ending in .png. Default: DIR.",
+    since: "0.6.0",
+  },
+  {
+    name: "-width",
+    value: "n",
+    body: "shot only: the viewport's width in CSS pixels, as a phone's 375. Default: 1280.",
+    since: "0.6.0",
+  },
+  {
+    name: "-height",
+    value: "n",
+    body:
+      "shot only: the viewport's height in CSS pixels, which 100vh and the like see; the shot still covers the full page. Default: 800.",
+    since: "0.6.0",
+  },
+  {
+    name: "-scale",
+    value: "n",
+    body:
+      "shot only: the device's pixel ratio, so a shot is this many times its CSS pixels across. Default: 2.",
+    since: "0.6.0",
+  },
+  {
+    name: "-dark",
+    value: "",
+    body: "shot only: prefer the dark color scheme, as prefers-color-scheme: dark.",
+    since: "0.6.0",
+  },
+  {
+    name: "-build",
+    value: "",
+    body:
+      "shot only: shoot the built output in DIR/dist, served as a static host serves it, rather than the app as dev serves it. Run udone build first.",
+    since: "0.6.0",
+  },
+  {
     name: "-template",
     value: "name",
     body: "new only: the app it writes, react, preact or solid. Default: react.",
@@ -124,7 +196,15 @@ const flags = [
     body:
       "Skip versions published more recently than this when choosing versions. Default: 24h. 0 turns it off.",
   },
-  { name: "-v", value: "", body: "Also log every request and fetched package." },
+  {
+    name: "-v",
+    value: "",
+    body: "Also log every request and fetched package.",
+    more: {
+      text: "With test: print each test as it runs and ends, and what it logs, as go test -v does.",
+      since: "0.6.0",
+    },
+  },
   {
     name: "-offline",
     value: "",
@@ -168,7 +248,10 @@ export default function Commands() {
                   {flag.name} {flag.value}
                 </code>
               </dt>
-              <dd data-since={"since" in flag ? flag.since : undefined}>{flag.body}</dd>
+              <dd data-since={"since" in flag ? flag.since : undefined}>
+                {flag.body}
+                {"more" in flag && <span data-since={flag.more.since}> {flag.more.text}</span>}
+              </dd>
             </>
           )}
         </For>
@@ -220,6 +303,15 @@ export default function Commands() {
           matches, each value matching within one directory. A <code>&lt;meta&gt;</code> image,
           which must be an absolute URL, as <code>https://example.com/og.png</code>, names the file
           at its path. The packages and udone's own files below <code>@udone</code> go in too.
+        </p>
+        <p data-since="0.6.0">
+          The packages' license comments, those esbuild calls legal comments (
+          <code>{"/*! … */"}</code>, <code>{"//!"}</code>, and comments with <code>@license</code>{" "}
+          or <code>@preserve</code>), are not in the files the page loads: <code>build</code>{" "}
+          writes them into <code>udone/licenses.txt</code>, each under the name and version of its
+          package, as <code>react@19.2.0:</code>, and each once, so the notices ship with the app
+          and the page does not download them. Nothing loads the file, and there is none when no
+          package has such a comment. The app's own modules keep no legal comments, as before.
         </p>
         <p>
           So do these files beside <code>index.html</code>, which something asks for by a fixed URL
