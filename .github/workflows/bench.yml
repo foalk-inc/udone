@@ -136,6 +136,22 @@ jobs:
         run: |
           go run ./bench/footprint -udone "$RUNNER_TEMP/udone" -wasm "$WASM" \
             -commit "$(git rev-parse --short HEAD)" -json "$RUNNER_TEMP/footprint.json"
+      - name: Page load of a build
+        if: inputs.only == '' || inputs.only == 'pageload'
+        env:
+          PAGE_RUNS: ${{ inputs.runs && '40' || '2' }}
+        run: |
+          cache="$RUNNER_TEMP/cache"
+          # tidy fetches the locked packages into the cache, where the server finds them.
+          UDONE_WASM="$WASM" "$RUNNER_TEMP/udone" tidy -cache "$cache" site
+          UDONE_WASM="$WASM" "$RUNNER_TEMP/udone" build -cache "$cache" -out "$RUNNER_TEMP/dist" site
+          tree=$(ls -d "$cache"/trees/* | head -1)
+          for args in "-rtt 20" "-rtt 50" "-rtt 100" "-rtt 100 -http1" "-rtt 0 -mbps 0" "-rtt 50 -repeat"; do
+            name=$(echo "$args" | tr -c 'a-z0-9' '-')
+            # shellcheck disable=SC2086 # the arguments are words on purpose
+            go run ./bench/pageload -dist "$RUNNER_TEMP/dist" -tree "$tree" -n "$PAGE_RUNS" \
+              -commit "$(git rev-parse --short HEAD)" $args -json "$RUNNER_TEMP/pageload$name.json"
+          done
       - name: Browser playground, against Sandpack and WebContainer
         if: inputs.only == '' || inputs.only == 'playground'
         env:

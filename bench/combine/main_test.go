@@ -57,9 +57,9 @@ func TestRun_ChangeIsMedianOfChanges(t *testing.T) {
 		return `{"rttMs": 0, "metrics": [{"name": "ready", "a": {"median": 100}, "b": {"median": 110}, "change": ` +
 			change + `, "low": ` + low + `, "high": ` + high + `}]}`
 	}
-	dirs := writeReplicas(t, "metrics.json", report("16.4", "14", "18"), report("12.9", "11", "15"), report("12.7", "10", "14"))
+	dirs := writeReplicas(t, "pageload.json", report("16.4", "14", "18"), report("12.9", "11", "15"), report("12.7", "10", "14"))
 
-	got, _ := combined(t, dirs, "metrics.json")
+	got, _ := combined(t, dirs, "pageload.json")
 	m := got["metrics"].([]any)[0].(map[string]any)
 	assert.Equal(t, 12.9, m["change"])
 	assert.Equal(t, []any{12.7, 16.4}, m["changeRange"])
