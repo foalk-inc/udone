@@ -33,7 +33,6 @@ import (
 	"github.com/foalk-inc/udone/internal/tsgo/locale"
 	"github.com/foalk-inc/udone/internal/tsgo/scanner"
 	"github.com/foalk-inc/udone/internal/tsgo/tsoptions"
-	"github.com/foalk-inc/udone/internal/tsgo/vfs"
 	"github.com/foalk-inc/udone/internal/tsgo/vfs/osvfs"
 )
 
@@ -149,11 +148,11 @@ func needs(c Config) ([]baseline.Use, error) {
 // or nil when the app has no source in src, which leaves nothing to check.
 func newProgram(c Config) (*compiler.Program, []string, error) {
 	app := filepath.ToSlash(c.AppDir)
-	fs, err := appFS(c, app, configName)
+	o, err := appOverlay(c, app, configName, []string{"src", envTypesName})
 	if err != nil {
 		return nil, nil, err
 	}
-	host := compiler.NewCachedFSCompilerHost(app, fs, bundled.LibPath(), nil, nil, nil)
+	host := compiler.NewCachedFSCompilerHost(app, bundled.WrapFS(o), bundled.LibPath(), nil, nil, nil)
 	config, diags := tsoptions.GetParsedCommandLineOfConfigFile(app+"/"+configName, nil, nil, host, nil)
 	diags = slices.DeleteFunc(diags, func(d *ast.Diagnostic) bool {
 		return d.Code() == diagnostics.No_inputs_were_found_in_config_file_0_Specified_include_paths_were_1_and_exclude_paths_were_2.Code()
@@ -169,14 +168,15 @@ func newProgram(c Config) (*compiler.Program, []string, error) {
 	return compiler.NewProgram(compiler.ProgramOptions{Config: config, Host: host}), nil, nil
 }
 
-// appFS is the file system the compiler sees the app at app through, with
-// udone's tsconfig.json for it at config, in the app.
-func appFS(c Config, app, config string) (vfs.FS, error) {
-	tsconfig, err := tsconfigFor(c, app)
+// appOverlay is the file system the compiler sees the app at app through,
+// with udone's tsconfig.json for it at config, in the app, which includes
+// include. Wrapped in bundled.WrapFS, it also holds TypeScript's own libs.
+func appOverlay(c Config, app, config string, include []string) (*overlay, error) {
+	tsconfig, err := tsconfigFor(c, app, include)
 	if err != nil {
 		return nil, err
 	}
-	return bundled.WrapFS(&overlay{
+	return &overlay{
 		FS:   osvfs.FS(),
 		app:  app,
 		tree: filepath.ToSlash(c.PkgDir),
@@ -185,7 +185,7 @@ func appFS(c Config, app, config string) (vfs.FS, error) {
 			app + "/" + config:       tsconfig,
 			app + "/" + envTypesName: envTypes(c.Plugins),
 		},
-	}), nil
+	}, nil
 }
 
 func envTypes(plugins []string) string {
@@ -202,8 +202,9 @@ func envTypes(plugins []string) string {
 	return b.String()
 }
 
-// tsconfigFor is the tsconfig.json for the app at app, as udone compiles it.
-func tsconfigFor(c Config, app string) (string, error) {
+// tsconfigFor is the tsconfig.json for the app at app, as udone compiles it,
+// which includes include.
+func tsconfigFor(c Config, app string, include []string) (string, error) {
 	options := compilerOptions(c.JSXImportSource)
 	// The app's imports lead where dev and build take them.
 	paths := compat.Paths(app)
@@ -212,7 +213,7 @@ func tsconfigFor(c Config, app string) (string, error) {
 		maps.Copy(paths, compatPaths(c, app))
 	}
 	options["paths"] = paths
-	content, err := json.Marshal(map[string]any{"compilerOptions": options, "include": []string{"src", envTypesName}})
+	content, err := json.Marshal(map[string]any{"compilerOptions": options, "include": include})
 	return string(content), err
 }
 

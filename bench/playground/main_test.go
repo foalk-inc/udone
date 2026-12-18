@@ -73,6 +73,54 @@ func TestHandlerHeadersAndGzip(t *testing.T) {
 	})
 }
 
+func TestGzipped(t *testing.T) {
+	tests := map[string]struct {
+		method   string
+		header   map[string]string
+		status   int
+		wantGzip bool
+	}{
+		"a body":       {method: http.MethodGet, status: http.StatusOK, wantGzip: true},
+		"not modified": {method: http.MethodGet, status: http.StatusNotModified},
+		"no content":   {method: http.MethodGet, status: http.StatusNoContent},
+		"a head":       {method: http.MethodHead, status: http.StatusOK},
+		"a range":      {method: http.MethodGet, header: map[string]string{"Range": "bytes=0-3"}, status: http.StatusPartialContent},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			h := gzipped(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				if tt.status == http.StatusOK || tt.status == http.StatusPartialContent {
+					_, err := io.WriteString(w, "body")
+					assert.NoError(t, err)
+				}
+			}))
+			req := httptest.NewRequest(tt.method, "/", nil)
+			req.Header.Set("Accept-Encoding", "gzip")
+			for k, v := range tt.header {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+
+			h.ServeHTTP(rec, req)
+
+			assert.Equal(t, tt.status, rec.Code)
+			assert.Equal(t, "Accept-Encoding", rec.Header().Get("Vary"))
+			if !tt.wantGzip {
+				assert.Empty(t, rec.Header().Get("Content-Encoding"))
+				assert.NotContains(t, rec.Body.String(), "\x1f\x8b", "no gzip stream")
+				return
+			}
+			assert.Equal(t, "gzip", rec.Header().Get("Content-Encoding"))
+			zr, err := gzip.NewReader(rec.Body)
+			require.NoError(t, err)
+			body, err := io.ReadAll(zr)
+			require.NoError(t, err)
+			assert.Equal(t, "body", string(body))
+		})
+	}
+}
+
 func TestReportJSON(t *testing.T) {
 	rep := report{
 		Date:    "2026-12-11",
