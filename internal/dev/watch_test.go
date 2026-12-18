@@ -105,11 +105,12 @@ func TestSources_Run_Polling(t *testing.T) {
 
 func TestSources_Run_Unreported(t *testing.T) {
 	tests := map[string]struct {
-		silent bool // the watches are accepted, but nothing is reported
-		want   bool
+		silent   bool // the watches are accepted, but nothing is reported
+		want     bool
+		interval time.Duration // between scans, from then on
 	}{
-		"notifications that arrive":       {silent: false, want: false},
-		"notifications that never arrive": {silent: true, want: true},
+		"notifications that arrive":       {silent: false, want: false, interval: pollSlow},
+		"notifications that never arrive": {silent: true, want: true, interval: pollFast},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -150,8 +151,11 @@ func TestSources_Run_Unreported(t *testing.T) {
 				got = true
 			case <-time.After(pollSlow + 500*time.Millisecond): // a scan came and went
 			}
+			cancel()
+			<-done
 
 			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.interval, s.interval())
 		})
 	}
 }

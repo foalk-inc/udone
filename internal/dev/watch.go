@@ -18,7 +18,8 @@ const (
 	// it sees the rest of a save that the file named was looked at too early
 	// for, such as the write after a truncate.
 	settle = 5 * time.Millisecond
-	// pollFast is the interval when notifications cannot be had at all.
+	// pollFast is the interval when notifications cannot be had, or do not
+	// arrive.
 	pollFast = 100 * time.Millisecond
 	// pollSlow still scans with notifications, for file systems that accept
 	// a watch but never report (network drives, some container mounts).
@@ -37,6 +38,7 @@ type sources struct {
 	notify   *fsnotify.Watcher // nil: polling only
 	watched  map[string]bool   // directories under watch, by slash name
 	failed   bool              // a directory could not be watched in the last scan
+	silent   bool              // a scan found a change no notification reported
 	warned   bool
 }
 
@@ -115,6 +117,9 @@ func (s *sources) run(ctx context.Context, changed func(name string), polling fu
 			missed = periodic && !heard
 			changed(name)
 		})
+		if missed {
+			s.silent = true // for good: they do not arrive here, as on WSL's /mnt/c
+		}
 		if missed || s.failed {
 			polling()
 		}
@@ -124,7 +129,7 @@ func (s *sources) run(ctx context.Context, changed func(name string), polling fu
 }
 
 func (s *sources) interval() time.Duration {
-	if s.notify == nil || s.failed {
+	if s.notify == nil || s.failed || s.silent {
 		return pollFast
 	}
 	return pollSlow
