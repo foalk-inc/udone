@@ -58,6 +58,24 @@ type sheetJoiner struct {
 // would change which rule wins; join then gives no sheet, but hoisted: the
 // @import it would have moved.
 func (j sheetJoiner) join(name string) (css []byte, hoisted string, err error) {
+	return j.joined(filepath.Join(j.appDir, filepath.FromSlash(name)), "", name)
+}
+
+// joinPackage gives the style sheet of a package that specifier names, as
+// the record lists it, joined as join joins an app's sheet into a sheet
+// written at name: minified, with the package's sheets it @imports joined in
+// and each url() rebased to name the package's file as before. Each sheet is
+// read from the package tree and checked against the hash the record gives
+// it, as join checks them; hoisted is as join gives it. The record must list
+// the sheet, as copyApp checks before it links one.
+func (j sheetJoiner) joinPackage(specifier, name string) (css []byte, hoisted string, err error) {
+	file, _, _ := j.made.Style(specifier)
+	return j.joined(file, hostedSheetNamespace, name)
+}
+
+// joined bundles the sheet at entry, in namespace, into a sheet written at
+// name.
+func (j sheetJoiner) joined(entry, namespace, name string) (css []byte, hoisted string, err error) {
 	app := os.DirFS(j.appDir)
 	sheetDir := path.Dir(name)
 	// rebased is url, which the file at from names, as the output's sheet
@@ -74,7 +92,10 @@ func (j sheetJoiner) join(name string) (css []byte, hoisted string, err error) {
 	plugin := api.Plugin{Name: "udone-join-sheets", Setup: func(b api.PluginBuild) {
 		b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 			if args.Kind == api.ResolveEntryPoint {
-				return api.OnResolveResult{}, nil
+				if namespace == "" {
+					return api.OnResolveResult{}, nil
+				}
+				return api.OnResolveResult{Path: args.Path, Namespace: namespace}, nil
 			}
 			external := api.OnResolveResult{Path: args.Path, External: true}
 			if absoluteURL(args.Path) {
@@ -121,7 +142,7 @@ func (j sheetJoiner) join(name string) (css []byte, hoisted string, err error) {
 		})
 	}}
 	result := api.Build(api.BuildOptions{
-		EntryPoints:   []string{filepath.Join(j.appDir, filepath.FromSlash(name))},
+		EntryPoints:   []string{entry},
 		AbsWorkingDir: j.appDir,
 		Bundle:        true, Write: false,
 		Loader:           map[string]api.Loader{".css": api.LoaderCSS},
@@ -139,7 +160,11 @@ func (j sheetJoiner) join(name string) (css []byte, hoisted string, err error) {
 		}
 		return nil, "", fmt.Errorf("%s: %s", name, e.Text)
 	}
-	if hoisted, err := hoistedImport(result.Metafile, filepath.ToSlash(name)); err != nil || hoisted != "" {
+	input := filepath.ToSlash(name) // the entry, as the metafile names it
+	if namespace != "" {
+		input = namespace + ":" + entry
+	}
+	if hoisted, err := hoistedImport(result.Metafile, input); err != nil || hoisted != "" {
 		return nil, hoisted, err
 	}
 	return result.OutputFiles[0].Contents, "", nil

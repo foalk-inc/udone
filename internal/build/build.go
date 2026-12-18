@@ -175,7 +175,7 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 		}
 		return minifiedSheet(name, css)
 	}
-	leftOut, err = copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf, sheetImports, joinSheet)
+	leftOut, err = copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf, sheetImports, joinSheet, sheets)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -338,14 +338,15 @@ func ownPath(path string) string {
 // its hashed name holds into one of their own (splitFaces), which the head
 // preloads and the end of the body links (faceLinks); not for a sheet the
 // page links under a media condition. The sheet's own name, which a module
-// or another sheet may name it by, holds all of it.
+// or another sheet may name it by, holds all of it. So too for a package's
+// sheet a bundled module imports, which joiner joins: see splitPackageSheet.
 //
 // It returns what it left out at the top of the app, a directory with a
 // trailing /, but for what udone and the tools before it read
 // (compat.HiddenAppPath): the user may have meant the page to have it.
-func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports, joinSheet func(name string, css []byte) ([]byte, error)) ([]string, error) {
+func copyApp(ctx context.Context, styles styleCompiler, env viteenv.Env, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports, joinSheet func(name string, css []byte) ([]byte, error), joiner sheetJoiner) ([]string, error) {
 	c := &copier{
-		ctx: ctx, styles: styles, env: env, sheetImports: sheetImports, joinSheet: joinSheet, appDir: appDir, outDir: outDir, app: os.DirFS(appDir),
+		ctx: ctx, styles: styles, env: env, sheetImports: sheetImports, joinSheet: joinSheet, joiner: joiner, appDir: appDir, outDir: outDir, app: os.DirFS(appDir),
 		written: map[string]string{}, reserved: map[string]string{}, done: map[string]copied{},
 	}
 	for name := range scripts.files {
@@ -390,7 +391,9 @@ type copier struct {
 	sheetImports func(name string, css []byte) ([]byte, error)
 	// joinSheet gives a plain sheet, which holds css, with the sheets it
 	// @imports joined in.
-	joinSheet      func(name string, css []byte) ([]byte, error)
+	joinSheet func(name string, css []byte) ([]byte, error)
+	// joiner joins a package's sheet, as for splitPackageSheet.
+	joiner         sheetJoiner
 	appDir, outDir string
 	app            fs.FS
 	// written holds each file written, relative to the output, with the app
@@ -424,8 +427,8 @@ func (c *copier) page(page, head string, scripts *bundled, sheetOf func(specifie
 	hashed := maps.Clone(scripts.entries) // app file -> the file index.html links to
 	linked, conditioned := linkedSheets(page)
 	splits := staticContent(page)
-	var sheets []string     // under src, linked or imported, in the order they apply
-	var faceSheets []string // the files of the @font-face rules taken out of sheets, in their order
+	var sheets []string                // under src, linked or imported, in the order they apply
+	faces := map[string]writtenSheet{} // sheet, as in scripts.styles -> the @font-face rules taken out of it
 	wrote := []string{"index.html"}
 	for _, sheet := range linked {
 		if strings.HasPrefix(sheet, "src/") && path.Ext(sheet) == ".css" {
@@ -455,7 +458,7 @@ func (c *copier) page(page, head string, scripts *bundled, sheetOf func(specifie
 				if err := c.write(file, "", copied{content: []byte(faceRules)}); err != nil {
 					return nil, err
 				}
-				faceSheets = append(faceSheets, file)
+				faces[sheet] = writtenSheet{file: file}
 				linkedContent = []byte(rest)
 			}
 		}
@@ -471,7 +474,19 @@ func (c *copier) page(page, head string, scripts *bundled, sheetOf func(specifie
 			if !ok {
 				return nil, fmt.Errorf("the app imports %q, which js.importmap.json does not list as a style sheet; run udone tidy", specifier)
 			}
-			head += `<link rel="stylesheet" href="` + html.EscapeString(href) + `" integrity="` + html.EscapeString(integrity) + `" crossorigin="anonymous">`
+			if splits {
+				rest, moved, err := c.splitPackageSheet(specifier)
+				if err != nil {
+					return nil, err
+				}
+				if moved.file != "" {
+					faces[sheet] = moved
+					href, integrity = rest.href(), rest.integrity
+				}
+			}
+			if href != "" {
+				head += `<link rel="stylesheet" href="` + html.EscapeString(href) + `" integrity="` + html.EscapeString(integrity) + `" crossorigin="anonymous">`
+			}
 			continue
 		}
 		if !slices.Contains(linked, sheet) { // unless the page links it already
@@ -482,8 +497,13 @@ func (c *copier) page(page, head string, scripts *bundled, sheetOf func(specifie
 			head += `<link rel="stylesheet" href="` + html.EscapeString(href(built)) + `">`
 		}
 	}
-	for _, file := range faceSheets {
-		head += `<link rel="preload" as="style" href="` + html.EscapeString(href(file)) + `">`
+	var faceSheets []writtenSheet // the @font-face rules of the sheets the page loads, in its order
+	for _, sheet := range slices.Concat(linked, scripts.styles) {
+		if face, ok := faces[sheet]; ok {
+			delete(faces, sheet) // linked once, at its first place
+			faceSheets = append(faceSheets, face)
+			head += `<link rel="preload" as="style"` + face.attributes() + `>`
+		}
 	}
 	built, err := builtPage(page, head, hashed)
 	if err != nil {
@@ -861,6 +881,68 @@ func staticContent(page string) bool {
 	return strings.TrimSpace(page) != ""
 }
 
+// writtenSheet is a sheet build writes and the page links: the @font-face
+// rules taken out of a style sheet, or what is left of a package's.
+type writtenSheet struct {
+	file string // relative to the output
+	// integrity is the hash of what build wrote, for a package's sheet, whose
+	// link carries it as the hosted sheet's did; an app's carries none.
+	integrity string
+}
+
+// href is the URL of the sheet, relative to the page, or "" if there is none.
+func (f writtenSheet) href() string {
+	if f.file == "" {
+		return ""
+	}
+	return href(f.file)
+}
+
+// attributes are the href of the sheet's link and, with an integrity, the
+// attributes that make the browser check it.
+func (f writtenSheet) attributes() string {
+	a := ` href="` + html.EscapeString(f.href()) + `"`
+	if f.integrity != "" {
+		a += ` integrity="` + html.EscapeString(f.integrity) + `" crossorigin="anonymous"`
+	}
+	return a
+}
+
+// splitPackageSheet takes the @font-face rules out of the style sheet of a
+// package that specifier names, as splitFaces takes them out of an app's,
+// so that they need not hold up the page's first paint. The sheet is joined
+// from the package tree, checked against the hash js.importmap.json records,
+// and the two parts are written below udone's own files, as
+// udone/css/<specifier> (see ownPath), named by their content, with the hash
+// of what was written for their links' integrity. faces names no file if no
+// rule could be taken out, and then the page links the hosted sheet as
+// before; rest names no file if all that is left is comments, which the
+// faces' sheet holds too.
+func (c *copier) splitPackageSheet(specifier string) (rest, faces writtenSheet, err error) {
+	name := udone + "/" + ownPath("css/"+specifier)
+	css, hoisted, err := c.joiner.joinPackage(specifier, name)
+	if err != nil || hoisted != "" {
+		return writtenSheet{}, writtenSheet{}, err
+	}
+	left, faceRules := splitFaces(string(css))
+	if faceRules == "" {
+		return writtenSheet{}, writtenSheet{}, nil
+	}
+	write := func(name, code string) (writtenSheet, error) {
+		file := contentName(name, code)
+		return writtenSheet{file: file, integrity: integrity([]byte(code))}, c.write(file, "", copied{content: []byte(code)})
+	}
+	if faces, err = write(strings.TrimSuffix(name, ".css")+".fonts.css", faceRules); err != nil {
+		return writtenSheet{}, writtenSheet{}, err
+	}
+	if strings.TrimSpace(cssComment.ReplaceAllString(left, "")) != "" {
+		if rest, err = write(name, left); err != nil {
+			return writtenSheet{}, writtenSheet{}, err
+		}
+	}
+	return rest, faces, nil
+}
+
 // bodyEnd finds the end tag of the page's body.
 var bodyEnd = regexp.MustCompile(`(?i)</body\s*>`)
 
@@ -871,10 +953,10 @@ var bodyEnd = regexp.MustCompile(`(?i)</body\s*>`)
 // the head's sheets would have, and each face is ready to load as early as
 // it was in them. The links need no script, so a Content-Security-Policy that
 // allows no inline script or style lets them through.
-func faceLinks(page string, sheets []string) string {
+func faceLinks(page string, sheets []writtenSheet) string {
 	var links strings.Builder
-	for _, file := range sheets {
-		links.WriteString(`<link rel="stylesheet" href="` + html.EscapeString(href(file)) + `">`)
+	for _, face := range sheets {
+		links.WriteString(`<link rel="stylesheet"` + face.attributes() + `>`)
 	}
 	// Each comment is blanked, keeping the page's length, so that an end tag
 	// in one is not taken for the body's.
