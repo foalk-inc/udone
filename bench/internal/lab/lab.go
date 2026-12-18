@@ -224,7 +224,7 @@ func compressBrotli(data []byte) ([]byte, error) {
 // text/plain).
 func contentType(name string, data []byte) string {
 	ext := filepath.Ext(name)
-	if ext == ".js" {
+	if ext == ".js" || ext == ".mjs" { // Windows' table has .mjs as text/plain
 		return "text/javascript; charset=utf-8"
 	}
 	if t := mime.TypeByExtension(ext); t != "" {
@@ -372,13 +372,16 @@ type Network struct {
 	// Deploy, if set, makes the returning visit come after a deploy: the
 	// first visit gets its first build, the second its later one.
 	Deploy *Deploy
+	// Interactive also measures when the page answers a click on the first
+	// button in #root, as "interactive".
+	Interactive bool
 }
 
 // Compare loads a and b runs times each, in fresh contexts and in an order
 // that alternates at random, so slow drifts of the machine hit both. A load
 // that takes longer than stalled, or never ends, is counted and left out.
 func Compare(ctx context.Context, b *browser.Browser, a, other Variant, runs int, n Network) (Report, error) {
-	emulation := browser.Network{Latency: n.RTT, BytesPerSecond: n.Mbps * 1e6 / 8}
+	emulation := browser.Network{Latency: n.RTT, BytesPerSecond: n.Mbps * 1e6 / 8, Click: n.Interactive}
 	if n.Mbps == 0 {
 		emulation.BytesPerSecond = -1 // the protocol's "no limit"
 	}
@@ -457,6 +460,12 @@ func metrics(a, b []browser.Sample) []Metric {
 	var out []Metric
 	if len(a) == 0 || len(b) == 0 {
 		return out // every load of one variant stalled: nothing to compare
+	}
+	if interactive := func(s browser.Sample) bool { return s.Interactive > 0 }; slices.ContainsFunc(a, interactive) && slices.ContainsFunc(b, interactive) {
+		measures = slices.Insert(measures, 2, struct {
+			name, unit string
+			f          func(browser.Sample) float64
+		}{"interactive", "ms", func(s browser.Sample) float64 { return s.Interactive }})
 	}
 	for _, m := range measures {
 		x, y := column(a, m.f), column(b, m.f)

@@ -1,6 +1,8 @@
 package build
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -13,6 +15,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
@@ -41,13 +44,19 @@ import (
 // joinESModules, so that the page requests a file per package entry rather
 // than per package file.
 //
-// Minifying keeps what esbuild calls legal comments, such as React's
-// @license header. Files that are not JavaScript are copied as they are.
-func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackages, error) {
+// Minifying takes out what esbuild calls legal comments, such as React's
+// @license header, which licenses gathers by package for one file of the
+// output, so that the page does not download them. Files that are not
+// JavaScript are copied as they are.
+func hostPackages(ctx context.Context, pkgDir string, m minifier, made *importmap.Map) (*hostedPackages, error) {
 	files := slices.Sorted(maps.Keys(made.Integrity))
 	codes := make(map[string][]byte, len(files))
-	bodies := map[string][]byte{} // each CommonJS file's code, minified
+	bodies := map[string][]byte{}  // each CommonJS file's code, minified
+	legal := map[string][]string{} // the legal comments of each package, by packageDir
 	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		treePath, err := importmap.TreePath(file)
 		if err != nil {
 			return nil, fmt.Errorf("package file %s: %w", file, err)
@@ -60,26 +69,29 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 			return nil, fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and build again", file, pkgDir)
 		}
 		_, commonJS := made.Requires[file]
+		var comments []string
 		if !commonJS || !isScript(file) {
-			if codes[file], err = m.minify(file, source, api.FormatESModule); err != nil {
+			if codes[file], comments, err = m.minify(file, source, api.FormatESModule); err != nil {
 				return nil, err
 			}
-			continue
-		}
-		// Minified first on its own, where process.env.NODE_ENV is replaced:
-		// in the function commonJSModule puts it in, process is a parameter.
-		if bodies[file], err = m.minify(file, source, api.FormatCommonJS); err != nil {
+		} else if bodies[file], comments, err = m.minify(file, source, api.FormatCommonJS); err != nil {
+			// Minified first on its own, where process.env.NODE_ENV is
+			// replaced: in the function commonJSModule puts it in, process
+			// is a parameter.
 			return nil, err
 		}
+		legal[packageDir(file)] = append(legal[packageDir(file)], comments...)
 	}
 	hosted := withoutForwarders(made, bodies)
 	required := requiredFiles(hosted)
 	modules := joinedFiles(hosted)
-	for file, joined := range modules {
+	for _, file := range slices.Sorted(maps.Keys(modules)) {
 		var err error
-		if codes[file], err = commonJSModule(m, append([]string{file}, joined...), bodies, hosted, required[file]); err != nil {
+		var comments []string
+		if codes[file], comments, err = commonJSModule(m, append([]string{file}, modules[file]...), bodies, hosted, required[file]); err != nil {
 			return nil, err
 		}
+		legal[packageDir(file)] = append(legal[packageDir(file)], comments...)
 	}
 	// A file joined to another's module is no file of the output.
 	for _, joined := range modules {
@@ -89,7 +101,7 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 		}
 	}
 	hosted.Barrels = maps.Clone(hosted.Barrels) // joinESModules writes files into wrappers
-	removed, err := joinESModules(codes, hosted)
+	removed, err := joinESModules(ctx, codes, hosted)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +135,59 @@ func hostPackages(pkgDir string, m minifier, made *importmap.Map) (*hostedPackag
 	if err := hostFiles(hosted, codes); err != nil {
 		return nil, err
 	}
-	return &hostedPackages{dir: dir, made: hosted, codes: codes}, nil
+	return &hostedPackages{dir: dir, made: hosted, codes: codes, licenses: licenses(legal)}, nil
+}
+
+// licensesFile is where the output holds the legal comments of the
+// packages, relative to it. The page does not load it: it is there to be
+// read, as a package's own LICENSE file is.
+const licensesFile = udone + "/licenses.txt"
+
+// licenses is the text of licensesFile: each package of legal, by its
+// name@version, in order, then its legal comments, each once, in the order
+// it first came. It is empty if no package has any.
+func licenses(legal map[string][]string) []byte {
+	var b strings.Builder
+	for _, pkg := range slices.Sorted(maps.Keys(legal)) {
+		seen := map[string]bool{}
+		for _, comment := range legal[pkg] {
+			if seen[comment] {
+				continue
+			}
+			if len(seen) == 0 {
+				if b.Len() > 0 {
+					b.WriteString("\n")
+				}
+				b.WriteString(pkg + ":\n")
+			}
+			seen[comment] = true
+			b.WriteString("\n" + comment + "\n")
+		}
+	}
+	return []byte(b.String())
+}
+
+// legalComments splits what esbuild gives as a file's legal comments, each
+// followed by a newline, into the comments.
+func legalComments(text []byte) []string {
+	var comments []string
+	rest := string(text)
+	for rest != "" {
+		var end int
+		if strings.HasPrefix(rest, "/*") {
+			if end = strings.Index(rest, "*/"); end >= 0 {
+				end += len("*/")
+			}
+		} else {
+			end = strings.IndexByte(rest, '\n') // a // comment
+		}
+		if end < 0 {
+			end = len(rest)
+		}
+		comments = append(comments, rest[:end])
+		rest = strings.TrimPrefix(rest[end:], "\n")
+	}
+	return comments
 }
 
 // hostedPath is where the package file written as "name@version/path" is in
@@ -206,16 +270,22 @@ type hostedPackages struct {
 	made *importmap.Map
 	// codes are the files to write below dir, by their path there.
 	codes map[string][]byte
+	// licenses is what licensesFile holds, if anything.
+	licenses []byte
 }
 
-// write writes the package files of h into outDir.
+// write writes the package files of h into outDir, and licensesFile if
+// they have legal comments.
 func (h *hostedPackages) write(outDir string) error {
 	for file, code := range h.codes {
 		if err := writeFile(outDir, h.dir+file, string(code)); err != nil {
 			return err
 		}
 	}
-	return nil
+	if len(h.licenses) == 0 {
+		return nil
+	}
+	return writeFile(outDir, licensesFile, string(h.licenses))
 }
 
 // forwarder matches the minified code of a CommonJS file that only replaces
@@ -437,7 +507,7 @@ func isScript(file string) bool {
 
 // minifier minifies package files, as an ES module or as the body of a
 // CommonJS function. Both set process.env.NODE_ENV to "production", as the
-// page does.
+// page does, and take out the legal comments, which minify returns apart.
 //
 // What it minifies it keeps in dir, by a hash of esbuild's version, the
 // options and the source, which is all the result depends on, so that a
@@ -448,32 +518,48 @@ type minifier struct {
 	esbuild string // the version of esbuild, as esbuildVersion gives it
 }
 
-func (m minifier) minify(file string, source []byte, format api.Format) ([]byte, error) {
+func (m minifier) minify(file string, source []byte, format api.Format) (code []byte, legal []string, err error) {
 	if !isScript(file) {
-		return source, nil
+		return source, nil, nil
 	}
 	options := api.TransformOptions{
 		Loader: api.LoaderJS, Format: format, Sourcefile: file,
 		Charset:          api.CharsetUTF8,
 		MinifyWhitespace: true, MinifyIdentifiers: true, MinifySyntax: true,
-		LegalComments: api.LegalCommentsInline,
+		LegalComments: api.LegalCommentsExternal,
 		Define:        map[string]string{"process.env.NODE_ENV": `"production"`},
 		LogLevel:      api.LogLevelSilent,
 	}
 	kept := m.path(options, source)
 	if kept != "" {
-		if code, err := os.ReadFile(kept); err == nil {
-			return code, nil
+		if code, legal, ok := readKept(kept); ok {
+			return code, legalComments(legal), nil
 		}
 	}
 	result := api.Transform(string(source), options)
 	if len(result.Errors) > 0 {
-		return nil, fmt.Errorf("minifying %s: %s", file, result.Errors[0].Text)
+		return nil, nil, fmt.Errorf("minifying %s: %s", file, result.Errors[0].Text)
 	}
 	if kept != "" {
-		keep(kept, result.Code)
+		keep(kept, slices.Concat(fmt.Appendf(nil, "%d\n", len(result.LegalComments)), result.LegalComments, result.Code))
 	}
-	return result.Code, nil
+	return result.Code, legalComments(result.LegalComments), nil
+}
+
+// readKept reads what minify kept at name: the length of the legal
+// comments, a newline, the comments, then the code. ok is false if there is
+// nothing to read.
+func readKept(name string) (code, legal []byte, ok bool) {
+	kept, err := os.ReadFile(name)
+	if err != nil {
+		return nil, nil, false
+	}
+	head, rest, found := bytes.Cut(kept, []byte("\n"))
+	n, err := strconv.Atoi(string(head))
+	if !found || err != nil || n < 0 || n > len(rest) {
+		return nil, nil, false
+	}
+	return rest[n:], rest[:n], true
 }
 
 // path is where m keeps what minifying source with options gives, or "" if
@@ -548,8 +634,8 @@ func keep(name string, code []byte) {
 // imports the specifier, or the ES module, anyway.
 //
 // bodies holds each file's code, minified as CommonJS, and m minifies the
-// module.
-func commonJSModule(m minifier, files []string, bodies map[string][]byte, made *importmap.Map, required bool) ([]byte, error) {
+// module, returning its legal comments apart, as minify does.
+func commonJSModule(m minifier, files []string, bodies map[string][]byte, made *importmap.Map, required bool) ([]byte, []string, error) {
 	file := files[0]
 	index := make(map[string]int, len(files))
 	for i, f := range files {
@@ -590,7 +676,7 @@ func commonJSModule(m minifier, files []string, bodies map[string][]byte, made *
 		}
 		name, err := json.Marshal(f)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		fmt.Fprintf(&b, `function __udone_require_%[1]d(specifier) {
 switch (specifier) {
@@ -615,7 +701,7 @@ return __udone_module_%[1]d.exports;
 		}
 		quoted, err := json.Marshal(string(body))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		fmt.Fprintf(&b, `function __udone_code_%d(module, exports, require, process) {
 return new Function("module", "exports", "require", "process", %s).call(this, module, exports, require, process);

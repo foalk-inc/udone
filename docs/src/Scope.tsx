@@ -7,6 +7,7 @@ const rules = [
   "No fixes for one particular library. What udone handles follows from a web or npm convention that any package can use.",
   "A different way of running packages is a plugin, which you turn on by name.",
   "What udone decides about your packages is written in js.importmap.json, where you can read it.",
+  "Package code never runs with your machine's rights. udone runs no install scripts and no package code while it resolves, builds or checks; package code runs only in a browser, inside its sandbox.",
   "What does not fit these rules is an error that says why, not a workaround.",
 ] as const;
 
@@ -52,6 +53,13 @@ const handled: readonly Handled[] = [
   },
   { name: "@types packages", body: "Never loaded by the page: a browser has no use for types." },
   {
+    name:
+      'JSR packages, declared as "@scope/name": "jsr:^1.0.0" or "@scope/name": "npm:@jsr/scope__name@^1.0.0"',
+    body:
+      "Resolved and fetched from JSR's npm registry, npm.jsr.io, where @scope/name is @jsr/scope__name, as JavaScript with its types. Your app imports it by its own name, which js.importmap.json keeps; dev serves its files from the cache, since CDNs do not have them.",
+    since: "0.6.0",
+  },
+  {
     name: "CommonJS packages (commonjs plugin)",
     body: "A loader in the page runs them as published.",
   },
@@ -63,7 +71,7 @@ const handled: readonly Handled[] = [
   {
     name: "Packages in a build",
     body:
-      "Written into the output, minified with their license comments kept, so the page loads them from its own host, still apart from the app's code. Each CommonJS file becomes an ES module that runs its code when it is first required, so the page needs no loader, and a file that only passes on another file's exports is left out.",
+      "Written into the output, minified, with their license comments kept in each file before 0.6.0 and from 0.6.0 gathered in udone/licenses.txt instead, so the page loads them from its own host, still apart from the app's code. Each CommonJS file becomes an ES module that runs its code when it is first required, so the page needs no loader, and a file that only passes on another file's exports is left out.",
   },
   {
     name: "CommonJS entries in a build",

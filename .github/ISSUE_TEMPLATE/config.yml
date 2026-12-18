@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions
+    url: https://github.com/udone-dev/udone/discussions/categories/q-a
+    about: How to do something with udone, or whether it is a bug at all.
+  - name: Ideas and larger designs
+    url: https://github.com/udone-dev/udone/discussions/categories/ideas
+    about: Talk an idea through before it becomes a feature request.
+  - name: Security vulnerability
+    url: https://github.com/udone-dev/udone/security/advisories/new
+    about: Report it privately, not in a public issue.

@@ -22,16 +22,19 @@ func TestUses(t *testing.T) {
 		css  string
 		want bool
 	}{
-		"the framework":      {css: `@import "tailwindcss";`, want: true},
-		"single quotes":      {css: `@import 'tailwindcss';`, want: true},
-		"a part of it":       {css: `@import "tailwindcss/theme.css" layer(theme);`, want: true},
-		"url()":              {css: `@import url("tailwindcss");`, want: true},
-		"borrowed to @apply": {css: `@reference "./app.css"; a { @apply underline; }`, want: true},
-		"no space":           {css: `@import"tailwindcss";`, want: true},
-		"plain CSS":          {css: `body { margin: 0 }`},
-		"another package":    {css: `@import "tailwindcss-animate";`},
-		"only in a comment":  {css: `/* @import "tailwindcss"; */`},
-		"after a comment":    {css: "/* theme */\n@import \"tailwindcss\";", want: true},
+		"the framework":           {css: `@import "tailwindcss";`, want: true},
+		"single quotes":           {css: `@import 'tailwindcss';`, want: true},
+		"a part of it":            {css: `@import "tailwindcss/theme.css" layer(theme);`, want: true},
+		"url()":                   {css: `@import url("tailwindcss");`, want: true},
+		"url() unquoted":          {css: `@import url(tailwindcss);`, want: true},
+		"in upper case":           {css: `@IMPORT "tailwindcss";`},
+		"@reference in a comment": {css: `/* @reference "./app.css"; */`},
+		"borrowed to @apply":      {css: `@reference "./app.css"; a { @apply underline; }`, want: true},
+		"no space":                {css: `@import"tailwindcss";`, want: true},
+		"plain CSS":               {css: `body { margin: 0 }`},
+		"another package":         {css: `@import "tailwindcss-animate";`},
+		"only in a comment":       {css: `/* @import "tailwindcss"; */`},
+		"after a comment":         {css: "/* theme */\n@import \"tailwindcss\";", want: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -221,6 +224,38 @@ func TestUsesFile_Missing(t *testing.T) {
 	assert.ErrorIs(t, err, fs.ErrNotExist)
 }
 
+// A sheet it cannot tell about is an error, not one that has no Tailwind.
+func TestUsesFile_StatError(t *testing.T) {
+	app := fakeStatErrFS{
+		MapFS: fstest.MapFS{
+			"src/a.css":  {Data: []byte(`@import "./tw.css";`)},
+			"src/tw.css": {Data: []byte(`@import "tailwindcss";`)},
+		},
+		name: "src/tw.css",
+		err:  fs.ErrPermission,
+	}
+
+	_, err := UsesFile(app, "src/a.css")
+
+	assert.ErrorIs(t, err, fs.ErrPermission)
+}
+
+// fakeStatErrFS is app with the file name there, but err from Stat of it.
+type fakeStatErrFS struct {
+	fstest.MapFS
+	name string
+	err  error
+}
+
+var _ fs.StatFS = fakeStatErrFS{}
+
+func (f fakeStatErrFS) Stat(name string) (fs.FileInfo, error) {
+	if name == f.name {
+		return nil, &fs.PathError{Op: "stat", Path: name, Err: f.err}
+	}
+	return f.MapFS.Stat(name)
+}
+
 func TestSheets(t *testing.T) {
 	tests := map[string]struct {
 		app  fs.FS
@@ -343,6 +378,48 @@ func TestAssetFor(t *testing.T) {
 				return
 			}
 			assert.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// A line longer than a bufio.Scanner takes does not stop the reading: what
+// Tailwind prints after it, and the builds, still come.
+func TestFollow_LongLine(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "out.css")
+	require.NoError(t, os.WriteFile(output, []byte(".ok{}"), 0o644))
+	stderr := "│ " + strings.Repeat("a", 128*1024) + "\nDone in 5ms\nDone in 5ms\n"
+	var got []string
+	built := func(css []byte) { got = append(got, "built "+string(css)) }
+	failed := func(err error) { got = append(got, "failed") }
+
+	err := follow(strings.NewReader(stderr), "src/app.css", output, built, failed)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"failed", "built .ok{}"}, got)
+}
+
+func TestImportURLs(t *testing.T) {
+	tests := map[string]struct {
+		css  string
+		want []string
+	}{
+		"each way of writing it": {
+			css:  `@import "a.css"; @import 'b.css'; @import url("c.css"); @import url('d.css'); @import url(e.css);`,
+			want: []string{"a.css", "b.css", "c.css", "d.css", "e.css"},
+		},
+		"with a layer after it": {css: `@import "pkg/x.css" layer(base);`, want: []string{"pkg/x.css"}},
+		"in a comment":          {css: `/* @import "a.css"; */ @import "b.css";`, want: []string{"b.css"}},
+		"empty":                 {css: `@import ""; @import url("");`, want: []string{"", ""}},
+		"in upper case":         {css: `@IMPORT "a.css";`},
+		"none":                  {css: `a { color: red }`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			for _, at := range ImportURLs([]byte(tt.css)) {
+				got = append(got, tt.css[at[0]:at[1]])
+			}
 			assert.Equal(t, tt.want, got)
 		})
 	}

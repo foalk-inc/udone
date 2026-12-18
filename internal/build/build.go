@@ -24,6 +24,8 @@ import (
 	"github.com/foalk-inc/udone/internal/reach"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/viteenv"
+	"github.com/tdewolff/parse/v2"
+	htmllex "github.com/tdewolff/parse/v2/html"
 )
 
 // udone is where the output holds udone's own files, relative to it.
@@ -58,6 +60,11 @@ type styleCompiler interface {
 // It returns what the user should know of the build that did not stop it,
 // and what it left out at the top of the app.
 func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir, pkgDir, cacheDir, lockID string, plugins []string) (warnings, leftOut []string, err error) {
+	// esbuild names files by their real paths (#350). clearOut takes the
+	// directories as given: an -out that is a link is removed as a link, not
+	// emptied where it leads.
+	givenApp, givenOut := appDir, outDir
+	appDir, outDir, pkgDir = compat.Real(appDir), compat.Real(outDir), compat.Real(pkgDir)
 	minifiedDir, pack := "", ""
 	if cacheDir != "" {
 		// The pack of one app, by its directory: builds of two apps at once
@@ -78,14 +85,17 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	}
 	// The packages are minified meanwhile: they need nothing of the bundle,
 	// which leaves cores idle. Their errors come after the bundle's, as
-	// they would if they were minified after it.
+	// they would if they were minified after it. A return before then stops
+	// them, and waits for them to stop.
+	hostCtx, cancelHost := context.WithCancel(ctx)
 	var hosted *hostedPackages
 	var hostErr error
 	var minifying sync.WaitGroup
-	minifying.Go(func() {
-		hosted, hostErr = hostPackages(pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
-	})
 	defer minifying.Wait()
+	defer cancelHost()
+	minifying.Go(func() {
+		hosted, hostErr = hostPackages(hostCtx, pkgDir, minifier{dir: minifiedDir, esbuild: version}, &made.Production)
+	})
 	// The bundle finds the packages the app imports, which spares a walk of
 	// the app's modules to check the record, but for when it cannot tell, or
 	// fails: then the walk's error comes first, as it would without the
@@ -102,18 +112,20 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 		}
 	}
 	cc.keep()
-	if err := clearOut(appDir, outDir); err != nil {
-		return nil, nil, err
-	}
 	if bundleErr != nil {
 		return nil, nil, bundleErr
-	}
-	if err := scripts.write(outDir); err != nil {
-		return nil, nil, err
 	}
 	minifying.Wait()
 	if hostErr != nil {
 		return nil, nil, hostErr
+	}
+	// Only a build that got this far replaces the last one.
+	if err := clearOut(givenApp, givenOut); err != nil {
+		return nil, nil, err
+	}
+	outDir = compat.Real(givenOut)
+	if err := scripts.write(outDir); err != nil {
+		return nil, nil, err
 	}
 	if err := hosted.write(outDir); err != nil {
 		return nil, nil, err
@@ -681,30 +693,61 @@ func clearOut(appDir, outDir string) error {
 	return os.MkdirAll(outDir, 0o755)
 }
 
-// Root-relative URLs in src and href attributes, in double or single quotes
-// and in any case, as importmap.Entries reads them.
-var rootURL = regexp.MustCompile(`(?i)\b(src|href)\s*=\s*(?:"/([^"/][^"]*)"|'/([^'/][^']*)')`)
-
-// builtPage inserts head and makes the page's own URLs relative, pointing
-// those of hashed, the entries and style sheets, at the files named by their
-// content.
+// builtPage inserts head and makes the page's own root-relative URLs
+// relative, pointing those of hashed, the entries and style sheets, at the
+// files named by their content, however the page writes them. It rewrites the
+// src and href of the page's tags, as importmap.PageEntries reads them, not
+// text that looks like one, as in a script.
 func builtPage(page, head string, hashed map[string]string) (string, error) {
 	if !strings.Contains(page, "<!-- importmap -->") {
 		return "", errors.New(`index.html has no <!-- importmap --> marker; add <!-- importmap --> inside <head>, before any <script type="module">`)
 	}
-	page = rootURL.ReplaceAllStringFunc(page, func(attr string) string {
-		m := rootURL.FindStringSubmatch(attr)
-		url, quote := m[2], `"`
-		if m[3] != "" {
-			url, quote = m[3], `'`
+	var built strings.Builder
+	last := 0
+	for _, at := range tagURLs([]byte(page)) {
+		raw := page[at[0]:at[1]]
+		url, quote := raw, `"`
+		if n := len(raw); n >= 2 && (raw[0] == '"' || raw[0] == '\'') && raw[n-1] == raw[0] {
+			url, quote = raw[1:n-1], raw[:1]
 		}
-		built, ok := hashed[url]
-		if !ok {
-			built = builtName(url)
+		var to string
+		if file, ok := compat.ResolveURL("index.html", html.UnescapeString(url)); ok && hashed[file] != "" {
+			to = href(hashed[file])
+		} else if root, ok := strings.CutPrefix(url, "/"); ok && root != "" && root[0] != '/' {
+			to = href(builtName(root))
+		} else {
+			continue // relative already, or another origin's
 		}
-		return m[1] + `=` + quote + href(built) + quote
-	})
-	return strings.Replace(page, "<!-- importmap -->", head, 1), nil
+		built.WriteString(page[last:at[0]])
+		built.WriteString(quote + to + quote)
+		last = at[1]
+	}
+	built.WriteString(page[last:])
+	return strings.Replace(built.String(), "<!-- importmap -->", head, 1), nil
+}
+
+// tagURLs finds the value of each src and href attribute of page's tags, with
+// its quotes, as offsets into page.
+func tagURLs(page []byte) [][2]int {
+	var found [][2]int
+	// A copy: the lexer writes into what it reads.
+	in := parse.NewInputString(string(page))
+	l := htmllex.NewLexer(in)
+	for {
+		tt, _ := l.Next()
+		if tt == htmllex.ErrorToken {
+			return found
+		}
+		if key := strings.ToLower(string(l.AttrKey())); tt == htmllex.AttributeToken && (key == "src" || key == "href") {
+			// An attribute's token ends with its value, where the input now
+			// is. The tokens leave out some spaces, so their lengths do not
+			// add up to it.
+			if value := l.AttrVal(); len(value) > 0 {
+				end := in.Offset()
+				found = append(found, [2]int{end - len(value), end})
+			}
+		}
+	}
 }
 
 var (

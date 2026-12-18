@@ -226,6 +226,21 @@ func TestRewrite_LinkDirEscapeDeep(t *testing.T) {
 	assert.ErrorContains(t, err, "outside src")
 }
 
+// An app reached through a link is the app, though esbuild names its files
+// by their real paths (#350).
+func TestImports_Rewrite_ThroughALink(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(testApp(t), link); err != nil {
+		t.Skip("cannot make a link here:", err)
+	}
+
+	got, err := Rewrite(link, "src/main.tsx", `import "./App"; import "/src/lib/utils";`, false)
+
+	require.NoError(t, err)
+	assert.Contains(t, got, `import "./App.tsx";`)
+	assert.Contains(t, got, `import "./lib/utils.ts";`)
+}
+
 func TestRewrite_LinkDirInsideAppOutsideSrc(t *testing.T) {
 	app := testApp(t)
 	require.NoError(t, os.WriteFile(filepath.Join(app, "package.json"), []byte("{}"), 0o644))
@@ -395,4 +410,14 @@ func TestImports_Rewrite_Test(t *testing.T) {
 			assert.ErrorContains(t, err, `imports "`+specifier+`", which is a test: tests are not part of the app`)
 		})
 	}
+}
+
+func TestImports_Rewrite_TestImportsTest(t *testing.T) {
+	app := testApp(t)
+	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "fake_test.ts"), nil, 0o644))
+
+	code, err := Rewrite(app, "src/a_test.ts", `import "./fake_test.ts";`, false)
+
+	require.NoError(t, err)
+	assert.Contains(t, code, `"./fake_test.ts"`)
 }

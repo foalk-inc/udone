@@ -1,7 +1,7 @@
 import { Show } from "solid-js";
 import CodeBlock from "./components/CodeBlock.tsx";
-import { BarChart, GroupedBarChart } from "./components/BarChart.tsx";
-import { build, type BuildReport, type Metric, type PageLoad } from "./build.data.ts";
+import { BarChart, GroupedBarChart, range, type GroupedRow, type SeriesMeta } from "./components/BarChart.tsx";
+import { build, type BuildReport, type Metric, type PageLoad, type Span } from "./build.data.ts";
 
 const reproduce = `go build -o udone ./cmd/udone
 go run ./bench/build -udone ./udone -wasm udone-solid.wasm -json report.json`;
@@ -12,7 +12,58 @@ const rawData = "https://github.com/udone-dev/udone/blob/main/docs/src/build.dat
 export function buildLabel(tool: string): string {
   if (tool === "vite") return "Vite";
   if (tool === "udone-cached") return "udone, rebuild with its cache";
+  if (tool === "udone-prerender") return "udone, prerender experiment";
   return tool;
+}
+
+/** The variant of udone that writes the page's first render into its HTML. */
+const prerender = "udone-prerender";
+
+/** Vite as it builds by default, with no plugin that prerenders. */
+const viteDefault = "Vite, default (no SSG plugin)";
+
+function findMetric(report: PageLoad, name: string): Metric | undefined {
+  return report.metrics.find((m) => m.name === name);
+}
+
+function sameNetwork(a: PageLoad, b: PageLoad): boolean {
+  return a.protocol === b.protocol && a.rttMs === b.rttMs && a.mbps === b.mbps &&
+    Boolean(a.repeat) === Boolean(b.repeat) && Boolean(a.changed) === Boolean(b.changed) &&
+    brotli(a) === brotli(b);
+}
+
+/**
+ * A chart row of the metric name per network: udone with the prerender
+ * experiment, if withPrerender, then udone, then Vite. Vite's is from the
+ * comparison with udone; a network that lacks a value is left out.
+ */
+function threeWay(
+  udone: readonly PageLoad[],
+  prerendered: readonly PageLoad[],
+  name: string,
+  withPrerender: boolean,
+): GroupedRow[] {
+  return udone.flatMap((r): GroupedRow[] => {
+    const m = findMetric(r, name);
+    if (!m) return [];
+    if (!withPrerender) {
+      return [{
+        label: network(r),
+        values: [m.b.median, m.a.median],
+        details: [value(m, "b"), value(m, "a")],
+        ranges: ranges(m),
+      }];
+    }
+    const p = prerendered.find((x) => sameNetwork(x, r));
+    const pm = p ? findMetric(p, name) : undefined;
+    if (!pm) return [];
+    return [{
+      label: network(r),
+      values: [pm.b.median, m.b.median, m.a.median],
+      details: [value(pm, "b"), value(m, "b"), value(m, "a")],
+      ranges: [ranges(pm)[0], ...ranges(m)],
+    }];
+  });
 }
 
 function metric(report: PageLoad, name: string): Metric {
@@ -42,9 +93,40 @@ function paired(reports: readonly PageLoad[]): readonly PageLoad[] {
   return [...reports].sort((x, y) => order.indexOf(connection(x)) - order.indexOf(connection(y)));
 }
 
-function value(m: Metric, side: "a" | "b"): string {
-  const n = m[side].median;
+function amount(m: Metric, n: number): string {
   return m.unit === "" ? n.toFixed(0) : `${n.toFixed(0)} ${m.unit}`;
+}
+
+function value(m: Metric, side: "a" | "b"): string {
+  return amount(m, m[side].median);
+}
+
+/** The ranges of both sides of a metric, udone's (b) first. */
+function ranges(m: Metric) {
+  return [
+    range(m.b.medianRange, (n) => amount(m, n)),
+    range(m.a.medianRange, (n) => amount(m, n)),
+  ] as const;
+}
+
+function percent(n: number): string {
+  return `${n > 0 ? "+" : ""}${n.toFixed(1)}%`;
+}
+
+/** How udone's median compares with Vite's, with the range of that across runs. */
+export function comparison(
+  m: { readonly change: number; readonly changeRange?: Span },
+  a: string,
+  b: string,
+): string {
+  const spread = m.changeRange
+    ? ` (range ${percent(m.changeRange[0])} to ${percent(m.changeRange[1])} across runs)`
+    : "";
+  return `${b} against ${a}: ${percent(m.change)}${spread}`;
+}
+
+function seconds(ms: number): string {
+  return `${(ms / 1000).toFixed(2)} s`;
 }
 
 export default function Build() {
@@ -68,7 +150,8 @@ export default function Build() {
             label: buildLabel(b.tool),
             value: b.medianMs,
             highlight: b.tool !== "vite",
-            detail: `${(b.medianMs / 1000).toFixed(2)} s`,
+            detail: seconds(b.medianMs),
+            range: range(b.medianMsRange, seconds),
           }))}
         />
         <BarChart
@@ -92,9 +175,16 @@ export default function Build() {
       <p>
         Vite's output is one bundle; udone's is the app's code and the packages, minified but not
         bundled, with <code>modulepreload</code> links, in more requests. For this app the bundle
-        loads a few percent sooner on every emulated network, and about an eighth sooner with no
+        loads a few percent sooner on every emulated network, and about a sixth sooner with no
         emulation. On a returning visit both load almost everything from the browser's cache, and
         Vite's is still faster.
+      </p>
+      <p>
+        With the <a href="/experiments">prerender experiment</a>, udone writes the counter's first
+        render into its HTML, so it shows its first content about a seventh to a quarter sooner
+        than Vite on every emulated network. The page answers a click a few percent later than
+        Vite's, as plain udone does, and with no emulation it is slower to show and to answer. The
+        build then takes about five times as long, most of it starting the browser.
       </p>
       <LoadChart report={build} />
 
@@ -122,10 +212,22 @@ export function BuildCache() {
   );
 }
 
-/** The page loads of one run of bench/build: Vite against udone, per network. */
+/**
+ * The page loads of one run of bench/build: Vite against udone, per network,
+ * and against udone with the prerender experiment where the run has it.
+ */
 export function LoadChart(props: { readonly report: BuildReport }) {
-  const valid = () => paired(props.report.pageLoads.filter((r) => r.metrics.length > 0));
+  const valid = () => paired(props.report.pageLoads.filter((r) => r.metrics.length > 0 && r.b !== prerender));
+  const prerendered = () => props.report.pageLoads.filter((r) => r.metrics.length > 0 && r.b === prerender);
   const dropped = () => props.report.pageLoads.filter((r) => r.metrics.length === 0);
+  const hasPrerender = () => prerendered().length > 0;
+  const series = (): SeriesMeta[] => [
+    ...(hasPrerender() ? [{ label: "udone, prerender experiment", tone: "udone-alt" as const }] : []),
+    { label: "udone", tone: "udone" },
+    { label: viteDefault, tone: "other" },
+  ];
+  const paint = () => threeWay(valid(), prerendered(), "lcp", true);
+  const interactive = () => threeWay(valid(), prerendered(), "interactive", hasPrerender());
 
   return (
     <>
@@ -142,6 +244,8 @@ export function LoadChart(props: { readonly report: BuildReport }) {
             label: network(r),
             values: [ready.b.median, ready.a.median],
             details: [value(ready, "b"), value(ready, "a")],
+            ranges: ranges(ready),
+            note: comparison(ready, "Vite", "udone"),
           };
         })}
       />
@@ -160,6 +264,7 @@ export function LoadChart(props: { readonly report: BuildReport }) {
               label: network(r),
               values: [reqs.b.median, reqs.a.median],
               details: [value(reqs, "b"), value(reqs, "a")],
+              ranges: ranges(reqs),
             };
           })}
         />
@@ -176,6 +281,7 @@ export function LoadChart(props: { readonly report: BuildReport }) {
               label: network(r),
               values: [bytes.b.median, bytes.a.median],
               details: [value(bytes, "b"), value(bytes, "a")],
+              ranges: ranges(bytes),
             };
           })}
         />
@@ -216,6 +322,38 @@ export function LoadChart(props: { readonly report: BuildReport }) {
         To emulate a network, Chrome has to watch every request, and that adds time to each. An
         output that makes more requests, as udone's does, pays it more often.
       </p>
+
+      <Show when={paint().length > 0 || interactive().length > 0}>
+        <h4 data-since="0.5.0">Content first, then clicks</h4>
+        <p data-since="0.5.0">
+          First content above waits for the page's scripts. With the{" "}
+          <a href="/experiments">prerender experiment</a>, udone also writes the page's first
+          render into its HTML, which shows before the scripts have run; the browser's largest
+          contentful paint times that. A page answers a click only once its scripts have run:{" "}
+          <em>interactive</em>{" "}
+          is when a click on the counter's button, made every few milliseconds from when there is
+          one, first changes its count, timed alike for each build. Vite builds as it does by
+          default, with no plugin that prerenders.
+        </p>
+        <div class="chart-grid">
+          <Show when={paint().length > 0}>
+            <GroupedBarChart
+              title="Largest contentful paint by network"
+              cue="Shorter is better"
+              series={series()}
+              rows={paint()}
+            />
+          </Show>
+          <Show when={interactive().length > 0}>
+            <GroupedBarChart
+              title="Interactive by network"
+              cue="Shorter is better"
+              series={series()}
+              rows={interactive()}
+            />
+          </Show>
+        </div>
+      </Show>
     </>
   );
 }

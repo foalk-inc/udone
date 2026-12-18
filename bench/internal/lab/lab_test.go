@@ -90,6 +90,18 @@ func TestMetrics(t *testing.T) {
 	assert.Empty(t, metrics(a, nil), "a variant whose every load stalled has nothing to compare")
 }
 
+func TestMetrics_Interactive(t *testing.T) {
+	a := []browser.Sample{{Ready: 1000, LCP: 1200, Interactive: 1100}, {Ready: 1000, LCP: 1200, Interactive: 1100}}
+	b := []browser.Sample{{Ready: 1000, LCP: 300, Interactive: 1210}, {Ready: 1000, LCP: 300, Interactive: 1210}}
+
+	got := metrics(a, b)
+
+	require.Len(t, got, 6)
+	assert.Equal(t, "interactive", got[2].Name, "after the times to content")
+	assert.Equal(t, "ms", got[2].Unit)
+	assert.InDelta(t, 10, got[2].Change, 1e-9)
+}
+
 func TestPercentOf(t *testing.T) {
 	assert.Equal(t, 50.0, percentOf(1, 2))
 	assert.Equal(t, 0.0, percentOf(1, 0), "JSON has no infinity")
@@ -434,4 +446,17 @@ func TestReport_Brotli(t *testing.T) {
 	data, err = json.Marshal(r)
 	require.NoError(t, err)
 	assert.NotContains(t, string(data), "encoding", "a gzip row keeps its shape")
+}
+
+func TestContentType(t *testing.T) {
+	tests := map[string]string{
+		"a.js":  "text/javascript; charset=utf-8",
+		"a.mjs": "text/javascript; charset=utf-8",
+		"a.css": "text/css; charset=utf-8",
+	}
+	for name, want := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, want, contentType(name, nil))
+		})
+	}
 }

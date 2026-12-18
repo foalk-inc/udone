@@ -1,6 +1,6 @@
 import CodeBlock from "./components/CodeBlock.tsx";
-import { BarChart, ChartBadges } from "./components/BarChart.tsx";
-import { playground, type PlaygroundEngine } from "./playground.data.ts";
+import { BarChart, ChartBadges, range } from "./components/BarChart.tsx";
+import { playground, type PlaygroundEngine, type PlaygroundStat } from "./playground.data.ts";
 
 const reproduce = `GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o play/src/wasm/udone.wasm ./cmd/udone-wasm
 go run ./bench/playground -n 5 -edits 5 -json report.json`;
@@ -22,15 +22,13 @@ function formatMs(ms: number): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms.toFixed(0)} ms`;
 }
 
-function bars(
-  value: (e: PlaygroundEngine) => number,
-  detail: (e: PlaygroundEngine) => string,
-) {
+function bars(stat: (e: PlaygroundEngine) => PlaygroundStat, format: (n: number) => string) {
   return playground.engines.map((e) => ({
     label: engineNames[e.name] ?? e.name,
-    value: value(e),
+    value: stat(e).median,
     highlight: isUdone(e.name),
-    detail: detail(e),
+    detail: format(stat(e).median),
+    range: range(stat(e).medianRange, format),
   }));
 }
 
@@ -43,37 +41,42 @@ export default function Playground() {
         <code>Sandpack</code>, and StackBlitz <code>WebContainer</code>. Each bar shows the median
         of {playground.runs} cold/warm runs and {playground.runs * playground.edits} live edits.
       </p>
+      <p data-since="0.6.0">
+        An edit updates the preview in place, as <code>udone dev</code> does, so components keep
+        their state. Where <code>udone dev</code> would reload the page, such as an edit of{" "}
+        <code>index.html</code>, the preview loads anew.
+      </p>
 
       <div class="chart-grid">
         <BarChart
           title="Cold load"
           cue="Shorter is better"
-          items={bars((e) => e.cold_ms.median, (e) => formatMs(e.cold_ms.median))}
+          items={bars((e) => e.cold_ms, formatMs)}
         />
         <BarChart
           title="Warm reload"
           cue="Shorter is better"
-          items={bars((e) => e.warm_ms.median, (e) => formatMs(e.warm_ms.median))}
+          items={bars((e) => e.warm_ms, formatMs)}
         />
         <BarChart
           title="Live edit"
           cue="Shorter is better"
-          items={bars((e) => e.edit_ms.median, (e) => `${e.edit_ms.median.toFixed(1)} ms`)}
+          items={bars((e) => e.edit_ms, (n) => `${n.toFixed(1)} ms`)}
         />
         <BarChart
           title="Network requests"
           cue="Fewer is better"
-          items={bars((e) => e.requests.median, (e) => `${e.requests.median.toFixed(0)} requests`)}
+          items={bars((e) => e.requests, (n) => `${n.toFixed(0)} requests`)}
         />
         <BarChart
           title="Transferred size"
           cue="Smaller is better"
-          items={bars((e) => e.transfer_mb.median, (e) => `${e.transfer_mb.median.toFixed(1)} MB`)}
+          items={bars((e) => e.transfer_mb, (n) => `${n.toFixed(1)} MB`)}
         />
         <BarChart
           title="JS heap"
           cue="Smaller is better"
-          items={bars((e) => e.js_heap_mb.median, (e) => `${e.js_heap_mb.median.toFixed(1)} MB`)}
+          items={bars((e) => e.js_heap_mb, (n) => `${n.toFixed(1)} MB`)}
         />
       </div>
 

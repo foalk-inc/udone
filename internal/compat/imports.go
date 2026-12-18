@@ -223,6 +223,7 @@ func IsTest(slashRel string) bool {
 // blank with nothing said. A module whose imports all name their files is
 // returned as it is.
 func Rewrite(appDir, file, code string, minify bool) (string, error) {
+	appDir = Real(appDir)
 	dir := filepath.Dir(filepath.Join(appDir, filepath.FromSlash(file)))
 	tsconfig := Tsconfig(appDir)
 	// Without a package.json that names itself, a bare specifier such as
@@ -271,7 +272,7 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 				if !strings.HasPrefix(filepath.ToSlash(inApp), "src/") {
 					return asWritten, fmt.Errorf("imports %q, which is outside src: only what is under src is served", args.Path)
 				}
-				if IsTest(filepath.ToSlash(inApp)) {
+				if IsTest(filepath.ToSlash(inApp)) && !IsTest(file) { // a test may import a helper named as one
 					return asWritten, fmt.Errorf("imports %q, which is a test: tests are not part of the app", args.Path)
 				}
 				specifier := filepath.ToSlash(rel)

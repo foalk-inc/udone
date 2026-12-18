@@ -57,3 +57,18 @@ func TestRuntimeOf(t *testing.T) {
 		})
 	}
 }
+
+func TestRendersInPlace(t *testing.T) {
+	tests := map[string]bool{
+		ReactPlugin:  true,
+		PreactPlugin: true,
+		SolidPlugin:  false,
+		HonoPlugin:   false,
+		"":           false,
+	}
+	for runtime, want := range tests {
+		t.Run(runtime, func(t *testing.T) {
+			assert.Equal(t, want, RendersInPlace(runtime))
+		})
+	}
+}

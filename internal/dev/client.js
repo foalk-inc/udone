@@ -1,28 +1,5 @@
-// HMR client: the subset of `import.meta.hot` that solid-js/refresh uses.
-const modules = new Map(); // id -> { data, callbacks, accepted }
-
-export function createHotContext(id) {
-  let mod = modules.get(id);
-  if (!mod) modules.set(id, (mod = { data: {} }));
-  // Each evaluation registers its own callbacks.
-  mod.callbacks = [];
-  mod.disposers = [];
-  mod.accepted = false;
-  return {
-    data: mod.data,
-    // Runs before the next version is evaluated.
-    dispose(callback) {
-      mod.disposers.push(callback);
-    },
-    accept(callback) {
-      mod.accepted = true;
-      if (callback) mod.callbacks.push(callback);
-    },
-    invalidate() {
-      location.reload();
-    },
-  };
-}
+// HMR client of the dev server. It follows internal/hot's hot.js, in the
+// same module, whose createHotContext and update it uses.
 
 function showError(message) {
   let box = document.getElementById("udone-error");
@@ -67,13 +44,7 @@ async function apply({ type, id, message }) {
     }
     return;
   }
-  const mod = modules.get(id);
-  if (type !== "update" || !mod?.accepted) return location.reload();
-  // The callbacks of the running version receive the new module.
-  const callbacks = mod.callbacks;
-  for (const dispose of mod.disposers) dispose(mod.data);
-  const next = await import(`${id}?t=${Date.now()}-${++seq}`);
-  for (const callback of callbacks) callback(next);
+  if (type !== "update" || !(await update(id, `${id}?t=${Date.now()}-${++seq}`))) return location.reload();
   console.log(`[udone] updated ${id}`);
 }
 

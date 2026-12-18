@@ -309,3 +309,33 @@ func BenchmarkHelper_Resolve_Start(b *testing.B) {
 		})
 	}
 }
+
+// A request already cancelled does not compile the module, which it would
+// wait seconds for.
+func TestHelper_CanceledContext(t *testing.T) {
+	tests := map[string]func(ctx context.Context, h *wasm.Helper) error{
+		"resolve": func(ctx context.Context, h *wasm.Helper) error {
+			_, err := h.Resolve(ctx, nil, false)
+			return err
+		},
+		"resolve with the interpreter": func(ctx context.Context, h *wasm.Helper) error {
+			_, err := h.Resolve(ctx, nil, true)
+			return err
+		},
+		"compile": func(ctx context.Context, h *wasm.Helper) error {
+			_, err := h.Compile(ctx, "a.tsx", []byte(`export const a = 1;`))
+			return err
+		},
+	}
+	for name, call := range tests {
+		t.Run(name, func(t *testing.T) {
+			h := wasm.New(t.Context(), []byte("not wasm"), "", slog.New(slog.DiscardHandler)) // compiling it would fail
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+
+			err := call(ctx, h)
+
+			assert.ErrorIs(t, err, context.Canceled)
+		})
+	}
+}
