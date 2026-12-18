@@ -1,4 +1,61 @@
+import { For } from "solid-js";
 import CodeBlock from "./components/CodeBlock.tsx";
+
+type Change = "removed" | "new" | "changed" | "moved";
+
+interface Entry {
+  /** The tree drawing before the name, such as "├── ". */
+  readonly branch: string;
+  readonly name: string;
+  readonly change?: Change;
+  readonly note?: string;
+}
+
+const vite: readonly Entry[] = [
+  { branch: "", name: "my-app/" },
+  { branch: "├── ", name: "index.html" },
+  { branch: "├── ", name: "package.json" },
+  { branch: "├── ", name: "package-lock.json", change: "removed" },
+  { branch: "├── ", name: "node_modules/", change: "removed" },
+  { branch: "├── ", name: "vite.config.ts", change: "removed" },
+  { branch: "├── ", name: "public/", change: "removed" },
+  { branch: "│   └── ", name: "favicon.ico", change: "moved" },
+  { branch: "└── ", name: "src/" },
+  { branch: "    ├── ", name: "main.tsx" },
+  { branch: "    └── ", name: "App.tsx" },
+];
+
+const udone: readonly Entry[] = [
+  { branch: "", name: "my-app/" },
+  { branch: "├── ", name: "index.html", change: "changed", note: "<!-- importmap -->" },
+  { branch: "├── ", name: "package.json", change: "changed", note: "\"udone\" field" },
+  { branch: "├── ", name: "js.lock", change: "new", note: "from tidy" },
+  { branch: "├── ", name: "js.importmap.json", change: "new", note: "from tidy" },
+  { branch: "├── ", name: "favicon.ico", change: "moved", note: "from public/" },
+  { branch: "└── ", name: "src/", note: "as it was" },
+  { branch: "    ├── ", name: "main.tsx" },
+  { branch: "    └── ", name: "App.tsx" },
+];
+
+function Tree(props: { readonly title: string; readonly entries: readonly Entry[] }) {
+  return (
+    <figure class="tree">
+      <figcaption>{props.title}</figcaption>
+      <ul>
+        <For each={props.entries}>
+          {(entry) => (
+            <li class={entry.change ? `is-${entry.change}` : undefined}>
+              <span class="tree-branch" aria-hidden="true">{entry.branch}</span>
+              <span class="tree-name">{entry.name}</span>
+              {entry.change && <span class="tree-change">{entry.change}</span>}
+              {entry.note && <span class="tree-note">{entry.note}</span>}
+            </li>
+          )}
+        </For>
+      </ul>
+    </figure>
+  );
+}
 
 const marker = `<head>
   <!-- importmap -->
@@ -13,6 +70,10 @@ export default function FromVite() {
         imports, CSS modules, and <code>import.meta.env</code> with the <code>vite-env</code>{" "}
         plugin. Moving takes a few steps, and udone names each one that is missing.
       </p>
+      <div class="tree-compare">
+        <Tree title="Vite" entries={vite} />
+        <Tree title="udone" entries={udone} />
+      </div>
       <p data-since="0.6.0">
         A Solid app must move to Solid 2 (<code>solid-js</code> 2 and <code>@solidjs/web</code>)
         first: udone has Solid 2's compiler only. React and Preact apps move as they are.

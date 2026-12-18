@@ -299,6 +299,83 @@ td:first-child {
   font-size: 0.88rem;
 }
 
+/* ---------- File trees (Moving from Vite) ---------- */
+.tree-compare {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+  gap: var(--space-3);
+  margin: var(--space-4) 0;
+}
+
+.tree {
+  margin: 0;
+  padding: var(--space-3);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-x: auto;
+}
+
+.tree figcaption {
+  margin-bottom: var(--space-2);
+  font-weight: 600;
+}
+
+.tree ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  line-height: 1.7;
+}
+
+.tree li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  white-space: nowrap;
+}
+
+.tree-branch {
+  white-space: pre;
+  color: var(--text-dim);
+  margin-right: -0.5rem;
+}
+
+.tree-note {
+  color: var(--text-dim);
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+}
+
+.tree-change {
+  padding: 0 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-family: var(--font-sans);
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.tree li.is-removed .tree-name {
+  color: var(--text-dim);
+  text-decoration: line-through;
+}
+
+.tree li.is-new .tree-change,
+.tree li.is-changed .tree-change,
+.tree li.is-moved .tree-change {
+  border-color: var(--chart-udone);
+  color: var(--chart-udone);
+}
+
+.tree li.is-new .tree-change {
+  background: var(--chart-udone);
+  color: var(--accent-text);
+}
+
 /* ---------- Status note ---------- */
 .known-limits {
   display: flex;
