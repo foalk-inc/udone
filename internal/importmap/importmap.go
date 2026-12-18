@@ -119,6 +119,25 @@ const CommonJSPlugin = "commonjs"
 // their keys in web-features: its modules load through an import map.
 var Features = []string{"html.elements.script.type.importmap"}
 
+// JSONModules is the key in web-features of JSON modules, which udone loads a
+// .json file a CommonJS file requires as: import … with { type: "json" }.
+const JSONModules = "javascript.statements.import.import_attributes.type_json"
+
+// RequiresJSON reports whether a CommonJS file of r, in dev or in the build,
+// requires a .json file, which the page then loads as a JSON module.
+func (r Record) RequiresJSON() bool {
+	for _, m := range []Map{r.Map, r.Production} {
+		for _, requires := range m.Requires {
+			for _, target := range requires {
+				if path.Ext(target) == ".json" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // ReactRefreshPlugin is the plugin that keeps React state across edits in the
 // dev server: the development build registers components with the runtime
 // of the react-refresh package, which the app then imports like any other.

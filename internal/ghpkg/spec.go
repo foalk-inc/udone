@@ -168,24 +168,24 @@ func (s Spec) String() string {
 	return "git:" + s.Tag
 }
 
-// Pick chooses the tag s asks for among tags (name to commit): the tag of
+// Pick chooses the tag s asks for among tags (name to TagRef): the tag of
 // that name, or the newest release version in the range. It returns the
-// tag, its commit and the version, without a "v".
-func (s Spec) Pick(tags map[string]string) (tag, commit, version string, err error) {
+// tag, its TagRef and the version, without a "v".
+func (s Spec) Pick(tags map[string]TagRef) (tag string, ref TagRef, version string, err error) {
 	if s.Tag != "" {
-		commit, ok := tags[s.Tag]
+		ref, ok := tags[s.Tag]
 		if !ok {
-			return "", "", "", fmt.Errorf("%s: no tag %s", s.CanonicalName(), s.Tag)
+			return "", TagRef{}, "", fmt.Errorf("%s: no tag %s", s.CanonicalName(), s.Tag)
 		}
 		v := canonical(s.Tag)
 		if v == "" {
-			return "", "", "", fmt.Errorf("%s: tag %s is not a semver version", s.CanonicalName(), s.Tag)
+			return "", TagRef{}, "", fmt.Errorf("%s: tag %s is not a semver version", s.CanonicalName(), s.Tag)
 		}
-		return s.Tag, commit, v[1:], nil
+		return s.Tag, ref, v[1:], nil
 	}
 	r, err := parseRange(s.Range)
 	if err != nil {
-		return "", "", "", err
+		return "", TagRef{}, "", err
 	}
 	best := ""
 	for name := range tags {
@@ -199,7 +199,7 @@ func (s Spec) Pick(tags map[string]string) (tag, commit, version string, err err
 		}
 	}
 	if best == "" {
-		return "", "", "", fmt.Errorf("%s: no tag in the range", s.CanonicalName())
+		return "", TagRef{}, "", fmt.Errorf("%s: no tag in the range", s.CanonicalName())
 	}
 	return best, tags[best], canonical(best)[1:], nil
 }
