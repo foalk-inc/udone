@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 func FuzzParsePack(f *testing.F) {
@@ -86,7 +87,51 @@ func FuzzParseRefs(f *testing.F) {
 	f.Add([]byte("zzzzbad"))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		_, _ = parseRefs(data)
+		tags, err := parseRefs(data)
+		if err != nil {
+			return
+		}
+		checkTagRefs(t, tags)
+	})
+}
+
+func FuzzParseGitTags(f *testing.F) {
+	sha := func(c string) string { return strings.Repeat(c, 40) }
+	f.Add([]byte(sha("a") + "\trefs/tags/v1.0.0\n" + sha("b") + "\trefs/tags/v1.1.0\n" + sha("c") + "\trefs/tags/v1.1.0^{}\n"))
+	f.Add([]byte(sha("c") + "\trefs/tags/v2.0.0^{}\r\n"))
+	f.Add([]byte(sha("A") + "\trefs/tags/v1.0.0\n"))
+	f.Add([]byte("\t\n\t\t"))
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		checkTagRefs(t, parseGitTags(data))
+	})
+}
+
+// checkTagRefs fails t unless every tag names objects that can be fetched.
+func checkTagRefs(t *testing.T, tags map[string]TagRef) {
+	t.Helper()
+	for name, tr := range tags {
+		if !isObjectSHA(tr.RefSHA) || !isObjectSHA(tr.CommitSHA) {
+			t.Fatalf("tag %q: %+v is not two object names", name, tr)
+		}
+	}
+}
+
+func FuzzParseNetrc(f *testing.F) {
+	f.Add("machine a.test login u password p\n")
+	f.Add("machine a.test\r\n  login u\r\n  password p\r\n")
+	f.Add("macdef init\nmachine evil.test login x password y\n\nmachine a.test login u password p\n")
+	f.Add("machine a.test login u password p\ndefault login d password dp\n")
+	f.Add("machine\nlogin")
+
+	f.Fuzz(func(t *testing.T, data string) {
+		for _, e := range parseNetrc(data) {
+			for _, v := range []string{e.machine, e.login, e.password} {
+				if v == "" || strings.ContainsFunc(v, unicode.IsSpace) {
+					t.Fatalf("entry %+v has an empty or spaced value", e)
+				}
+			}
+		}
 	})
 }
 

@@ -3,7 +3,6 @@ package ghpkg
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -70,29 +69,11 @@ func (s *Source) tagsGit(ctx context.Context, gitURL string) (tags map[string]Ta
 func parseGitTags(out []byte) map[string]TagRef {
 	tags := map[string]TagRef{}
 	for line := range strings.SplitSeq(string(out), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		sha, ref, ok := strings.Cut(line, "\t")
-		if !ok || len(sha) != 40 {
-			continue
-		}
-		name, ok := strings.CutPrefix(ref, "refs/tags/")
-		if !ok {
-			continue
-		}
-		if base, peeled := strings.CutSuffix(name, "^{}"); peeled {
-			tr := tags[base]
-			tr.CommitSHA = sha
-			tags[base] = tr
-		} else {
-			tr := tags[name]
-			tr.RefSHA = sha
-			if tr.CommitSHA == "" {
-				tr.CommitSHA = sha
-			}
-			tags[name] = tr
+		if sha, ref, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "\t"); ok {
+			addTagRef(tags, sha, ref)
 		}
 	}
-	return tags
+	return dropPeeledOnly(tags)
 }
 
 // fetchPackGit fetches a shallow packfile with the user's git and returns its
@@ -101,7 +82,7 @@ func (s *Source) fetchPackGit(ctx context.Context, gitURL, wantSHA string) (pack
 	if err := validateGitRepoURL(gitURL); err != nil {
 		return nil, err
 	}
-	if _, err := hex.DecodeString(wantSHA); err != nil || len(wantSHA) != 40 {
+	if !isObjectSHA(wantSHA) {
 		return nil, fmt.Errorf("git: invalid object SHA %q", wantSHA)
 	}
 	dir, err := os.MkdirTemp("", "udone-git-")
