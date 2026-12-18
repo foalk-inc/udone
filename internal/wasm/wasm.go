@@ -11,12 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
 	"runtime/debug"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,7 +65,7 @@ type Helper struct {
 
 	mu     sync.Mutex // guards what follows
 	closed bool
-	all    []*instance // the compile instances that have not failed
+	all    []*instance // the compile instances started, which Close waits for
 	idle   []*instance
 }
 
@@ -76,9 +76,10 @@ const maxInstances = 8
 
 // instance is a long-lived compile instance and the pipes to it.
 type instance struct {
-	stdin  io.WriteCloser
+	stdin  *io.PipeWriter
 	stdout *bufio.Reader
-	done   chan struct{} // closed when the instance has exited
+	out    *io.PipeReader // under stdout: closed to stop an instance that failed
+	done   chan struct{}  // closed when the instance has exited
 }
 
 // errClosed is why a closed helper refuses work.
@@ -236,7 +237,7 @@ func (h *Helper) loadQuick() error {
 func (h *Helper) startServe() *instance {
 	stdinR, stdinW := io.Pipe()
 	stdoutR, stdoutW := io.Pipe()
-	in := &instance{stdin: stdinW, stdout: bufio.NewReader(stdoutR), done: make(chan struct{})}
+	in := &instance{stdin: stdinW, stdout: bufio.NewReader(stdoutR), out: stdoutR, done: make(chan struct{})}
 	go func() {
 		defer close(in.done)
 		// The instance runs until its stdin closes, or the runtime does.
@@ -278,12 +279,15 @@ func (h *Helper) acquire(ctx context.Context) (*instance, error) {
 }
 
 // release gives back an instance that acquire gave. One that failed is
-// stopped, since what it answers next may be the rest of an earlier answer.
+// stopped, since what it answers next may be the rest of an earlier answer:
+// its input ends, and what it still writes fails, so that it exits, and
+// Close, which waits for every instance in all, need not wait long.
 func (h *Helper) release(in *instance, failed bool) {
 	h.mu.Lock()
 	if failed {
-		h.all = slices.DeleteFunc(h.all, func(i *instance) bool { return i == in })
-		_ = in.stdin.Close() // not actionable: the instance is left
+		err := errors.New("compiler stopped: it failed")
+		in.out.CloseWithError(err)
+		in.stdin.CloseWithError(err)
 	} else {
 		h.idle = append(h.idle, in)
 	}
@@ -467,9 +471,17 @@ func (d *Development) entry(name string, source []byte) string {
 }
 
 // packHeader starts a pack. Each entry follows it: its key, a space, the
-// length of its code in bytes and a newline, then the code. Entries appended
-// later win.
-const packHeader = "udone dev compiled 1\n"
+// length of its code in bytes, a space, the sha256 of the code in hex and a
+// newline, then the code. Entries appended later win. The hash tells an entry
+// whose write was cut short, and then another process appended to, from one
+// whole: the length alone would take the next entry's bytes as its code.
+const packHeader = "udone dev compiled 2\n"
+
+// packEntry is one entry of a pack, as append writes it.
+func packEntry(entry, code string) string {
+	sum := sha256.Sum256([]byte(code))
+	return fmt.Sprintf("%s %d %s\n%s", entry, len(code), hex.EncodeToString(sum[:]), code)
+}
 
 // maxPack is the size past which reading a pack drops its older half: each
 // edit of a file appends an entry, and none is removed otherwise.
@@ -494,13 +506,21 @@ func (d *Development) read() {
 	whole := true
 	for rest != "" {
 		line, after, ok := strings.Cut(rest, "\n")
-		entry, size, _ := strings.Cut(line, " ")
-		n, err := strconv.Atoi(size)
-		if !ok || err != nil || n < 0 || n > len(after) {
+		fields := strings.Fields(line)
+		if !ok || len(fields) != 3 {
 			whole = false
 			break
 		}
-		entries = append(entries, kept{entry, after[:n]})
+		n, err := strconv.Atoi(fields[1])
+		if err != nil || n < 0 || n > len(after) {
+			whole = false
+			break
+		}
+		if sum := sha256.Sum256([]byte(after[:n])); hex.EncodeToString(sum[:]) != fields[2] {
+			whole = false
+			break
+		}
+		entries = append(entries, kept{fields[0], after[:n]})
 		rest = after[n:]
 	}
 	if len(data) > maxPack {
@@ -519,7 +539,7 @@ func (d *Development) read() {
 	if !whole {
 		var b strings.Builder
 		for _, e := range entries {
-			fmt.Fprintf(&b, "%s %d\n%s", e.entry, len(e.code), e.code)
+			b.WriteString(packEntry(e.entry, e.code))
 		}
 		d.rewrite([]byte(b.String()))
 	}
@@ -538,23 +558,22 @@ func (d *Development) rewrite(entries []byte) {
 }
 
 // append writes an entry at the end of the pack, starting it if there is
-// none. One write each, so that two processes appending to the pack do not
-// interleave their entries. Failing only costs the next process compiling
-// again.
+// none, whole, as rewrite does, so that no process appends to a pack with no
+// header, or writes a header after another's entries. One write each, so that
+// two processes appending to the pack do not interleave their entries.
+// Failing only costs the next process compiling again.
 func (d *Development) append(entry, code string) {
 	if err := os.MkdirAll(filepath.Dir(d.pack), 0o755); err != nil {
 		return
 	}
-	f, err := os.OpenFile(d.pack, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if _, err := os.Stat(d.pack); errors.Is(err, fs.ErrNotExist) {
+		d.rewrite(nil)
+	}
+	f, err := os.OpenFile(d.pack, os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return
 	}
-	var b strings.Builder
-	if info, err := f.Stat(); err == nil && info.Size() == 0 {
-		b.WriteString(packHeader)
-	}
-	fmt.Fprintf(&b, "%s %d\n%s", entry, len(code), code)
-	_, _ = f.WriteString(b.String()) // not actionable, as above
+	_, _ = f.WriteString(packEntry(entry, code)) // not actionable, as above
 	_ = f.Close()
 }
 

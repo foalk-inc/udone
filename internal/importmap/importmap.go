@@ -1038,6 +1038,9 @@ func WalkApp(ctx context.Context, c compiler, resolver *compat.Resolver, entries
 				if target, ok := resolveApp(args); ok {
 					return api.OnResolveResult{Path: target}, nil
 				}
+				if err := resolver.CaseMismatch(args); err != nil {
+					return api.OnResolveResult{}, err
+				}
 				if strings.HasPrefix(args.Path, ".") || strings.HasPrefix(args.Path, "/") {
 					return api.OnResolveResult{}, nil // esbuild says what is wrong
 				}

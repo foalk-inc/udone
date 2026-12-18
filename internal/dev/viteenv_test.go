@@ -121,3 +121,26 @@ func TestServer_Env_NotWatched(t *testing.T) {
 
 	assert.Contains(t, getMain(t, s), `f("https://b.example.org");`)
 }
+
+// An edit of package.json drops the resolver, which keeps what its "exports"
+// and "imports" gave.
+func TestServer_Watch_PackageJSONDropsResolver(t *testing.T) {
+	app := envApp(t)
+	require.NoError(t, os.WriteFile(filepath.Join(app, "package.json"), []byte(`{"name": "app"}`), 0o644))
+	log := slog.New(slog.DiscardHandler)
+	s := &server{dir: app, app: os.DirFS(app), log: log, checks: make(chan struct{}, 1), clients: &hub{log: log}}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.watch(ctx)
+	}()
+	defer func() { cancel(); <-done }()
+	require.Eventually(t, s.envWatched.Load, 5*time.Second, time.Millisecond)
+	s.resolver()
+	require.NotNil(t, s.files.Load())
+
+	require.NoError(t, os.WriteFile(filepath.Join(app, "package.json"), []byte(`{"name": "app", "imports": {"#u": "./src/main.js"}}`), 0o644))
+
+	assert.Eventually(t, func() bool { return s.files.Load() == nil }, 5*time.Second, time.Millisecond)
+}

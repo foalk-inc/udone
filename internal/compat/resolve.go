@@ -2,6 +2,7 @@ package compat
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -87,9 +88,12 @@ type listing struct {
 	entries map[string]fs.FileMode // nil when it cannot be listed
 }
 
+// esbuildKey is what esbuild's answer depends on: the import, and the
+// conditions of the build that asked, as one Resolver serves builds with
+// another, such as a walk's and dev's map with "development".
 type esbuildKey struct {
-	path, dir, namespace string
-	kind                 api.ResolveKind
+	path, dir, namespace, conditions string
+	kind                             api.ResolveKind
 }
 
 type resolved struct {
@@ -286,6 +290,35 @@ func (r *Resolver) isFile(dir, name string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
+// CaseMismatch is the error of a relative import of args that r found no
+// file for, but that names one in another case, as ./app does App.tsx, or
+// nil. Windows and macOS find such a file, and Linux, where a host builds,
+// does not; r finds it nowhere, so that the app does not build on one only.
+func (r *Resolver) CaseMismatch(args api.OnResolveArgs) error {
+	p := args.Path
+	relative := p == "." || p == ".." || strings.HasPrefix(p, "./") || strings.HasPrefix(p, "../")
+	if args.ResolveDir == "" || !relative {
+		return nil
+	}
+	base := filepath.Join(args.ResolveDir, filepath.FromSlash(p))
+	dir, name := filepath.Dir(base), filepath.Base(base)
+	entries := r.list(dir)
+	tries := append([]string{""}, extensionOrder...)
+	for _, ext := range tries {
+		if _, ok := entries[name+ext]; ok {
+			return nil // the case matches: it is missed for another reason
+		}
+	}
+	for entry := range entries {
+		for _, ext := range tries {
+			if strings.EqualFold(entry, name+ext) {
+				return fmt.Errorf("imports %q, but the file is %s: write it in the same case", p, entry)
+			}
+		}
+	}
+	return nil
+}
+
 // own is file, where it really is, if the import of args may load it: see
 // reachable and within.
 func (r *Resolver) own(args api.OnResolveArgs, file string) (string, bool) {
@@ -432,7 +465,10 @@ type selfName struct {
 // cached, and lists every folder from the importer's up. With no b, known
 // is false unless esbuild has been asked before.
 func (r *Resolver) esbuild(b *api.PluginBuild, args api.OnResolveArgs) (file string, ok, known bool) {
-	k := esbuildKey{args.Path, args.ResolveDir, args.Namespace, args.Kind}
+	k := esbuildKey{path: args.Path, dir: args.ResolveDir, namespace: args.Namespace, kind: args.Kind}
+	if b != nil && b.InitialOptions != nil {
+		k.conditions = strings.Join(b.InitialOptions.Conditions, "\x00")
+	}
 	r.mu.Lock()
 	f, asked := r.asked[k]
 	r.mu.Unlock()

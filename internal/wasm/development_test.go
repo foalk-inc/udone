@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,4 +118,33 @@ func TestDevelopment_Compile_CutShort(t *testing.T) {
 	assert.Equal(t, want, code)
 	_, err = third.Compile(ctx, "b.tsx", b)
 	assert.NoError(t, err, "what was appended after the cut is read")
+}
+
+// An entry cut short that another process then appended to is not read with
+// the next entry's bytes as its code.
+func TestDevelopment_Compile_CutShortThenAppended(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	h := testHelper(t, 1)
+	pack := filepath.Join(t.TempDir(), "app.dev.pack")
+	a, b, c := []byte(`export const a = 1;`), []byte(`export const b = 2;`), []byte(`export const c = 3;`)
+	first := &Development{helper: h, pack: pack, esbuild: "esbuild 1"}
+	_, err := first.Compile(ctx, "a.tsx", a)
+	require.NoError(t, err)
+	// Another process killed while it appended c, long enough to cover what
+	// is appended next.
+	f, err := os.OpenFile(pack, os.O_WRONLY|os.O_APPEND, 0)
+	require.NoError(t, err)
+	_, err = f.WriteString(first.entry("c.tsx", c) + " 60 " + strings.Repeat("0", 64) + "\nexport")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	_, err = first.Compile(ctx, "b.tsx", b) // first read the pack before the cut
+	require.NoError(t, err)
+
+	third := &Development{helper: closedHelper(t, h.binary), pack: pack, esbuild: "esbuild 1"}
+	_, err = third.Compile(ctx, "c.tsx", c)
+
+	assert.Error(t, err, "c is compiled again, not read from the cut entry")
+	_, err = third.Compile(ctx, "a.tsx", a)
+	assert.NoError(t, err, "what was before the cut is kept")
 }

@@ -103,6 +103,10 @@ func (s *server) watch(ctx context.Context) {
 		if !strings.HasPrefix(name, "src/") {
 			s.envChanges.Add(1)
 		}
+		// The resolver keeps what package.json's "exports" and "imports" gave.
+		if name == "package.json" || name == "" {
+			s.files.Store(nil)
+		}
 	}
 	defer s.envWatched.Store(false)
 	s.envWatched.Store(src.notified())
@@ -114,6 +118,9 @@ func (s *server) watch(ctx context.Context) {
 	}
 	src.run(ctx, func(name string) {
 		if envFile(name) {
+			// A scan may find the change with no notification for it: the
+			// files are looked at again before the reload asks for modules.
+			s.envChanges.Add(1)
 			// Every module may read import.meta.env, as served before.
 			if slices.Contains(s.plugins, viteenv.Plugin) {
 				s.log.Info("hmr: reload", "id", "/"+name)
