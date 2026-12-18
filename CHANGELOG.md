@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With the `vite-env` plugin, `dev` reloads the page when `.env`, `.env.local`, `.env.development` or `.env.development.local` is added, edited or removed, as Vite does. The page kept the old values until reloaded by hand.
 - `build` bundles a module script of `index.html` however a browser reads it: by a relative URL, as `<script type="module" src="./src/main.tsx">`, with its attributes unquoted, as `<script type=module src=/src/main.tsx>`, or with a query. `dev` served those, but `build` stopped, saying it would not write the module. `dev` now also follows the imports of such a script for the import map.
 - A release is published only once its binaries have made, built and checked an app of each kind on Linux, macOS and Windows. Before, it was published first, so a broken binary would have been the latest release, handed out by the installers and `udone upgrade`, until deleted.
+- `udone check -browsers`, `-runs-in` and `-baseline` show why `udone env` failed, as `udone check` alone does; the message went nowhere. In the editor, completion after a member, on the next line, notes the Baseline of the names in scope again, not of the member's object. `udonels version` exits with an error when it cannot write.
 
 ## [v0.5.0] - 2026-12-18
 

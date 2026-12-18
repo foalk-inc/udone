@@ -138,11 +138,10 @@ Baseline 2015: widely available
 }
 
 func TestHover_CSSPropertyLink(t *testing.T) {
-	d := load(t)
+	d, err := baseline.Parse([]byte(cssData))
+	require.NoError(t, err)
 	s, ok := d.Lookup("css.properties.display")
-	if !ok {
-		t.Skip("fixture has no css.properties.display")
-	}
+	require.True(t, ok)
 	assert.Contains(t, d.Hover(s), "https://developer.mozilla.org/docs/Web/CSS/display")
 }
 

@@ -60,8 +60,10 @@ func main() {
 // that made it fail, if any.
 func cli(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	if len(args) > 0 && args[0] == "version" {
-		_, err := fmt.Fprintln(stdout, "udonels", version)
-		return 0, err
+		if _, err := fmt.Fprintln(stdout, "udonels", version); err != nil {
+			return exitFailed, err
+		}
+		return 0, nil
 	}
 	if len(args) == 0 || args[0] != "check" {
 		return serve(args, stdin, stdout) // what an editor starts
@@ -91,7 +93,7 @@ func cli(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	env, err := readEnv(ctx, *envFile, dir, *browsers || *runsIn || target != nil, stdin)
+	env, err := readEnv(ctx, *envFile, dir, *browsers || *runsIn || target != nil, stdin, os.Stderr)
 	if err != nil {
 		return exitFailed, err
 	}
@@ -132,9 +134,9 @@ func serve(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	defer stop()
 	// With web-features, for the Baseline in hovers. Without it, as when it
 	// cannot be fetched, the server still serves the types.
-	env, err := readEnv(ctx, "", dir, true, stdin)
+	env, err := readEnv(ctx, "", dir, true, stdin, io.Discard)
 	if err != nil && ctx.Err() == nil {
-		env, err = readEnv(ctx, "", dir, false, stdin)
+		env, err = readEnv(ctx, "", dir, false, stdin, os.Stderr)
 	}
 	if err != nil {
 		return exitFailed, err
@@ -156,8 +158,8 @@ func serve(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 }
 
 // readEnv is the app at dir as udone describes it: on stdin when file is
-// "-", or else from udone env.
-func readEnv(ctx context.Context, file, dir string, webFeatures bool, stdin io.Reader) (appenv.Env, error) {
+// "-", or else from udone env, whose messages go to stderr.
+func readEnv(ctx context.Context, file, dir string, webFeatures bool, stdin io.Reader, stderr io.Writer) (appenv.Env, error) {
 	switch file {
 	case "-":
 		return appenv.Read(stdin)
@@ -183,9 +185,7 @@ func readEnv(ctx context.Context, file, dir string, webFeatures bool, stdin io.R
 		args = append(args, "-web-features")
 	}
 	cmd := exec.CommandContext(ctx, udone, append(args, "--", dir)...)
-	if !webFeatures {
-		cmd.Stderr = os.Stderr // never stdout, which is the editor's in the server
-	}
+	cmd.Stderr = stderr // never stdout, which is the editor's in the server
 	out, err := cmd.Output()
 	if err != nil {
 		return appenv.Env{}, fmt.Errorf("udone env: %w", err)
