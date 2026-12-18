@@ -134,7 +134,7 @@ func doc(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	dir := "."
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	env, err := readEnv(ctx, *envFile, dir, false, stdin)
+	env, err := readEnv(ctx, *envFile, dir, false, stdin, os.Stderr)
 	if err != nil {
 		return exitFailed, err
 	}
