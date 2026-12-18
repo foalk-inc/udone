@@ -359,8 +359,8 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	var missing []string
 	for specifier := range app.Imports {
 		if _, ok := cur.Imports[specifier]; !ok {
-			if name := importmap.PackageName(specifier); !m.declared.Declares(name) && !importmap.Provided(m.declared.Udone.Plugins, specifier) {
-				return false, fmt.Errorf("%q: %s is not in package.json; run tidy and restart dev", specifier, name)
+			if _, ok := m.declared.DeclaredPackage(specifier); !ok && !importmap.Provided(m.declared.Udone.Plugins, specifier) {
+				return false, fmt.Errorf("%q: %s is not in package.json; run tidy and restart dev", specifier, importmap.PackageName(specifier))
 			}
 			missing = append(missing, specifier)
 		}
@@ -384,7 +384,7 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	if err := m.fetcher.Fetch(ctx, cacheDir, pkgDir, m.packages); err != nil {
 		return false, err
 	}
-	made, err := importmap.Make(ctx, m.c, m.production, m.appDir, pkgDir, m.packages, m.declared.Udone.Plugins)
+	made, err := importmap.Make(ctx, m.c, m.production, m.appDir, pkgDir, m.packages, m.declared.JSR(), m.declared.Udone.Plugins)
 	if err != nil {
 		return false, err
 	}

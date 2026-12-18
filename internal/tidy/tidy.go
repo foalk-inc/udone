@@ -79,6 +79,10 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 		if importmap.Provided(m.Udone.Plugins, specifier) {
 			continue
 		}
+		if name, ok := m.DeclaredPackage(specifier); ok {
+			used[name] = true
+			continue
+		}
 		if name := importmap.PackageName(specifier); npmName.MatchString(name) {
 			used[name] = true
 		}

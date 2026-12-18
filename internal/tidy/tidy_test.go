@@ -54,6 +54,38 @@ func TestTidy_Add(t *testing.T) {
 		"installing the result must give the declared versions")
 }
 
+// A JSR package keeps its declaration, as pnpm and Deno or npx jsr add write
+// it, and a package added beside it resolves with it from JSR's registry, by
+// the name it publishes it under.
+func TestTidy_JSR(t *testing.T) {
+	tests := map[string]string{ // the declaration of @qumo/moq
+		"jsr:":           "jsr:^0.31.0",
+		"npm:@jsr alias": "npm:@jsr/qumo__moq@^0.31.0",
+	}
+	for name, declared := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+			defer cancel()
+			registry := npmtest.Registry(t, map[string][]string{"@jsr/qumo__moq": {"0.31.0"}, "fresh": {"1.0.0"}}, nil)
+			app := testApp(t, map[string]string{"main.tsx": `import "@qumo/moq"; import "fresh";`})
+			content := []byte(`{"dependencies":{"@qumo/moq":"` + declared + `"}}`)
+			client := npmtest.Client(t, registry)
+
+			got, err := Tidy(ctx, wasmtest.Helper(t), client, app, content, nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, []string{"fresh@^1.0.0"}, got.Added)
+			assert.Empty(t, got.Removed)
+			m, err := npm.ParseManifest(got.Manifest)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"@qumo/moq": declared, "fresh": "^1.0.0"}, m.Dependencies)
+			packages, _, err := client.Resolve(ctx, m.Reqs(), got.Lock, false)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"@jsr/qumo__moq": "0.31.0", "fresh": "1.0.0"}, versionsByName(packages))
+		})
+	}
+}
+
 func TestTidy_PreactCompat(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
@@ -240,6 +272,53 @@ func TestWithDependencies(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, string(got))
+		})
+	}
+}
+
+type fakeCompiler struct{}
+
+func (fakeCompiler) Compile(_ context.Context, _ string, source []byte) (string, error) {
+	return string(source), nil
+}
+
+type fakeResolver struct{}
+
+func (fakeResolver) Resolve(_ context.Context, _ []string, lock []byte, _ bool) ([]npm.Package, []byte, error) {
+	return nil, lock, nil
+}
+
+func TestTidy_GitPackages(t *testing.T) {
+	tests := map[string]struct {
+		manifest string
+		mainTS   string
+		wantDeps string
+		wantRem  []string
+	}{
+		"keeps declared git package and subpath without adding host": {
+			manifest: "{\n  \"dependencies\": {\n    \"github.com/acme/greet\": \"git:^1.0.0\"\n  }\n}\n",
+			mainTS:   "import { greet } from \"github.com/acme/greet\";\nimport { shout } from \"github.com/acme/greet/format\";\nconsole.log(greet, shout);\n",
+			wantDeps: `"github.com/acme/greet": "git:^1.0.0"`,
+		},
+		"removes unused git package": {
+			manifest: "{\n  \"dependencies\": {\n    \"github.com/acme/greet\": \"git:^1.0.0\"\n  }\n}\n",
+			mainTS:   "console.log(1);\n",
+			wantRem:  []string{"github.com/acme/greet"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := testApp(t, map[string]string{"main.ts": tt.mainTS})
+
+			res, err := Tidy(t.Context(), fakeCompiler{}, fakeResolver{}, app, []byte(tt.manifest), nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantRem, res.Removed)
+			assert.Empty(t, res.Added)
+			if tt.wantDeps != "" {
+				assert.Contains(t, string(res.Manifest), tt.wantDeps)
+			}
+			assert.NotContains(t, string(res.Manifest), `"github.com":`)
 		})
 	}
 }

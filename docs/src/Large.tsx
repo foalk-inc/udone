@@ -103,9 +103,9 @@ export default function Large() {
       </div>
       <BuildCache />
       <p>
-        At this size udone builds in about three-fifths of Vite's time with its cache cleared, and in a little over
+        At this size udone builds in about two-thirds of Vite's time with its cache cleared, and in a little over
         half rebuilding with it. Its output loads in as many requests as the counter's and
-        transfers about a seventeenth more than Vite's. Over HTTP/1.1 it is ready about a fiftieth
+        transfers about a seventeenth more than Vite's. Over HTTP/1.1 it is ready about a hundredth
         later; over HTTP/2, with no emulation and on a returning visit, the two are
         within the noise. The load is
         tracked in{" "}

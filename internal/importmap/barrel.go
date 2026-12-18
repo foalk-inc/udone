@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
+	"github.com/foalk-inc/udone/internal/npm"
 )
 
 // A package marked "sideEffects": false may have an entry that re-exports its
@@ -119,11 +120,11 @@ func (r *Map) Stale(app *App) []string {
 // is not marked free of side effects, or its entry defines one of the names
 // itself rather than re-export it from a file of its own package: then the
 // package loads as it is, and own lists, sorted, the names the entry defines.
-func barrel(pkgDir, specifier string, names []string, conditions []string, define map[string]string) (b *Barrel, entry string, own []string, err error) {
+func barrel(pkgDir string, packages []npm.Package, specifier string, names []string, conditions []string, define map[string]string) (b *Barrel, entry string, own []string, err error) {
 	if len(names) == 0 || slices.Contains(names, wholeModule) {
 		return nil, "", nil, nil
 	}
-	output, entry, err := reexports(pkgDir, specifier, "export { "+strings.Join(names, ", ")+" } from "+quote(specifier)+";", conditions, define)
+	output, entry, err := reexports(pkgDir, packages, specifier, "export { "+strings.Join(names, ", ")+" } from "+quote(specifier)+";", conditions, define)
 	if err != nil || output == "" {
 		return nil, "", nil, err
 	}
@@ -138,8 +139,8 @@ func barrel(pkgDir, specifier string, names []string, conditions []string, defin
 // the specifier's entry imports unbundled. It returns esbuild's output and the
 // entry, a name relative to pkgDir, or "" when the specifier's package is not
 // marked free of side effects or esbuild cannot take its entry apart.
-func reexports(pkgDir, specifier, source string, conditions []string, define map[string]string) (string, string, error) {
-	pkg := filepath.Join(pkgDir, filepath.FromSlash(PackageName(specifier)))
+func reexports(pkgDir string, packages []npm.Package, specifier, source string, conditions []string, define map[string]string) (string, string, error) {
+	pkg := filepath.Join(pkgDir, filepath.FromSlash(packageOf(specifier, packages)))
 	manifest, err := os.ReadFile(filepath.Join(pkg, "package.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", "", nil
@@ -173,6 +174,13 @@ func reexports(pkgDir, specifier, source string, conditions []string, define map
 					return api.OnResolveResult{}, nil
 				}
 				if args.Importer == "<stdin>" {
+					if target, ok, err := resolveGitPackage(pkgDir, packages, args.Path, conditions); ok {
+						if err != nil {
+							return api.OnResolveResult{}, err
+						}
+						entry = target
+						return api.OnResolveResult{Path: target}, nil
+					}
 					found := b.Resolve(args.Path, api.ResolveOptions{ResolveDir: args.ResolveDir, Kind: args.Kind, PluginData: barrelNamespace})
 					if len(found.Errors) > 0 {
 						return api.OnResolveResult{}, errors.New(found.Errors[0].Text)

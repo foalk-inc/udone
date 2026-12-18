@@ -81,7 +81,7 @@ func FuzzLockAnswer_AsResolver(f *testing.F) {
 		f.Add(strings.Join(declared.Reqs(), "\n"), text)
 		// A tarball, where the resolver prints one: the registry's, and
 		// another origin's.
-		for _, url := range []string{Registry + "x/-/x-1.0.0.tgz", "https://evil.example/x.tgz"} {
+		for _, url := range []string{Public.NPM + "x/-/x-1.0.0.tgz", "https://evil.example/x.tgz"} {
 			f.Add(strings.Join(declared.Reqs(), "\n"), withTarball(text, url))
 		}
 	}
@@ -95,7 +95,7 @@ func FuzzLockAnswer_AsResolver(f *testing.F) {
 	f.Add("a@^1.0.0\nb@^1.0.0", notDependency)
 	f.Fuzz(func(t *testing.T, reqs, lock string) {
 		list := strings.Split(reqs, "\n")
-		packages, written, ok := lockAnswer(list, []byte(lock))
+		packages, written, ok := lockAnswer(list, []byte(lock), Public.JSR)
 		if !ok {
 			return // the resolver answers
 		}

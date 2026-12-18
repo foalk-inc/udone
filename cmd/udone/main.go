@@ -7,6 +7,8 @@
 //	udone build [flags] [DIR]  write static files to -out; never write the lock
 //	udone tidy [flags] [DIR]   match package.json to the imports, keep locked versions
 //	udone check [flags] [DIR]  check types and web features with udonels
+//	udone test [flags] [DIR]   run the app's tests in a headless browser
+//	udone shot [flags] [DIR] [ROUTE...]  write a PNG of each route, as a headless browser shows it
 //	udone env [flags] [DIR]    print the app as JSON for udonels
 //	udone upgrade              replace udone with the latest release
 //	udone version              print the version
@@ -38,6 +40,7 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -65,6 +68,7 @@ import (
 	"github.com/foalk-inc/udone/internal/dev"
 	"github.com/foalk-inc/udone/internal/experiment"
 	"github.com/foalk-inc/udone/internal/files"
+	"github.com/foalk-inc/udone/internal/ghpkg"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/jsx"
 	"github.com/foalk-inc/udone/internal/npm"
@@ -72,6 +76,7 @@ import (
 	"github.com/foalk-inc/udone/internal/prerender"
 	"github.com/foalk-inc/udone/internal/scaffold"
 	"github.com/foalk-inc/udone/internal/tailwind"
+	"github.com/foalk-inc/udone/internal/testrun"
 	"github.com/foalk-inc/udone/internal/tidy"
 	"github.com/foalk-inc/udone/internal/upgrade"
 	"github.com/foalk-inc/udone/internal/wasm"
@@ -109,6 +114,13 @@ The app:
   build [flags] [DIR]  write static files for production
   check [flags] [DIR]  report the app's type errors (-baseline widely: and
                        web features beyond it; -browsers: the browsers it needs)
+  test [flags] [DIR]   run the app's tests in a headless browser
+                       (-run: only the tests whose names match)
+
+Look and run:
+  shot [flags] [DIR] [ROUTE...]
+                       write a PNG of each route, such as / or /milestones,
+                       as a headless browser shows it (-build: of dist)
 
 Packages:
   tidy [flags] [DIR]   match package.json and js.lock to the imports
@@ -143,13 +155,24 @@ func commonFlags(set *flag.FlagSet, cfg *config, cacheDefault string) {
 	set.BoolVar(&cfg.verbose, "v", false, "also log every request and fetched package")
 }
 
-var commands = []string{"new", "dev", "build", "check", "env", "tidy"}
+var commands = []string{"new", "dev", "build", "check", "test", "shot", "env", "tidy"}
 
 type config struct {
 	command, app, cache, cdn, addr, out, template          string
-	baseline                                               string
-	minAge                                                 time.Duration
+	baseline, run                                          string
+	minAge, timeout                                        time.Duration
+	parallel                                               int
 	update, verbose, check, browsers, webFeatures, offline bool
+	shot                                                   shotConfig
+}
+
+// shotConfig is what udone shot takes.
+type shotConfig struct {
+	routes        []string
+	out           string
+	width, height int
+	scale         float64
+	dark, build   bool
 }
 
 func main() {
@@ -181,7 +204,7 @@ func cli(args []string) int {
 	}
 
 	level := slog.LevelInfo
-	if cfg.verbose {
+	if cfg.verbose && cfg.command != "test" && cfg.command != "shot" { // their -v is about the browser
 		level = slog.LevelDebug
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
@@ -192,8 +215,8 @@ func cli(args []string) int {
 	} else {
 		err = run(ctx, cfg, log)
 	}
-	if errors.Is(err, errReported) || errors.Is(err, errUdonelsFailed) {
-		return 1 // check, or udonels, has printed what it found or why it failed
+	if errors.Is(err, errReported) || errors.Is(err, errUdonelsFailed) || errors.Is(err, testrun.ErrFailed) {
+		return 1 // check, udonels or test has printed what it found or why it failed
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "udone:", err)
@@ -304,6 +327,17 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	case "check":
 		own.BoolVar(&cfg.browsers, "browsers", false, "also print the earliest version of each browser that supports every web feature the app uses")
 		own.StringVar(&cfg.baseline, "baseline", "", "report each use of a web feature beyond this Baseline, and fail: widely, newly or a year, such as 2024")
+	case "test":
+		own.StringVar(&cfg.run, "run", "", "run only the tests whose names match this regular expression, in the syntax Go and JavaScript share")
+		own.DurationVar(&cfg.timeout, "timeout", time.Minute, "fail a test file that has not finished in this time (0: no limit)")
+		own.IntVar(&cfg.parallel, "parallel", 0, "how many test files run at once, each in a page of its own (default: up to 4)")
+	case "shot":
+		own.StringVar(&cfg.shot.out, "o", "", "where the shots go: a directory, or a file ending in .png for one route (default DIR)")
+		own.IntVar(&cfg.shot.width, "width", 1280, "the viewport's width, in CSS pixels")
+		own.IntVar(&cfg.shot.height, "height", 800, "the viewport's height, in CSS pixels; the shot is of the full page, however tall")
+		own.Float64Var(&cfg.shot.scale, "scale", 2, "the device's pixel ratio: a shot is this many times the CSS pixels across")
+		own.BoolVar(&cfg.shot.dark, "dark", false, "prefer the dark color scheme (prefers-color-scheme: dark)")
+		own.BoolVar(&cfg.shot.build, "build", false, "serve the built output in DIR/dist, as a static host does, not the app as dev serves it")
 	case "env":
 		own.BoolVar(&cfg.webFeatures, "web-features", false, "fetch web-features too, as udonels check -browsers needs")
 	case "build":
@@ -331,6 +365,9 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	if _, err := baseline.ParseTarget(cfg.baseline); err != nil {
 		return config{}, fmt.Errorf("udone %s: %w", cfg.command, err)
 	}
+	if cfg.command == "shot" {
+		return parseShot(cfg, set.Args())
+	}
 	if set.NArg() > 1 {
 		return config{}, fmt.Errorf("udone %s: one directory at most, and flags before it", cfg.command)
 	}
@@ -347,10 +384,58 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	return cfg, nil
 }
 
+// shoot takes cfg's shots of the app at appDir, served as d says, or, if d
+// is nil, of its built output in dist.
+func shoot(ctx context.Context, cfg config, appDir, cacheDir string, d *dev.Options) error {
+	out := cfg.shot.out
+	if out == "" {
+		out = appDir
+	}
+	b, err := browserOptions("shot", cacheDir)
+	if err != nil {
+		return err
+	}
+	return testrun.Shot(ctx, testrun.ShotOptions{
+		Dev: d, Built: filepath.Join(appDir, "dist"), Routes: cfg.shot.routes, Out: out,
+		Width: cfg.shot.width, Height: cfg.shot.height, Scale: cfg.shot.scale, Dark: cfg.shot.dark,
+		Browser: b, Verbose: cfg.verbose, Log: os.Stderr,
+	})
+}
+
+// parseShot takes shot's arguments, [DIR] ROUTE..., where a route starts
+// with / and DIR does not, and checks its flags.
+func parseShot(cfg config, args []string) (config, error) {
+	cfg.app = "."
+	if len(args) > 0 && !strings.HasPrefix(args[0], "/") {
+		cfg.app, args = args[0], args[1:]
+	}
+	for _, route := range args {
+		if !strings.HasPrefix(route, "/") {
+			return config{}, fmt.Errorf("udone shot: %q is not a route, which starts with /; DIR comes first, and only once", route)
+		}
+	}
+	cfg.shot.routes = args
+	if len(cfg.shot.routes) == 0 {
+		cfg.shot.routes = []string{"/"}
+	}
+	switch {
+	case cfg.shot.width <= 0 || cfg.shot.height <= 0:
+		return config{}, fmt.Errorf("udone shot: -width and -height must be above 0, not %d and %d", cfg.shot.width, cfg.shot.height)
+	case cfg.shot.scale <= 0:
+		return config{}, fmt.Errorf("udone shot: -scale must be above 0, not %g", cfg.shot.scale)
+	case cfg.cache == "":
+		return config{}, errors.New("no cache directory: set -cache or UDONE_CACHE")
+	}
+	return cfg, nil
+}
+
 // dirArg is how the usage of command names the app's directory.
 func dirArg(command string) string {
-	if command == "new" {
+	switch command {
+	case "new":
 		return "DIR"
+	case "shot":
+		return "[DIR] [ROUTE...]"
 	}
 	return "[DIR]"
 }
@@ -386,7 +471,8 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		cfg.command = "tidy" // adds what the app imports, at the newest versions
 		defer func() {
 			if err == nil {
-				fmt.Printf("next: cd %s && udone dev\n", cfg.app)
+				// One command a line: Windows PowerShell 5.1 has no &&.
+				fmt.Printf("next:\n  cd %s\n  udone dev\n", cfg.app)
 			}
 		}()
 	}
@@ -394,13 +480,16 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err != nil {
 		return err
 	}
+	if cfg.command == "shot" && cfg.shot.build { // dist needs no compiler and no packages
+		return shoot(ctx, cfg, appDir, cacheDir, nil)
+	}
 	binary, err := solidCompiler(os.Getenv("UDONE_WASM"))
 	if err != nil {
 		return err
 	}
 	h := wasm.New(ctx, binary, filepath.Join(cacheDir, "wazero"), log)
 	defer func() { err = errors.Join(err, h.Close(context.WithoutCancel(ctx))) }()
-	client := npm.NewClient(npm.Registry, h, cfg.minAge, filepath.Join(cacheDir, "resolved"), log)
+	client := npm.NewClient(npm.Public, h, cfg.minAge, filepath.Join(cacheDir, "resolved"), log)
 
 	manifestPath := filepath.Join(appDir, "package.json")
 	content, err := os.ReadFile(manifestPath)
@@ -425,6 +514,28 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	experiments, experimentWarnings := experiment.Read(declared.Udone.Experiments)
 	for _, w := range experimentWarnings {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+	}
+	if experiments.On(experiment.Packages) {
+		client.EnableGit(ghpkg.NewSource(gitHosts(), nil))
+	}
+	isPkg := experiments.On(experiment.Packages) && declaresExports(content)
+	// A package's own shape first: what would keep an app from using it.
+	if cfg.command == "check" && isPkg {
+		problems, err := ghpkg.Check(appDir)
+		if err != nil {
+			return err
+		}
+		for _, p := range problems {
+			fmt.Println(p)
+		}
+		if len(problems) > 0 {
+			return errReported
+		}
+	}
+	// A zero-dependency package has no js.lock of its own; let check and env
+	// answer from an empty lock in Go without invoking the WASM resolver.
+	if locked == nil && len(declared.Reqs()) == 0 && (cfg.command == "check" || cfg.command == "env") && isPkg {
+		locked = []byte("{\n  \"version\": \"5\"\n}\n")
 	}
 	// From the plugins, which tidy leaves as they are.
 	runtime, err := importmap.Runtime(declared.Udone.Plugins)
@@ -494,7 +605,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 		env := appenv.Env{
 			App: filepath.ToSlash(appDir), Packages: filepath.ToSlash(pkgDir), JSXImportSource: jsxSource,
-			Plugins: declared.Udone.Plugins,
+			Plugins: declared.Udone.Plugins, JSR: declared.JSR(),
 		}
 		if withWebFeatures {
 			data, err := webFeatures(ctx, client, cacheDir)
@@ -585,11 +696,61 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			fmt.Println(leftOutNote(leftOut))
 		}
 		return nil
+	case "test", "shot":
+		var files []string
+		if cfg.command == "test" {
+			if files, err = testrun.Find(appDir); err != nil {
+				return err
+			}
+			if len(files) == 0 {
+				fmt.Println("no test files: tests are the files below src named as a_test.ts, a.test.tsx or a.spec.ts")
+				return nil
+			}
+		}
+		// Every package from the cache, so that the page loads nothing from
+		// the CDN, and Tailwind reads the packages' style sheets.
+		pkgDir := treeDir(cacheDir, lockID)
+		if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
+			return err
+		}
+		// Left nil, not a nil pointer, without the plugin.
+		var watched interface {
+			Watch(ctx context.Context, file string, poll bool, built func(css []byte), failed func(error)) error
+		}
+		if pin != nil {
+			// The page and its modules load meanwhile; only the style sheets
+			// wait. A download still going when the browser is done is stopped.
+			openCtx, cancelOpen := context.WithCancel(ctx)
+			opening := tailwind.OpenInBackground(openCtx, tailwindOptions(pkgDir))
+			defer opening.Wait()
+			defer cancelOpen()
+			watched = opening
+		}
+		served := dev.Options{
+			Compiler: development, Production: production, Styles: watched, Tailwind: pin, Fetcher: client, AppDir: appDir, CacheDir: cacheDir,
+			PkgDir: pkgDir, LockID: lockID, Packages: packages, Declared: declared,
+			// The server's own log: only what goes wrong, such as a module
+			// that does not compile.
+			Log: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
+		}
+		if cfg.command == "shot" {
+			return shoot(ctx, cfg, appDir, cacheDir, &served)
+		}
+		b, err := browserOptions("test", cacheDir)
+		if err != nil {
+			return err
+		}
+		return testrun.Run(ctx, testrun.Options{
+			Dev: served, Files: files, Run: cfg.run, Browser: b, Timeout: cfg.timeout, Parallel: cfg.parallel, Verbose: cfg.verbose,
+			Out: os.Stdout, Log: os.Stderr,
+		})
 	case "dev":
 		pkgDir := treeDir(cacheDir, lockID)
-		if cfg.offline || pin != nil {
+		if cfg.offline || pin != nil || slices.ContainsFunc(packages, func(p npm.Package) bool { return npm.IsGit(p) || npm.OfJSR(p) }) {
 			// Not from -cdn, where the browser would go: from the cache. So
-			// too for Tailwind, which reads the packages' style sheets.
+			// too for Tailwind, which reads the packages' style sheets, for
+			// packages from a git host, which no CDN has compiled, and for
+			// JSR's, since the CDN has only the npm registry's packages.
 			if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 				return err
 			}
@@ -651,7 +812,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 		return err
 	}
-	made, err := importmap.Make(ctx, development, production, appDir, pkgDir, packages, declared.Udone.Plugins)
+	made, err := importmap.Make(ctx, development, production, appDir, pkgDir, packages, declared.JSR(), declared.Udone.Plugins)
 	if err != nil {
 		return err
 	}
@@ -689,22 +850,34 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	return nil
 }
 
-// prerenderPages renders the pages of the app built into outDir into their
-// HTML: the prerender experiment.
-func prerenderPages(ctx context.Context, outDir, cacheDir, runtime string, paths []string) error {
-	o := prerender.Options{OutDir: outDir, Paths: paths, RendersInPlace: importmap.RendersInPlace(runtime), Browser: browser.Options{
+// browserOptions are the browser of command: the Chromium whose DevTools
+// endpoint UDONE_BROWSER names, or chrome-headless-shell, kept in cacheDir.
+// What the user should know of it goes to stderr.
+func browserOptions(command, cacheDir string) (browser.Options, error) {
+	o := browser.Options{
 		CacheDir: cacheDir,
 		Notef: func(format string, args ...any) {
-			fmt.Fprintf(os.Stderr, "udone build: "+format+"\n", args...)
+			fmt.Fprintf(os.Stderr, "udone "+command+": "+format+"\n", args...)
 		},
-	}}
+	}
 	if value := os.Getenv("UDONE_BROWSER"); value != "" {
 		endpoint, err := browser.ParseEndpoint(value)
 		if err != nil {
-			return err
+			return browser.Options{}, err
 		}
-		o.Browser.Endpoint = endpoint
+		o.Endpoint = endpoint
 	}
+	return o, nil
+}
+
+// prerenderPages renders the pages of the app built into outDir into their
+// HTML: the prerender experiment.
+func prerenderPages(ctx context.Context, outDir, cacheDir, runtime string, paths []string) error {
+	b, err := browserOptions("build", cacheDir)
+	if err != nil {
+		return err
+	}
+	o := prerender.Options{OutDir: outDir, Paths: paths, RendersInPlace: importmap.RendersInPlace(runtime), Browser: b}
 	start := time.Now()
 	rep, err := prerender.Run(ctx, o)
 	if err != nil {
@@ -715,6 +888,34 @@ func prerenderPages(ctx context.Context, outDir, cacheDir, runtime string, paths
 	}
 	fmt.Printf("prerendered %d pages in %s\n", rep.Rendered, time.Since(start).Round(time.Millisecond))
 	return nil
+}
+
+// gitHub is github.com, or, for tests, what UDONE_GITHUB_GIT (the git
+// server) and UDONE_GITHUB_ARCHIVE (the archives) point at.
+// gitHosts maps hostnames to base URLs for tests via UDONE_GIT_HOSTS
+// ("host=url,host2=url2") or UDONE_GITHUB_GIT.
+func gitHosts() map[string]string {
+	hosts := map[string]string{}
+	if v := os.Getenv("UDONE_GITHUB_GIT"); v != "" {
+		hosts["github.com"] = v
+	}
+	if v := os.Getenv("UDONE_GIT_HOSTS"); v != "" {
+		for entry := range strings.SplitSeq(v, ",") {
+			if host, base, ok := strings.Cut(entry, "="); ok && host != "" && base != "" {
+				hosts[host] = base
+			}
+		}
+	}
+	return hosts
+}
+
+// declaresExports reports whether package.json has "exports", as a package
+// does and an app does not.
+func declaresExports(content []byte) bool {
+	var m struct {
+		Exports json.RawMessage `json:"exports"`
+	}
+	return json.Unmarshal(content, &m) == nil && m.Exports != nil
 }
 
 // tailwindPin returns the pin of the Tailwind that the app's plugin runs, or

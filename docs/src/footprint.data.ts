@@ -24,12 +24,12 @@ export interface FootprintReport {
 
 export const footprint: FootprintReport = {
   "date": "2026-12-17",
-  "commit": "28e8e6f",
+  "commit": "bb6e334",
   "machine": "linux/amd64, 4 cpus",
   "tools": [
     {
       "name": "udone",
-      "toolBytes": 28388426,
+      "toolBytes": 28629428,
       "packages": 7,
       "installFiles": 99,
       "installBytes": 9734081,
@@ -55,24 +55,24 @@ export const footprint: FootprintReport = {
   "replicas": [
     {
       "replica": 1,
-      "run": 50113351163,
+      "run": 50125610896,
       "attempt": 1,
-      "runner": "GitHub Actions 1000001213",
-      "cpu": "INTEL(R) XEON(R) PLATINUM 8573C"
-    },
-    {
-      "replica": 2,
-      "run": 50113351163,
-      "attempt": 1,
-      "runner": "GitHub Actions 1000001212",
+      "runner": "GitHub Actions 1000001282",
       "cpu": "AMD EPYC 7763 64-Core Processor"
     },
     {
-      "replica": 3,
-      "run": 50113351163,
+      "replica": 2,
+      "run": 50125610896,
       "attempt": 1,
-      "runner": "GitHub Actions 1000001211",
-      "cpu": "AMD EPYC 9V45 96-Core Processor"
+      "runner": "GitHub Actions 1000001283",
+      "cpu": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz"
+    },
+    {
+      "replica": 3,
+      "run": 50125610896,
+      "attempt": 1,
+      "runner": "GitHub Actions 1000001284",
+      "cpu": "AMD EPYC 9V74 80-Core Processor"
     }
   ]
 };

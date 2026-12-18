@@ -147,7 +147,7 @@ func serve(args []string, stdin io.Reader, stdout io.Writer) (int, error) {
 	}
 	err = check.Serve(ctx, check.Config{
 		AppDir: env.App, PkgDir: env.Packages, JSXImportSource: env.JSXImportSource,
-		Plugins: env.Plugins, Features: features,
+		Plugins: env.Plugins, JSR: env.JSR, Features: features,
 	}, stdin, stdout, os.Stderr)
 	if err != nil {
 		return exitFailed, err
@@ -208,7 +208,7 @@ func run(ctx context.Context, env appenv.Env, target *baseline.Target, browsers,
 	}
 	result, err := check.Check(ctx, check.Config{
 		AppDir: env.App, PkgDir: env.Packages, JSXImportSource: env.JSXImportSource,
-		Plugins: env.Plugins, Features: data,
+		Plugins: env.Plugins, JSR: env.JSR, Features: data,
 	})
 	if err != nil {
 		return false, err

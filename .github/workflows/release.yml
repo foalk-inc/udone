@@ -3,6 +3,11 @@ name: Release
 # A v* tag on a commit of main releases udone: one binary per system, with
 # the Solid compiler built in, SHA256SUMS and build provenance, as a GitHub
 # release. The installers at udone.dev download from there. See ADR 0008.
+#
+# The binaries are checked on Linux, macOS and Windows before the release is
+# published, so a broken one never becomes the latest release that the
+# installers and udone upgrade hand out (#361). The installers are checked
+# against the published release after.
 on:
   push:
     tags: ["v*"]
@@ -14,7 +19,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: write # the release
+      contents: read # publish makes the release
       id-token: write # the provenance signature
       attestations: write
     steps:
@@ -60,14 +65,69 @@ jobs:
           subject-path: |
             dist/udone-*
             dist/udonels-*
+      - run: cp "$RUNNER_TEMP/notes.md" dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+
+  # The binaries for each system, as built, before anyone can download them.
+  check:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - name: Make and build an app of each kind
+        shell: bash
+        env:
+          OS: ${{ runner.os }}
+          ARCH: ${{ runner.arch }}
+        run: |
+          cd "$RUNNER_TEMP/release"
+          case "$OS" in Linux) os=linux ;; macOS) os=darwin ;; Windows) os=windows ;; esac
+          case "$ARCH" in X64) arch=amd64 ;; ARM64) arch=arm64 ;; esac
+          ext=""; [ "$os" = windows ] && ext=.exe
+          udone="$PWD/udone-$os-$arch$ext"
+          export UDONELS="$PWD/udonels-$os-$arch$ext" # not downloaded: the release is not public yet
+          sums=sha256sum; command -v sha256sum >/dev/null || sums="shasum -a 256" # macOS
+          grep -E " (udone|udonels)-$os-$arch$ext\$" SHA256SUMS | $sums -c -
+          chmod +x "$udone" "$UDONELS"
+          "$udone" version | grep -qx "udone ${GITHUB_REF_NAME#v} (.*)"
+          for template in react preact solid; do
+            "$udone" new -template "$template" "$RUNNER_TEMP/app-$template"
+            "$udone" build "$RUNNER_TEMP/app-$template"
+            test -f "$RUNNER_TEMP/app-$template/dist/index.html"
+            "$udone" check "$RUNNER_TEMP/app-$template"
+          done
+
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "udone ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes --verify-tag
+        run: |
+          mv dist/notes.md "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "udone ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes --verify-tag
 
   # With nothing but the public release and the installer: what a user does.
   verify:
-    needs: build
+    needs: publish
     strategy:
       fail-fast: false
       matrix:
