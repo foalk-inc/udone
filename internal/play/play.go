@@ -146,7 +146,7 @@ func (b *Builder) Build(ctx context.Context, req Request) Response {
 
 	// The development map, as the dev server's, whose packages have the hot
 	// reload of each framework that has one.
-	m, nodeEnv := &rec.Map, "development"
+	m := &rec.Map
 	names := slices.Sorted(maps.Keys(files))
 	mappable := make(map[string]bool, len(names))
 	for _, name := range names {
@@ -223,7 +223,7 @@ func (b *Builder) Build(ctx context.Context, req Request) Response {
 	}
 	b.last = next
 
-	execMapJSON, err := buildExecutableImportMap(m, nodeEnv, compiled, files, jsFiles, cssFiles, cssModules, cssImported, jsonFiles)
+	execMapJSON, err := buildExecutableImportMap(m, compiled, files, jsFiles, cssFiles, cssModules, cssImported, jsonFiles)
 	if err != nil {
 		return fail(err.Error())
 	}
@@ -237,7 +237,7 @@ func (b *Builder) Build(ctx context.Context, req Request) Response {
 		shown.build = b.shown.build
 	}
 	shown.build++
-	doc := buildHTML(m, nodeEnv, entry, files, execMapJSON, shown.build, req.Framework == "react")
+	doc := buildHTML(m, entry, files, execMapJSON, shown.build, req.Framework == "react")
 	resp := Response{
 		OK:        true,
 		HTML:      doc,
@@ -249,6 +249,10 @@ func (b *Builder) Build(ctx context.Context, req Request) Response {
 	b.shown = shown
 	return resp
 }
+
+// nodeEnv is the preview's process.env.NODE_ENV: it runs the development
+// builds of the packages, as the dev server does, for their hot reload.
+const nodeEnv = "development"
 
 // clientSpecifier is the module of the preview that gives modules their
 // import.meta.hot and updates them, internal/hot's.
@@ -564,7 +568,7 @@ func resolveFile(target string, mappable map[string]bool) (string, bool) {
 	return "", false
 }
 
-func buildExecutableImportMap(m *importmap.Map, nodeEnv string, compiled, files map[string]string, jsFiles, cssFiles []string, cssModules, cssImported map[string]bool, jsonFiles []string) (string, error) {
+func buildExecutableImportMap(m *importmap.Map, compiled, files map[string]string, jsFiles, cssFiles []string, cssModules, cssImported map[string]bool, jsonFiles []string) (string, error) {
 	imports := make(map[string]string)
 	integrity := make(map[string]string)
 
@@ -666,10 +670,10 @@ func buildDisplayImportMap(m *importmap.Map) (string, error) {
 
 // buildHTML is the page of build number build. With refresh it has React
 // Fast Refresh.
-func buildHTML(m *importmap.Map, nodeEnv, entry string, files map[string]string, execMapJSON string, build int, refresh bool) string {
+func buildHTML(m *importmap.Map, entry string, files map[string]string, execMapJSON string, build int, refresh bool) string {
 	var headParts strings.Builder
 	if m.Process {
-		headParts.WriteString(`<script>globalThis.process = { env: { NODE_ENV: "` + html.EscapeString(nodeEnv) + `" } };</script>` + "\n")
+		headParts.WriteString(`<script>globalThis.process = { env: { NODE_ENV: "` + nodeEnv + `" } };</script>` + "\n")
 	}
 	headParts.WriteString(`<script type="importmap">`)
 	headParts.WriteString(execMapJSON)
