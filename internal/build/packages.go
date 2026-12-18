@@ -58,7 +58,7 @@ import (
 // @license header, which licenses gathers by package for one file of the
 // output, so that the page does not download them. Files that are not
 // JavaScript are copied as they are.
-func hostPackages(ctx context.Context, pkgDir string, m minifier, made *importmap.Map, page string) (*hostedPackages, error) {
+func hostPackages(ctx context.Context, pkgDir string, m minifier, made *importmap.Map, page []byte) (*hostedPackages, error) {
 	files := slices.Sorted(maps.Keys(made.Integrity))
 	effects, err := readSideEffects(pkgDir, files)
 	if err != nil {

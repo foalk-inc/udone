@@ -570,7 +570,7 @@ func TestCheckInlineImports(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			err := checkInlineImports(tt.page, made, effects)
+			err := checkInlineImports([]byte(tt.page), made, effects)
 
 			if tt.wantErr == "" {
 				assert.NoError(t, err)

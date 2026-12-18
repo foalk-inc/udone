@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	stdhtml "html"
 	"io/fs"
 	"net/url"
 	"path"
@@ -228,7 +227,7 @@ var urlAttributes = []string{"src", "href", "xlink:href", "poster", "data", "src
 // files that the page links with <link rel="manifest">.
 func htmlRefs(rel string, page []byte) (found, manifests []string) {
 	add := func(u string) {
-		if file, ok := Resolve(rel, u); ok {
+		if file, ok := compat.ResolveURL(rel, u); ok {
 			found = append(found, file)
 		}
 	}
@@ -248,7 +247,7 @@ func htmlRefs(rel string, page []byte) (found, manifests []string) {
 			isLink, linkHref, linkRel = bytes.EqualFold(l.Text(), []byte("link")), "", ""
 		case html.StartTagCloseToken, html.StartTagVoidToken:
 			if isLink && slices.Contains(strings.Fields(strings.ToLower(linkRel)), "manifest") {
-				if file, ok := Resolve(rel, linkHref); ok {
+				if file, ok := compat.ResolveURL(rel, linkHref); ok {
 					manifests = append(manifests, file)
 				}
 			}
@@ -265,7 +264,7 @@ func htmlRefs(rel string, page []byte) (found, manifests []string) {
 				found = append(found, CSS(rel, data)...)
 			}
 		case html.AttributeToken:
-			key, value := strings.ToLower(string(l.AttrKey())), unquoteAttr(l.AttrVal())
+			key, value := strings.ToLower(string(l.AttrKey())), compat.AttrValue(l.AttrVal())
 			if isLink {
 				switch key {
 				case "href":
@@ -299,21 +298,12 @@ func htmlRefs(rel string, page []byte) (found, manifests []string) {
 	}
 }
 
-// unquoteAttr is an attribute's value without its quotes, with its
-// character references decoded, as &amp; for &.
-func unquoteAttr(value []byte) string {
-	if n := len(value); n >= 2 && (value[0] == '"' || value[0] == '\'') && value[n-1] == value[0] {
-		value = value[1 : n-1]
-	}
-	return stdhtml.UnescapeString(string(value))
-}
-
 // CSS returns the files that the style sheet at rel refers to: by url(),
 // src(), @import, and the strings of image-set() and -webkit-image-set().
 func CSS(rel string, sheet []byte) []string {
 	var found []string
 	add := func(u string) {
-		if file, ok := Resolve(rel, u); ok {
+		if file, ok := compat.ResolveURL(rel, u); ok {
 			found = append(found, file)
 		}
 	}
@@ -387,7 +377,7 @@ func manifest(rel string, content []byte) []string {
 		case map[string]any:
 			for key, value := range v {
 				if s, ok := value.(string); ok && key == "src" {
-					if file, ok := Resolve(rel, s); ok {
+					if file, ok := compat.ResolveURL(rel, s); ok {
 						found = append(found, file)
 					}
 					continue
@@ -418,7 +408,7 @@ func sitemaps(content []byte) []string {
 		if err != nil {
 			continue
 		}
-		if file, ok := Resolve("robots.txt", u.EscapedPath()); ok {
+		if file, ok := compat.ResolveURL("robots.txt", u.EscapedPath()); ok {
 			found = append(found, file)
 		}
 	}
@@ -464,7 +454,7 @@ func Module(rel, code string) (files, patterns []string) {
 			for i, part := range parts {
 				parts[i] = escapeMatch(part)
 			}
-			if pattern, ok := Resolve(rel, strings.Join(parts, "*")); ok {
+			if pattern, ok := compat.ResolveURL(rel, strings.Join(parts, "*")); ok {
 				patterns = append(patterns, pattern)
 			}
 		default:
@@ -472,7 +462,7 @@ func Module(rel, code string) (files, patterns []string) {
 			if !strings.HasPrefix(u, "./") && !strings.HasPrefix(u, "../") {
 				continue // a package's, or a URL
 			}
-			if file, ok := Resolve(rel, u); ok {
+			if file, ok := compat.ResolveURL(rel, u); ok {
 				files = append(files, file)
 			}
 		}
@@ -483,34 +473,4 @@ func Module(rel, code string) (files, patterns []string) {
 // escapeMatch escapes what path.Match would read as a pattern in s.
 func escapeMatch(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(s)
-}
-
-// scheme matches the start of a URL that names its scheme, as data: does.
-var scheme = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
-
-// Resolve is the file of the app that the URL u names from the file at rel,
-// if it names one: a path relative to rel, or to the app if it starts with
-// /. A URL with a scheme or a host, such as data: or //cdn.example, names
-// none, and neither does one outside the app or a fragment of the page.
-func Resolve(rel, u string) (string, bool) {
-	u = strings.TrimSpace(u)
-	if i := strings.IndexAny(u, "?#"); i >= 0 {
-		u = u[:i]
-	}
-	if u == "" || strings.HasPrefix(u, "//") || scheme.MatchString(u) {
-		return "", false
-	}
-	if unescaped, err := url.PathUnescape(u); err == nil {
-		u = unescaped
-	}
-	var file string
-	if root, ok := strings.CutPrefix(u, "/"); ok {
-		file = path.Clean(root)
-	} else {
-		file = path.Join(path.Dir(rel), u)
-	}
-	if file == "." || file == ".." || strings.HasPrefix(file, "../") || strings.HasPrefix(file, "/") {
-		return "", false
-	}
-	return file, true
 }

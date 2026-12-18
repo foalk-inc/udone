@@ -1146,7 +1146,7 @@ func importedFile(made *importmap.Map, importer, specifier string) (string, bool
 // it reads take: a module of a package that declares its side effects, or a
 // barrel's wrapper. build does not read such a script, so the names it needs
 // could be missing.
-func checkInlineImports(page string, made *importmap.Map, effects sideEffects) error {
+func checkInlineImports(page []byte, made *importmap.Map, effects sideEffects) error {
 	for _, code := range importmap.InlineModules(page) {
 		var imported []string
 		var mu sync.Mutex

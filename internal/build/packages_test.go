@@ -301,7 +301,7 @@ func TestHostPackages_FirstError(t *testing.T) {
 	made.Integrity["b@1.0.0/index.js"] = "sha384-other"
 	made.Integrity["d@1.0.0/index.js"] = "sha384-other"
 
-	_, err := hostPackages(t.Context(), tree, minifier{}, made, "")
+	_, err := hostPackages(t.Context(), tree, minifier{}, made, nil)
 
 	assert.EqualError(t, err, "b@1.0.0/index.js in the cache does not match js.importmap.json; delete "+tree+" and build again")
 }
@@ -327,7 +327,7 @@ func TestHostedPackages_Shake_Dropped(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(tree, "p", name), []byte(code), 0o644))
 		made.Integrity["p@1.0.0/"+name] = importmap.Integrity([]byte(code))
 	}
-	hosted, err := hostPackages(t.Context(), tree, minifier{}, made, "")
+	hosted, err := hostPackages(t.Context(), tree, minifier{}, made, nil)
 	require.NoError(t, err)
 
 	err = hosted.shake([][]byte{[]byte(`import{a}from"p/a";import{b2}from"p/b";console.log(a,b2);`)})
@@ -477,7 +477,7 @@ func TestHostPackages_Canceled(t *testing.T) {
 		Integrity: map[string]string{"a@1.0.0/index.js": "sha384-x"},
 	}
 
-	_, err := hostPackages(ctx, t.TempDir(), minifier{}, made, "")
+	_, err := hostPackages(ctx, t.TempDir(), minifier{}, made, nil)
 
 	assert.ErrorIs(t, err, context.Canceled)
 }
