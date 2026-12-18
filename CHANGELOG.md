@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.6.0] - 2026-12-19
+
 ### Added
 
 - `vite-glob` plugin: `import.meta.glob` as Vite defines it, in its eager form, for apps moving from Vite that list files, such as a blog's Markdown or partner logos. `import.meta.glob("/content/posts/*/*.md", { query: "?raw", import: "default", eager: true })` gives the posts' text, keyed by path; `?url` gives each file's URL, which `build` writes with a hashed name; with no query, each file's module. Patterns are literals from `./`, `../`, `/` or `@/` that stay in the app, with `*`, `**`, `{a,b}`, `[...]` and `!` to leave files out. `dev` watches what they match, outside `src` too, and reloads the page when a file changes, comes or goes; `check` knows the call's types. Lazy globs (without `eager: true`) and other queries are an error that says so. Without the plugin, a module that calls `import.meta.glob` is an error that names it.
