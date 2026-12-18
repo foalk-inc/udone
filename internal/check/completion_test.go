@@ -55,6 +55,12 @@ func TestFeatureCompletions(t *testing.T) {
 			labels: []string{"startViewTransition"},
 			want:   map[string]string{"startViewTransition": "Baseline 2025"},
 		},
+		"names in scope, on the line after a member": {
+			main:   "document.title\nstruc\nexport {};",
+			at:     "document.title\n",
+			labels: []string{"structuredClone"},
+			want:   map[string]string{"structuredClone": "Baseline 2022"},
+		},
 		"a member of a built-in": {
 			main:   "[1].\nexport {};",
 			at:     "[1].",
