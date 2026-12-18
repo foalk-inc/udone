@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `udone tidy` turns on the `tailwind` plugin when a style sheet of the app imports Tailwind, and adds `tailwindcss` 4 to `devDependencies` unless declared, printing `turned on the tailwind plugin`: writing `@import "tailwindcss";` and running `tidy` is all it takes. It stopped there before, naming the plugin and the package to add by hand.
+
 ## [v0.6.0] - 2026-12-19
 
 ### Added

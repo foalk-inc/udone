@@ -111,7 +111,11 @@ export default function Plugins() {
       <h2>tailwind</h2>
       <p>
         Compiles the style sheets under <code>src</code> that import Tailwind CSS, directly or
-        through a sheet of your own, in <code>dev</code> and <code>build</code>.
+        through a sheet of your own, in <code>dev</code> and <code>build</code>.{" "}
+        <span data-since="0.6.1">
+          Write the <code>@import</code>, then run <code>udone tidy</code>: it turns the plugin on
+          and adds <code>tailwindcss</code> 4 to <code>devDependencies</code>, as below.
+        </span>
       </p>
       <div>
         <CodeBlock code={tailwindConfig} label="package.json" />
