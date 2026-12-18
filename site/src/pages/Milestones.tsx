@@ -55,6 +55,7 @@ interface Release {
 // the top. The newest is the "you are here" mark at the start of the road; the
 // two newest are listed under it, with a link to all, and none is a stop.
 const releases: readonly [Release, ...Release[]] = [
+  { version: "0.6.0", date: "2026-12-19" },
   { version: "0.5.0", date: "2026-12-18" },
   { version: "0.4.0", date: "2026-12-11" },
   { version: "0.3.0", date: "2026-12-10" },
@@ -108,38 +109,11 @@ const direction: readonly Principle[] = [
 // plan does.
 const milestones: readonly Milestone[] = [
   {
-    title: "0.6.0",
+    title: "0.7.0",
     stage: "next",
-    link: issues(2),
-    summary: "More of the ecosystem, lighter pages, and the browser as your tool.",
+    link: issues(3),
+    summary: "Tests you can trust.",
     items: [
-      {
-        name: "More of the ecosystem",
-        body: "Packages from JSR, and your own packages side by side in one repository.",
-        links: [
-          { href: `${repo}/issues/222`, label: "JSR" },
-          { href: `${repo}/issues/221`, label: "Local packages" },
-        ],
-      },
-      {
-        name: "Lighter pages",
-        body: "Unused package code is dropped, and style sheets arrive as one file.",
-        links: [
-          { href: `${repo}/pull/266`, label: "Unused code" },
-          { href: `${repo}/pull/316`, label: "Style sheets" },
-        ],
-      },
-      {
-        name: "udone test",
-        body: "Run your tests in a real browser with one command. Nothing else to install.",
-        links: [{ href: `${repo}/issues/259`, label: "Issue" }],
-      },
-      {
-        name: "udone shot",
-        body:
-          "Screenshot any page of your app at any width or color scheme with one command, without Playwright.",
-        links: [{ href: `${repo}/issues/387`, label: "Issue" }],
-      },
       {
         name: "udone run",
         body:
@@ -150,18 +124,6 @@ const milestones: readonly Milestone[] = [
         ],
       },
       {
-        name: "Faster, every day",
-        body: "Quicker starts and rebuilds in dev and build.",
-      },
-    ],
-  },
-  {
-    title: "0.7.0",
-    stage: "planned",
-    link: issues(3),
-    summary: "Tests you can trust.",
-    items: [
-      {
         name: "Deterministic tests for workers and audio",
         body:
           "One virtual clock across the page, its workers and its audio: no flaky timers, no waiting.",
@@ -171,25 +133,6 @@ const milestones: readonly Milestone[] = [
         name: "Typed calls into workers",
         body: "Call a worker like a function, with types, and no hand-written postMessage.",
         links: [{ href: `${repo}/issues/385`, label: "Issue" }],
-      },
-    ],
-  },
-  {
-    title: "0.8.0",
-    stage: "designing",
-    link: issues(4),
-    summary: "Ship your own packages.",
-    items: [
-      {
-        name: "Ship your own packages",
-        body:
-          "Push a tag and that is the release, as in Go. Other udone apps use it from GitHub, with a hash of its files in js.lock.",
-        links: [{ href: `${repo}/discussions/375`, label: "Discussion" }],
-      },
-      {
-        name: "Check a package before it ships",
-        body: "udone check on a package catches exports that point at nothing, CommonJS and undeclared dependencies before you tag.",
-        links: [{ href: `${repo}/issues/377`, label: "Issue" }],
       },
     ],
   },
