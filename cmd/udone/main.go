@@ -397,7 +397,7 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	cfg.app = set.Arg(0)
 	if cfg.app == "" {
 		if cfg.command == "new" {
-			return config{}, errors.New("usage: udone new [flags] DIR")
+			return config{}, errors.New(newUsage())
 		}
 		cfg.app = "."
 	}
@@ -423,6 +423,25 @@ func shoot(ctx context.Context, cfg config, appDir, cacheDir string, d *dev.Opti
 		Width: cfg.shot.width, Height: cfg.shot.height, Scale: cfg.shot.scale, Dark: cfg.shot.dark,
 		Browser: b, Verbose: cfg.verbose, Log: os.Stderr,
 	})
+}
+
+// newUsage is udone new's usage, with what each template is.
+func newUsage() string {
+	var b strings.Builder
+	b.WriteString("usage: udone new [-template NAME] DIR\n\nTemplates:\n")
+	for _, name := range scaffold.Templates() {
+		fmt.Fprintf(&b, "  %-8s %s\n", name, scaffold.Describe(name))
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// otherTemplates names the templates but chosen, as "a, b or c".
+func otherTemplates(chosen string) string {
+	others := slices.DeleteFunc(scaffold.Templates(), func(name string) bool { return name == chosen })
+	if len(others) < 2 {
+		return strings.Join(others, "")
+	}
+	return strings.Join(others[:len(others)-1], ", ") + " or " + others[len(others)-1]
 }
 
 // parseShot takes shot's arguments, [DIR] ROUTE..., where a route starts
@@ -491,6 +510,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 			return err
 		}
 		fmt.Printf("wrote the %s app in %s\n", cfg.template, appDir)
+		fmt.Printf("other templates: -template %s\n", otherTemplates(cfg.template))
 		cfg.command = "tidy" // adds what the app imports, at the newest versions
 		defer func() {
 			if err == nil {

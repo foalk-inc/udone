@@ -28,6 +28,12 @@ func TestWrite(t *testing.T) {
 	}
 }
 
+func TestDescribe(t *testing.T) {
+	for _, name := range Templates() {
+		assert.NotEmpty(t, Describe(name), "udone new's usage says what %s is", name)
+	}
+}
+
 func TestWrite_Refused(t *testing.T) {
 	tests := map[string]struct {
 		existing string // a file already in the directory
@@ -35,6 +41,8 @@ func TestWrite_Refused(t *testing.T) {
 		want     string
 	}{
 		"directory not empty": {existing: "notes.txt", template: "react", want: "is not empty"},
+		"a Vite app":          {existing: "vite.config.ts", template: "react", want: "it has vite.config.ts: to move a Vite app, see https://docs.udone.dev/from-vite"},
+		"an app":              {existing: "package.json", template: "react", want: "it has package.json: to use udone there, run udone tidy "},
 		"unknown template":    {template: "vue", want: `unknown template "vue"; the templates are: lit, preact, react, solid, vanilla`},
 	}
 	for name, tt := range tests {
