@@ -31,10 +31,23 @@ export default function DevServer() {
         </li>
         <li>
           <code>.tsx</code>, <code>.ts</code> and <code>.jsx</code> modules under <code>src</code>{" "}
-          are compiled on request. Every import names its file with the extension, such as{" "}
-          <code>./Counter.tsx</code>; one without is an error, in dev and in{" "}
-          <code>build</code>. A plain <code>.js</code> and the other files under{" "}
-          <code>src</code> are served as they are.
+          are compiled on request, each import rewritten to the file it means (see{" "}
+          <a href="/getting-started">Imports</a>). A plain <code>.js</code> and the other files
+          under <code>src</code> are served as they are.
+        </li>
+        <li data-since="0.5.0">
+          The other files beside <code>index.html</code>, such as <code>/favicon.svg</code>, are
+          served as they are, except dotfiles and dot folders (<code>.env</code>,{" "}
+          <code>.git</code>), <code>package.json</code>, the lock files,{" "}
+          <code>js.importmap.json</code>, <code>vite.config.*</code>, and what is in{" "}
+          <code>node_modules</code> and <code>dist</code>.
+        </li>
+        <li data-since="0.5.0">
+          A file that is not a module is served only if <code>build</code> writes it: if the page
+          refers to it, from <code>index.html</code>, a module dev served or a style sheet, or if it
+          is asked for by a fixed URL, as <code>favicon.ico</code> and <code>robots.txt</code> are.
+          The rest is a 404 that says why, so that what works in dev works built. When dev restarts,
+          the page reloads.
         </li>
         <li>Nothing is bundled. The browser loads each module as its own file.</li>
       </ul>
@@ -116,10 +129,11 @@ export default function DevServer() {
       <KnownLimits>
         <ul>
           <li>
-            Files are watched by polling every 100 ms, and only <code>.tsx</code>,{" "}
-            <code>.ts</code>, <code>.jsx</code>, <code>.js</code> and <code>.css</code> under{" "}
-            <code>src</code>. Only components are swapped in place; an edit to other modules
-            reloads the page.
+            Only <code>.tsx</code>, <code>.ts</code>, <code>.jsx</code>, <code>.js</code>,{" "}
+            <code>.mjs</code> and <code>.css</code> under <code>src</code>, and{" "}
+            <code>index.html</code>, are watched: through the system's file notifications, and by
+            polling where they do not arrive. Only components are swapped in place; an edit to
+            other modules reloads the page.
           </li>
           <li>The page does not reconnect after the server stops.</li>
         </ul>

@@ -2,10 +2,12 @@ package build
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -29,7 +31,7 @@ type esImport struct {
 // CommonJS: the page then requests a module per package entry rather than per
 // file. codes holds each file's minified code, and gets each joined module in
 // place of the module's file, without the files joined to it, which it
-// returns.
+// returns. made, which it changes, gets each wrapper's joined module.
 //
 // A file keeps a module of its own if the import map names it, if a
 // CommonJS module or a file of another package imports it, if an import()
@@ -40,12 +42,19 @@ type esImport struct {
 // at the same URL, and a module imports the files of other modules by their
 // URLs and packages by their specifiers.
 //
+// The wrapper of a barrel is a module too, which reaches the files it
+// imports: the files only it reaches are written into it, so that a page
+// that imports 70 icons loads one module for them, holding those icons and
+// no others. The map then names those files no more.
+//
 // A module that imports a file outside it now loads it before any of the
 // files joined to it, rather than in the order of the imports, as any
 // bundler that splits code does. A module that is in a cycle of imports with
 // another module keeps its files apart, since there the order would change
-// more than that.
-func joinESModules(codes map[string][]byte, made *importmap.Map) ([]string, error) {
+// more than that. So does every file of a package that loads files by a
+// pattern, as import(`./locale/${name}.js`) does: the files it may load are
+// not known, and each must stay at its own URL.
+func joinESModules(ctx context.Context, codes map[string][]byte, made *importmap.Map) ([]string, error) {
 	var files []string
 	for file := range codes {
 		if _, commonJS := made.Requires[file]; !commonJS && isScript(file) {
@@ -56,7 +65,7 @@ func joinESModules(codes map[string][]byte, made *importmap.Map) ([]string, erro
 	if len(files) == 0 {
 		return nil, nil
 	}
-	imports, err := esImports(files, codes, made)
+	imports, patterned, err := esImports(files, codes, made)
 	if err != nil {
 		return nil, err
 	}
@@ -64,9 +73,17 @@ func joinESModules(codes map[string][]byte, made *importmap.Map) ([]string, erro
 	for _, file := range files {
 		isES[file] = true
 	}
+	wrapped := map[string]bool{} // the specifiers only wrappers import
+	for _, b := range made.Barrels {
+		for _, specifier := range b.Files() {
+			wrapped[specifier] = true
+		}
+	}
 	own := map[string]bool{}
-	for _, file := range made.Imports {
-		own[file] = true
+	for specifier, file := range made.Imports {
+		if !wrapped[specifier] {
+			own[file] = true
+		}
 	}
 	for _, requires := range made.Requires {
 		for _, target := range requires {
@@ -76,7 +93,7 @@ func joinESModules(codes map[string][]byte, made *importmap.Map) ([]string, erro
 	edges := make(map[string][]string, len(files))
 	for _, file := range files {
 		edges[file] = nil
-		if bytes.Contains(codes[file], []byte("import.meta")) {
+		if patterned[packageDir(file)] || bytes.Contains(codes[file], []byte("import.meta")) {
 			own[file] = true
 		}
 		for _, imp := range imports[file] {
@@ -87,6 +104,20 @@ func joinESModules(codes map[string][]byte, made *importmap.Map) ([]string, erro
 				own[imp.target] = true
 			case isES[imp.target]:
 				edges[file] = append(edges[file], imp.target)
+			}
+		}
+	}
+	wrappers := map[string]string{} // by the name of its module in edges
+	for specifier, b := range made.Barrels {
+		module := importmap.BarrelPath(specifier) // no package file, which has a version
+		wrappers[module] = specifier
+		own[module] = true
+		edges[module] = nil
+		for _, imported := range b.Files() {
+			if target := made.Imports[imported]; isES[target] {
+				edges[module] = append(edges[module], target)
+			} else {
+				own[target] = true
 			}
 		}
 	}
@@ -112,17 +143,32 @@ func joinESModules(codes map[string][]byte, made *importmap.Map) ([]string, erro
 		if len(joined) == 0 {
 			continue
 		}
-		code, err := esModule(module, joined, codes, made)
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		codes[module] = code
+		if specifier, ok := wrappers[module]; ok {
+			b := made.Barrels[specifier]
+			code, err := wrapperModule(b, joined, codes, made)
+			if err != nil {
+				return nil, err
+			}
+			b.Module = string(code)
+			made.Barrels[specifier] = b
+		} else {
+			code, err := esModule(module, joined, codes, made)
+			if err != nil {
+				return nil, err
+			}
+			codes[module] = code
+		}
 		for _, f := range joined {
 			delete(codes, f)
 		}
 		removed = append(removed, joined...)
 	}
 	slices.Sort(removed)
+	// Only a wrapper imported a joined file by a specifier, and holds it now.
+	maps.DeleteFunc(made.Imports, func(_, file string) bool { return slices.Contains(removed, file) })
 	return removed, nil
 }
 
@@ -182,17 +228,25 @@ func relativeFile(made *importmap.Map, importer, specifier string) (string, bool
 
 // esImports finds the relative imports of each ES module file, from its code
 // in codes. A bare specifier names a package, which the import map resolves,
-// so it is not one.
-func esImports(files []string, codes map[string][]byte, made *importmap.Map) (map[string][]esImport, error) {
+// so it is not one. It also gives the packages, by packageDir, with a file
+// that imports or requires files by a pattern, as import(`./${name}.js`)
+// does, which esbuild reads as a glob it cannot resolve here.
+func esImports(files []string, codes map[string][]byte, made *importmap.Map) (map[string][]esImport, map[string]bool, error) {
 	var mu sync.Mutex
 	imports := map[string][]esImport{}
+	// Each entry has an output of its own name: by their own, index.js and
+	// index.mjs would both be written as index.js, which esbuild refuses.
+	entries := make([]api.EntryPoint, len(files))
+	for i, file := range files {
+		entries[i] = api.EntryPoint{InputPath: file, OutputPath: strconv.Itoa(i)}
+	}
 	result := api.Build(api.BuildOptions{
-		EntryPoints: files,
-		Bundle:      true,
-		Write:       false,
-		Format:      api.FormatESModule,
-		Outdir:      "out",
-		LogLevel:    api.LogLevelSilent,
+		EntryPointsAdvanced: entries,
+		Bundle:              true,
+		Write:               false,
+		Format:              api.FormatESModule,
+		Outdir:              "out",
+		LogLevel:            api.LogLevelSilent,
 		Plugins: []api.Plugin{{Name: "udone-imports", Setup: func(b api.PluginBuild) {
 			b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				if args.Kind == api.ResolveEntryPoint {
@@ -216,19 +270,60 @@ func esImports(files []string, codes map[string][]byte, made *importmap.Map) (ma
 			})
 		}}},
 	})
-	if len(result.Errors) > 0 {
-		return nil, errors.New(result.Errors[0].Text)
+	patterned := map[string]bool{}
+	for _, m := range result.Errors {
+		file, ok := "", false
+		if m.Location != nil {
+			file, ok = strings.CutPrefix(m.Location.File, packageNamespace+":")
+		}
+		// The plugin resolves every import but those by a pattern.
+		if !ok || m.PluginName != "" || !strings.HasPrefix(m.Text, "Could not resolve ") {
+			return nil, nil, errors.New(m.Text)
+		}
+		patterned[packageDir(file)] = true
 	}
 	for file := range imports {
 		slices.SortFunc(imports[file], func(a, b esImport) int { return strings.Compare(a.target, b.target) })
 	}
-	return imports, nil
+	return imports, patterned, nil
 }
 
 // esModule bundles the ES module file module with the files joined to it,
 // from their code in codes. It leaves every other import as it is, but for
 // one of a file of the record, which it makes relative to the module.
 func esModule(module string, joined []string, codes map[string][]byte, made *importmap.Map) ([]byte, error) {
+	return joinModule(module, codes[module], nil, joined, codes, made, func(target string) (string, error) {
+		return relativeURL(path.Dir(hostedPath(module)), hostedPath(target)), nil
+	})
+}
+
+// wrapperModule bundles the wrapper b with the files joined to it, from their
+// code in codes. The wrapper is not below the package files, so it imports
+// any other file of the record by a specifier, which it adds to the map.
+func wrapperModule(b importmap.Barrel, joined []string, codes map[string][]byte, made *importmap.Map) ([]byte, error) {
+	files := map[string]string{}
+	for _, specifier := range b.Files() {
+		files[specifier] = made.Imports[specifier]
+	}
+	var mu sync.Mutex
+	return joinModule("wrapper", []byte(b.Module), files, joined, codes, made, func(target string) (string, error) {
+		specifier, err := importmap.FileSpecifier(target)
+		if err != nil {
+			return "", err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		made.Imports[specifier] = target
+		return specifier, nil
+	})
+}
+
+// joinModule bundles code, the module's, with the files joined to it, from
+// their code in codes. files maps the specifiers by which the module imports
+// files of the record, besides relative ones. It leaves every other import
+// as it is, but for one of a file of the record, which outside names.
+// The code has no legal comments: minify took them out.
+func joinModule(module string, code []byte, files map[string]string, joined []string, codes map[string][]byte, made *importmap.Map, outside func(target string) (string, error)) ([]byte, error) {
 	member := map[string]bool{module: true}
 	for _, f := range joined {
 		member[f] = true
@@ -242,7 +337,7 @@ func esModule(module string, joined []string, codes map[string][]byte, made *imp
 		MinifyWhitespace:  true,
 		MinifyIdentifiers: true,
 		MinifySyntax:      true,
-		LegalComments:     api.LegalCommentsInline,
+		LegalComments:     api.LegalCommentsNone,
 		LogLevel:          api.LogLevelSilent,
 		Plugins: []api.Plugin{{Name: "udone-join", Setup: func(b api.PluginBuild) {
 			b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
@@ -250,17 +345,24 @@ func esModule(module string, joined []string, codes map[string][]byte, made *imp
 					return api.OnResolveResult{Path: args.Path, Namespace: packageNamespace}, nil
 				}
 				target, ok := relativeFile(made, args.Importer, args.Path)
+				if !ok && args.Importer == module {
+					target, ok = files[args.Path]
+				}
 				switch {
 				case ok && member[target] && args.Kind != api.ResolveJSDynamicImport:
 					return api.OnResolveResult{Path: target, Namespace: packageNamespace}, nil
 				case ok:
-					return api.OnResolveResult{Path: relativeURL(path.Dir(hostedPath(module)), hostedPath(target)), External: true}, nil
+					name, err := outside(target)
+					return api.OnResolveResult{Path: name, External: true}, err
 				}
 				return api.OnResolveResult{Path: args.Path, External: true}, nil
 			})
 			b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: packageNamespace}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
-				code := string(codes[args.Path])
-				return api.OnLoadResult{Contents: &code, Loader: api.LoaderJS}, nil
+				contents := string(codes[args.Path])
+				if args.Path == module {
+					contents = string(code)
+				}
+				return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS}, nil
 			})
 		}}},
 	})

@@ -3,6 +3,7 @@ package importmap
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/foalk-inc/udone/internal/jsx"
@@ -15,13 +16,13 @@ import (
 
 // bundlerApp is written as for a bundler, and imports no package but the one
 // in pkgDir, imported from the root.
-func bundlerApp(t *testing.T) (app, pkgDir string) {
-	t.Helper()
-	app, pkgDir = t.TempDir(), t.TempDir()
+func bundlerApp(tb testing.TB) (app, pkgDir string) {
+	tb.Helper()
+	app, pkgDir = tb.TempDir(), tb.TempDir()
 	write := func(dir, name, content string) {
 		file := filepath.Join(dir, filepath.FromSlash(name))
-		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
-		require.NoError(t, os.WriteFile(file, []byte(content), 0o644))
+		require.NoError(tb, os.MkdirAll(filepath.Dir(file), 0o755))
+		require.NoError(tb, os.WriteFile(file, []byte(content), 0o644))
 	}
 	write(app, "index.html", `<script type="module" src="/src/main.ts"></script>`)
 	write(app, "src/main.ts", `import { a } from "/src/lib/a"; import "./style.css"; console.log(a);`)
@@ -235,7 +236,7 @@ func TestMake_SheetImportsPackageSheet_Unlocked(t *testing.T) {
 
 	_, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "greet", Version: "1.0.0"}}, []string{tailwind.Plugin})
 
-	assert.EqualError(t, err, `src/style.css imports "other/style.css", which no locked package provides`)
+	assert.EqualError(t, err, `src/style.css imports "other/style.css", which is neither a file beside it nor a sheet of a locked package`)
 }
 
 // sheetApp is an app of files, besides index.html, and a package, greet,
@@ -299,4 +300,54 @@ func TestMake_Asset(t *testing.T) {
 	_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil)
 
 	assert.NoError(t, err)
+}
+
+func TestExportNames_Comments(t *testing.T) {
+	pkgDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(pkgDir, "pkg"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(pkgDir, "pkg", "index.js"), []byte(`
+module.exports = {
+  // Don't break on apostrophes or { braces }
+  first: 1,
+  /* { nested, "quotes" */
+  second: 2,
+};
+`), 0o644))
+
+	names, err := exportNames(pkgDir, map[string]map[string]string{"pkg@1.0.0/index.js": {}}, "pkg@1.0.0/index.js", map[string]bool{})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"first", "second"}, names)
+}
+
+func TestMake_RelativeDirImportError(t *testing.T) {
+	tests := map[string]struct {
+		entry string
+		spec  string
+	}{
+		"dot":       {entry: "pkg/sub.js", spec: "."},
+		"dotdot":    {entry: "pkg/a/b/c/sub.js", spec: "../.."},
+		"slash dot": {entry: "pkg/sub.js", spec: "./sub/."},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app, pkgDir := t.TempDir(), t.TempDir()
+			write := func(dir, fileName, content string) {
+				file := filepath.Join(dir, filepath.FromSlash(fileName))
+				require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+				require.NoError(t, os.WriteFile(file, []byte(content), 0o644))
+			}
+			write(app, "index.html", `<script type="module" src="/src/main.ts"></script>`)
+			write(app, "src/main.ts", `import "pkg/sub";`)
+			write(pkgDir, "pkg/package.json", `{"name":"pkg","version":"1.0.0","type":"module","exports":{"./sub":"./`+strings.TrimPrefix(tt.entry, "pkg/")+`"}}`)
+			write(pkgDir, "pkg/index.js", `export const root = 1;`)
+			write(pkgDir, "pkg/a/index.js", `export const a = 1;`)
+			write(pkgDir, "pkg/sub/index.js", `export const sub = 1;`)
+			write(pkgDir, tt.entry, `export * from "`+tt.spec+`";`)
+			c := jsx.Compiler{ImportSource: "react"}
+
+			_, err := Make(t.Context(), c, c, app, pkgDir, []npm.Package{{Name: "pkg", Version: "1.0.0"}}, nil)
+
+			assert.ErrorContains(t, err, `directory URL ending in "/"`)
+		})
+	}
 }

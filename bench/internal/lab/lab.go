@@ -29,7 +29,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"github.com/andybalholm/brotli"
 
 	"github.com/foalk-inc/udone/bench/internal/browser"
 )
@@ -46,17 +49,55 @@ const maxStreams = 128
 // pages' files are revalidated on every use, but a file whose name carries
 // its hash (see hashed) and a package, whose URL names its version, are kept
 // for a year. Text is gzipped when the browser accepts
-// it. It answers over TLS with cert, which the browser must trust: see
-// Certificate.
+// it, or with br, brotli when the browser accepts that: browsers accept both,
+// so which one is served is the caller's choice. It answers over TLS with
+// cert, which the browser must trust: see Certificate.
 //
-// Every file is read and gzipped once, before Serve returns, so the time a
+// Every file is read and compressed once, before Serve returns, so the time a
 // load takes is the build's and not the disk's or the compressor's: an
 // output of a thousand files would otherwise pay for both a thousand times.
-func Serve(root, tree string, port int, http1 bool, cert tls.Certificate) (*http.Server, error) {
-	s, err := load(root, tree)
+func Serve(root, tree string, port int, http1, br bool, cert tls.Certificate) (*http.Server, error) {
+	s, err := load(root, tree, br)
 	if err != nil {
 		return nil, err
 	}
+	return listen(s, port, http1, cert)
+}
+
+// Deploy is two builds of the pages served at the same URLs, as a host serves
+// them before and after a deploy: before until Release, after from then on.
+type Deploy struct {
+	before, after site
+	live          atomic.Pointer[site]
+}
+
+// ServeDeploy serves the directories below before as Serve does, and those
+// below after in their place once the Deploy it returns is released.
+func ServeDeploy(before, after string, port int, http1, br bool, cert tls.Certificate) (*http.Server, *Deploy, error) {
+	d := &Deploy{}
+	var err error
+	if d.before, err = load(before, "", br); err != nil {
+		return nil, nil, err
+	}
+	if d.after, err = load(after, "", br); err != nil {
+		return nil, nil, err
+	}
+	d.Rollback()
+	srv, err := listen(d, port, http1, cert)
+	return srv, d, err
+}
+
+// Release serves the later build.
+func (d *Deploy) Release() { d.live.Store(&d.after) }
+
+// Rollback serves the first build again.
+func (d *Deploy) Rollback() { d.live.Store(&d.before) }
+
+// ServeHTTP answers from the build that is live.
+func (d *Deploy) ServeHTTP(w http.ResponseWriter, r *http.Request) { d.live.Load().ServeHTTP(w, r) }
+
+// listen serves h over TLS on port until the server returned is closed.
+func listen(h http.Handler, port int, http1 bool, cert tls.Certificate) (*http.Server, error) {
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		return nil, err
@@ -65,7 +106,7 @@ func Serve(root, tree string, port int, http1 bool, cert tls.Certificate) (*http
 	protocols.SetHTTP1(true)
 	protocols.SetHTTP2(!http1)
 	srv := &http.Server{
-		Handler:           s,
+		Handler:           h,
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{cert}},
 		Protocols:         &protocols,
 		HTTP2:             &http.HTTP2Config{MaxConcurrentStreams: maxStreams},
@@ -78,18 +119,26 @@ func Serve(root, tree string, port int, http1 bool, cert tls.Certificate) (*http
 	return srv, nil
 }
 
-// file is one file as served, as it is and gzipped.
+// file is one file as served: as it is, gzipped, and compressed with brotli
+// if the site serves brotli.
 type file struct {
-	plain, gzipped []byte
-	contentType    string
-	modTime        time.Time
+	plain, gzipped, brotli []byte
+	contentType            string
+	modTime                time.Time
 }
 
 // site is the files Serve serves: pages by their URL path, and packages by
 // <name>/<path> in the tree, since a package's URL also names its version.
 type site struct {
 	pages, packages map[string]file
+	br              bool // brotli to a browser that accepts it, before gzip
 }
+
+// brotliQuality is that of the brotli command, and of a host that compresses
+// its static files once, ahead of serving them, as this server does: the
+// slowest and smallest. A host that compresses each response as it sends it
+// uses a lower one, and so sends more.
+const brotliQuality = brotli.BestCompression
 
 // hashed matches the paths of files named by their content, which a host can
 // keep for good: udone's scripts and style sheets (main.1a2b3c4d.js,
@@ -100,16 +149,17 @@ var hashed = regexp.MustCompile(`(/assets/[^/]+|\.[0-9a-f]{8}\.(js|css)|/@?udone
 
 var packageURL = regexp.MustCompile(`^/npm/((?:@[^/]+/)?[^/@]+)@[^/]+/(.*)$`)
 
-// load reads and gzips every file below root and tree. tree may be "".
-func load(root, tree string) (site, error) {
-	s := site{pages: map[string]file{}, packages: map[string]file{}}
-	if err := readAll(root, s.pages, "/", false); err != nil {
+// load reads and gzips every file below root and tree, and if br, compresses
+// it with brotli as well. tree may be "".
+func load(root, tree string, br bool) (site, error) {
+	s := site{pages: map[string]file{}, packages: map[string]file{}, br: br}
+	if err := readAll(root, s.pages, "/", false, br); err != nil {
 		return site{}, err
 	}
 	if tree == "" {
 		return s, nil
 	}
-	if err := readAll(tree, s.packages, "", true); err != nil {
+	if err := readAll(tree, s.packages, "", true, br); err != nil {
 		return site{}, err
 	}
 	return s, nil
@@ -117,7 +167,7 @@ func load(root, tree string) (site, error) {
 
 // readAll adds every file below dir to files, at prefix and its slashed path.
 // Packages are all served as scripts, as a CDN serves their modules.
-func readAll(dir string, files map[string]file, prefix string, packages bool) error {
+func readAll(dir string, files map[string]file, prefix string, packages, br bool) error {
 	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() {
 			return err
@@ -143,6 +193,11 @@ func readAll(dir string, files map[string]file, prefix string, packages bool) er
 			return err
 		}
 		f := file{plain: data, gzipped: zipped.Bytes(), contentType: contentType(rel, data), modTime: info.ModTime()}
+		if br {
+			if f.brotli, err = compressBrotli(data); err != nil {
+				return err
+			}
+		}
 		if packages {
 			f.contentType = "text/javascript; charset=utf-8"
 		}
@@ -151,12 +206,25 @@ func readAll(dir string, files map[string]file, prefix string, packages bool) er
 	})
 }
 
+// compressBrotli is data compressed with brotli at brotliQuality.
+func compressBrotli(data []byte) ([]byte, error) {
+	var out bytes.Buffer
+	w := brotli.NewWriterLevel(&out, brotliQuality)
+	if _, err := w.Write(data); err != nil {
+		return nil, err
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
 // contentType is what http.FileServer would send for name, but text/javascript
 // for a script whatever the system's table of types says (Windows' may say
 // text/plain).
 func contentType(name string, data []byte) string {
 	ext := filepath.Ext(name)
-	if ext == ".js" {
+	if ext == ".js" || ext == ".mjs" { // Windows' table has .mjs as text/plain
 		return "text/javascript; charset=utf-8"
 	}
 	if t := mime.TypeByExtension(ext); t != "" {
@@ -165,7 +233,9 @@ func contentType(name string, data []byte) string {
 	return http.DetectContentType(data)
 }
 
-// ServeHTTP answers with a file, gzipped when the browser accepts gzip, and
+// ServeHTTP answers with a file, gzipped when the browser accepts gzip, or
+// compressed with brotli when the site serves it and the browser accepts it,
+// and
 // with 304 to a revalidation of a file that has not changed. A path that ends
 // in / is its index.html.
 func (s site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -191,11 +261,28 @@ func (s site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", f.contentType)
 	h.Set("Vary", "Accept-Encoding")
 	body := f.plain
-	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+	accept := r.Header.Get("Accept-Encoding")
+	switch {
+	case s.br && accepts(accept, "br"):
+		h.Set("Content-Encoding", "br")
+		body = f.brotli
+	case strings.Contains(accept, "gzip"):
 		h.Set("Content-Encoding", "gzip")
 		body = f.gzipped
 	}
 	http.ServeContent(w, r, "", f.modTime, bytes.NewReader(body))
+}
+
+// accepts reports whether an Accept-Encoding header names coding. Browsers
+// weigh none of theirs.
+func accepts(header, coding string) bool {
+	for part := range strings.SplitSeq(header, ",") {
+		name, _, _ := strings.Cut(part, ";")
+		if strings.EqualFold(strings.TrimSpace(name), coding) {
+			return true
+		}
+	}
+	return false
 }
 
 // Certificate makes a certificate for 127.0.0.1 for one run, and the flag
@@ -242,10 +329,12 @@ type Report struct {
 	Browser  string         `json:"browser"`
 	Protocol string         `json:"protocol"`
 	RTT      int            `json:"rttMs"`
-	Mbps     float64        `json:"mbps"`             // 0: unlimited
-	Repeat   bool           `json:"repeat,omitempty"` // a returning visit
-	Runs     int            `json:"runs"`             // per variant, stalled ones included
-	A        string         `json:"a"`                // the variant the changes are against
+	Mbps     float64        `json:"mbps"`               // 0: unlimited
+	Repeat   bool           `json:"repeat,omitempty"`   // a returning visit
+	Changed  bool           `json:"changed,omitempty"`  // returning after the app changed and was deployed again
+	Encoding string         `json:"encoding,omitempty"` // "br": text was sent with brotli; "": with gzip
+	Runs     int            `json:"runs"`               // per variant, stalled ones included
+	A        string         `json:"a"`                  // the variant the changes are against
 	B        string         `json:"b"`
 	Stalled  map[string]int `json:"stalled"`
 	Metrics  []Metric       `json:"metrics"`
@@ -272,24 +361,38 @@ type Stats struct {
 	Max    float64 `json:"max"`
 }
 
-// Network is the emulated connection, and the protocol the server offers.
+// Network is the emulated connection, and the protocol and compression the
+// server offers.
 type Network struct {
 	RTT    int     // ms; 0 with Mbps 0: no emulation
 	Mbps   float64 // 0: unlimited
 	HTTP1  bool
+	Brotli bool // text is sent with brotli, not gzip
 	Repeat bool // measure a returning visit, with the cache of a first one
+	// Deploy, if set, makes the returning visit come after a deploy: the
+	// first visit gets its first build, the second its later one.
+	Deploy *Deploy
+	// Interactive also measures when the page answers a click on the first
+	// button in #root, as "interactive".
+	Interactive bool
 }
 
 // Compare loads a and b runs times each, in fresh contexts and in an order
 // that alternates at random, so slow drifts of the machine hit both. A load
 // that takes longer than stalled, or never ends, is counted and left out.
 func Compare(ctx context.Context, b *browser.Browser, a, other Variant, runs int, n Network) (Report, error) {
-	emulation := browser.Network{Latency: n.RTT, BytesPerSecond: n.Mbps * 1e6 / 8}
+	emulation := browser.Network{Latency: n.RTT, BytesPerSecond: n.Mbps * 1e6 / 8, Click: n.Interactive}
 	if n.Mbps == 0 {
 		emulation.BytesPerSecond = -1 // the protocol's "no limit"
 	}
 	load := b.Load
-	if n.Repeat {
+	switch {
+	case n.Deploy != nil:
+		load = func(ctx context.Context, url string, e browser.Network) (browser.Sample, error) {
+			n.Deploy.Rollback()
+			return b.RevisitAfter(ctx, url, e, n.Deploy.Release)
+		}
+	case n.Repeat:
 		load = b.Revisit
 	}
 	variants := []Variant{a, other}
@@ -324,11 +427,14 @@ func Compare(ctx context.Context, b *browser.Browser, a, other Variant, runs int
 	}
 	r := Report{
 		Date: time.Now().UTC().Format(time.DateOnly), Browser: b.Version, Protocol: "h2",
-		RTT: n.RTT, Mbps: n.Mbps, Repeat: n.Repeat, Runs: runs, A: a.Name, B: other.Name, Stalled: stuck,
+		RTT: n.RTT, Mbps: n.Mbps, Repeat: n.Repeat || n.Deploy != nil, Changed: n.Deploy != nil, Runs: runs, A: a.Name, B: other.Name, Stalled: stuck,
 		Metrics: metrics(results[a.Name], results[other.Name]),
 	}
 	if n.HTTP1 {
 		r.Protocol = "http/1.1"
+	}
+	if n.Brotli {
+		r.Encoding = "br"
 	}
 	return r, nil
 }
@@ -355,6 +461,12 @@ func metrics(a, b []browser.Sample) []Metric {
 	if len(a) == 0 || len(b) == 0 {
 		return out // every load of one variant stalled: nothing to compare
 	}
+	if interactive := func(s browser.Sample) bool { return s.Interactive > 0 }; slices.ContainsFunc(a, interactive) && slices.ContainsFunc(b, interactive) {
+		measures = slices.Insert(measures, 2, struct {
+			name, unit string
+			f          func(browser.Sample) float64
+		}{"interactive", "ms", func(s browser.Sample) float64 { return s.Interactive }})
+	}
 	for _, m := range measures {
 		x, y := column(a, m.f), column(b, m.f)
 		low, high := bootstrapDifference(x, y)
@@ -374,7 +486,14 @@ func (r Report) String() string {
 	if r.Repeat {
 		visit = "returning visit"
 	}
-	fmt.Fprintf(&w, "%s, %s, rtt %d ms, %.0f Mbit/s, %s, %d runs per variant, stalled %v\n", r.Browser, r.Protocol, r.RTT, r.Mbps, visit, r.Runs, r.Stalled)
+	if r.Changed {
+		visit = "returning visit after a change"
+	}
+	protocol := r.Protocol
+	if r.Encoding != "" {
+		protocol += ", " + r.Encoding
+	}
+	fmt.Fprintf(&w, "%s, %s, rtt %d ms, %.0f Mbit/s, %s, %d runs per variant, stalled %v\n", r.Browser, protocol, r.RTT, r.Mbps, visit, r.Runs, r.Stalled)
 	fmt.Fprintf(&w, "\n%-12s %36s %36s  %s\n", "", r.A+" (median [p25 p75] cv max)", r.B+" (median [p25 p75] cv max)", "change of the median, 95% interval")
 	cell := func(s Stats) string {
 		return fmt.Sprintf("%.0f [%.0f %.0f] %.1f%% %.0f", s.Median, s.P25, s.P75, s.CV, s.Max)

@@ -847,7 +847,7 @@ func split(ctx context.Context, c compiler, loads bool, env viteenv.Env, appDir,
 	}
 	chunkOptions := options
 	chunkOptions.EntryPointsAdvanced, chunkOptions.Metafile = points, false
-	chunkOptions.Plugins = []api.Plugin{appModules(ctx, c, loads, env, appDir, nil, &bundled{imports: map[string]bool{}}, s)}
+	chunkOptions.Plugins = []api.Plugin{appModules(ctx, c, loads, env, appDir, nil, &bundled{imports: map[string]bool{}, compiled: map[string]string{}, resolved: map[string]map[string]bool{}}, s)}
 	result := api.Build(chunkOptions)
 	if len(result.Errors) > 0 {
 		return false, bundleError(appDir, result.Errors[0])
@@ -882,13 +882,22 @@ func split(ctx context.Context, c compiler, loads bool, env viteenv.Env, appDir,
 		if loading {
 			code = loadCode + code
 		}
-		codes[k] = relativePaths(code, path.Dir(ch.stem))
+		codes[k], made.refs = relativePaths(code, path.Dir(ch.stem), made.refs)
 	}
 	for k, ch := range p.chunks {
 		made.unnamed = append(made.unnamed, unnamedChunk{stem: ch.stem, specifier: s.specifier(k), code: codes[k], page: p.page(k)})
 	}
 	made.unnamed[0].entry = entry
 	made.styles = pageSheets
+	for _, ch := range p.chunks {
+		for _, sheet := range ch.sheets {
+			if !slices.Contains(made.lazyStyles, sheet) {
+				made.lazyStyles = append(made.lazyStyles, sheet)
+			}
+		}
+	}
+	slices.Sort(made.refs)
+	made.refs = slices.Compact(made.refs)
 	return true, nil
 }
 

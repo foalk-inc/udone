@@ -17,6 +17,7 @@ import (
 
 func TestServer_Source_Tailwind(t *testing.T) {
 	app := fstest.MapFS{
+		"index.html":    {Data: []byte(`<link rel="stylesheet" href="/src/index.css"><link rel="stylesheet" href="/src/plain.css">`)},
 		"src/app.css":   {Data: []byte(`@import "tailwindcss";`)},
 		"src/index.css": {Data: []byte(`@import "./app.css";`)},
 		"src/plain.css": {Data: []byte(`p { color: red }`)},
@@ -153,6 +154,80 @@ func TestSheets_Keep(t *testing.T) {
 		synctest.Wait()
 
 		assert.Equal(t, []string{"src/app.css"}, keys(ss))
+	})
+}
+
+// A request that waits for a sheet's first build gets it from the Tailwind
+// that polls, which starts in place of the one it waited for.
+func TestSheets_UsePolling_BeforeFirstBuild(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		styles := &fakeStyles{steps: make(chan step)}
+		ss := testSheets(ctx, styles, nil)
+		defer func() { cancel(); ss.wait() }()
+		var css []byte
+		var err error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			css, err = ss.css(ctx, "src/app.css")
+		}()
+		synctest.Wait()
+
+		ss.usePolling()
+		synctest.Wait()
+		styles.steps <- step{css: "polled"}
+		<-done
+
+		require.NoError(t, err)
+		assert.Equal(t, "polled", string(css))
+		assert.Equal(t, []bool{false, true}, styles.watched())
+	})
+}
+
+// A request that waits for a sheet's first build is not left waiting when
+// the sheet is no longer used.
+func TestSheets_Keep_BeforeFirstBuild(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		styles := &fakeStyles{steps: make(chan step)}
+		ss := testSheets(ctx, styles, nil)
+		defer func() { cancel(); ss.wait() }()
+		var err error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, err = ss.css(ctx, "src/app.css")
+		}()
+		synctest.Wait()
+
+		ss.keep(func(string) bool { return false })
+		<-done
+
+		assert.EqualError(t, err, "tailwindcss src/app.css stopped")
+	})
+}
+
+// What a Tailwind that was stopped builds still, before it ends, is not the
+// sheet's: the page is not told of it.
+func TestSheets_Built_StaleWatcherIgnored(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		styles := &fakeStyles{steps: make(chan step)}
+		changed := &recorded{}
+		ss := testSheets(ctx, styles, changed)
+		defer func() { cancel(); ss.wait() }()
+		go func() { styles.steps <- step{css: "first"} }()
+		_, err := ss.css(ctx, "src/app.css")
+		require.NoError(t, err)
+		ss.mu.Lock()
+		stale := ss.running["src/app.css"]
+		ss.mu.Unlock()
+
+		ss.usePolling()
+		ss.built("src/app.css", stale, []byte("late"))
+
+		assert.Empty(t, changed.names())
 	})
 }
 

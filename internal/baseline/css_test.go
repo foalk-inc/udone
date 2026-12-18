@@ -140,7 +140,11 @@ func TestCSSUses(t *testing.T) {
 		},
 		"a conditional rule nested in a rule": {
 			css:  ".a { @media (prefers-color-scheme: dark) { color: red } }",
-			want: []string{"1:6 css.at-rules.media", "1:14 css.at-rules.media.prefers-color-scheme", "1:44 css.properties.color"},
+			want: []string{"1:6 css.at-rules.media", "1:6 css.selectors.nesting", "1:14 css.at-rules.media.prefers-color-scheme", "1:44 css.properties.color"},
+		},
+		"a conditional rule at the top is not nested": {
+			css:  "@media (prefers-color-scheme: dark) { .a { color: red } }",
+			want: []string{"1:1 css.at-rules.media", "1:9 css.at-rules.media.prefers-color-scheme", "1:44 css.properties.color"},
 		},
 		"keyframes are not nested rules": {
 			css:  "@keyframes fade { from { opacity: 0 } }",
@@ -182,6 +186,55 @@ func TestCSSUses(t *testing.T) {
 			for _, u := range got {
 				assert.Equal(t, "src/app.css", u.File)
 				uses = append(uses, fmt.Sprintf("%d:%d %s", u.Line, u.Col, u.Key))
+			}
+			assert.Equal(t, tt.want, uses)
+		})
+	}
+}
+
+func TestCSSUses_Guarded(t *testing.T) {
+	tests := map[string]struct {
+		css  string
+		want []string // "key", with " guarded" when the use is
+	}{
+		"what @supports tests, inside it": {
+			css:  "@supports (display: grid) { .a { display: grid } }",
+			want: []string{"css.properties.display guarded", "css.properties.display.grid guarded"},
+		},
+		"what it does not test, inside it": {
+			css:  "@supports (display: grid) { .a { container-type: inline-size } }",
+			want: []string{"css.properties.container-type", "css.properties.container-type.inline-size"},
+		},
+		"a selector it tests": {
+			css:  "@supports selector(:has(a)) { .a:has(b) { color: red } }",
+			want: []string{"css.selectors.has guarded", "css.properties.color"},
+		},
+		"each of several it tests": {
+			css:  "@supports (display: grid) and (container-type: inline-size) { .a { display: grid; container-type: inline-size } }",
+			want: []string{"css.properties.display guarded", "css.properties.display.grid guarded", "css.properties.container-type guarded", "css.properties.container-type.inline-size guarded"},
+		},
+		"what it tests under not": {
+			css:  "@supports not (display: grid) { .a { display: grid } }",
+			want: []string{"css.properties.display", "css.properties.display.grid"},
+		},
+		"after its block": {
+			css:  "@supports (display: grid) { } .a { display: grid }",
+			want: []string{"css.properties.display", "css.properties.display.grid"},
+		},
+	}
+	d, err := baseline.Parse([]byte(cssData))
+	require.NoError(t, err)
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := d.CSSUses("src/app.css", []byte(tt.css), false)
+
+			var uses []string
+			for _, u := range got {
+				use := u.Key
+				if u.Guarded {
+					use += " guarded"
+				}
+				uses = append(uses, use)
 			}
 			assert.Equal(t, tt.want, uses)
 		})

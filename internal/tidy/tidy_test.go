@@ -120,6 +120,25 @@ func TestTidy_Tests(t *testing.T) {
 	assert.Equal(t, map[string]string{"vitest": "2"}, m.DevDependencies)
 }
 
+// A declaration file is not a module of the app, but what it names is used:
+// check finds the types there.
+func TestTidy_DeclarationFile(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testApp(t, map[string]string{
+		"main.tsx":   `export const a = 1;`,
+		"env.d.ts":   `import type { Session } from "typed-in-dts"; declare global { var session: Session; }`,
+		"svg.d.ts":   `/// <reference types="referenced-in-dts/client" />`,
+		"other.d.ts": `declare module "*.svg";`,
+	})
+	content := []byte(`{"dependencies":{"typed-in-dts":"1","referenced-in-dts":"1","unused":"1"}}`)
+
+	got, err := Tidy(ctx, wasmtest.Helper(t), npmtest.Client(t, npmtest.Registry(t, nil, nil)), app, content, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"unused"}, got.Removed, "what a declaration file names is kept")
+}
+
 func TestTidy_AppImportsTest(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
 	defer cancel()
@@ -221,6 +240,53 @@ func TestWithDependencies(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, string(got))
+		})
+	}
+}
+
+type fakeCompiler struct{}
+
+func (fakeCompiler) Compile(_ context.Context, _ string, source []byte) (string, error) {
+	return string(source), nil
+}
+
+type fakeResolver struct{}
+
+func (fakeResolver) Resolve(_ context.Context, _ []string, lock []byte, _ bool) ([]npm.Package, []byte, error) {
+	return nil, lock, nil
+}
+
+func TestTidy_GitPackages(t *testing.T) {
+	tests := map[string]struct {
+		manifest string
+		mainTS   string
+		wantDeps string
+		wantRem  []string
+	}{
+		"keeps declared git package and subpath without adding host": {
+			manifest: "{\n  \"dependencies\": {\n    \"github.com/acme/greet\": \"git:^1.0.0\"\n  }\n}\n",
+			mainTS:   "import { greet } from \"github.com/acme/greet\";\nimport { shout } from \"github.com/acme/greet/format\";\nconsole.log(greet, shout);\n",
+			wantDeps: `"github.com/acme/greet": "git:^1.0.0"`,
+		},
+		"removes unused git package": {
+			manifest: "{\n  \"dependencies\": {\n    \"github.com/acme/greet\": \"git:^1.0.0\"\n  }\n}\n",
+			mainTS:   "console.log(1);\n",
+			wantRem:  []string{"github.com/acme/greet"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			app := testApp(t, map[string]string{"main.ts": tt.mainTS})
+
+			res, err := Tidy(t.Context(), fakeCompiler{}, fakeResolver{}, app, []byte(tt.manifest), nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantRem, res.Removed)
+			assert.Empty(t, res.Added)
+			if tt.wantDeps != "" {
+				assert.Contains(t, string(res.Manifest), tt.wantDeps)
+			}
+			assert.NotContains(t, string(res.Manifest), `"github.com":`)
 		})
 	}
 }

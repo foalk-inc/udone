@@ -1,17 +1,20 @@
 import { For } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import CodeBlock from "./components/CodeBlock.tsx";
 
 const usage = `udone new [flags] DIR
 udone dev [flags] [DIR]
 udone build [flags] [DIR]
 udone check [flags] [DIR]
+udone test [flags] [DIR]
+udone shot [flags] [DIR] [ROUTE...]
 udone env [flags] [DIR]
 udone tidy [flags] [DIR]
 udone version`;
 
 interface Command {
   readonly name: string;
-  readonly body: string;
+  readonly body: JSX.Element;
   readonly since?: string;
 }
 
@@ -33,9 +36,32 @@ const commands: readonly Command[] = [
   },
   {
     name: "check",
-    body:
-      "Reports the app's type errors, one a line as path:line:col: message, and exits with 1 when there are any, like go vet. It runs udonels, which holds TypeScript 7's compiler, so that udone stays small for whoever never checks a type: udone downloads udonels from its own release the first time, checked against the release's SHA256SUMS, and puts it beside itself, or in the cache where it cannot write there; it uses one named in UDONELS instead. The app needs no tsconfig.json and no node_modules, and check writes nothing into it: TypeScript finds the packages' types in the cache, and takes how JSX compiles, the aliases and preact-compat from what dev and build use. Needs js.lock, as dev does. With -baseline widely (or newly, or a year such as 2024), check also reports each use of a web feature beyond that Baseline, such as document.startViewTransition, with the first version of each browser that supports it, and exits with 1 for those too; with -browsers it prints the earliest version of each browser that supports every feature the app uses, and the use that needs it. That counts what the app needs though its source does not use it: import maps, which every page of udone loads its modules through, and, with the tailwind plugin, what Tailwind's output uses (Chrome 111, Safari 16.4 and Firefox 128). Those count for -browsers only, not against -baseline. Only what TypeScript's own declarations declare counts: the DOM, the other web APIs and JavaScript's built-ins, not packages. The styles count too, in the style sheets under src, in index.html's <style> elements and style attributes, and in JSX's style, whether a string or an object such as style={{containerType: \"inline-size\"}}: their properties and the keywords of their values, at-rules, their media features and those features' values such as (color-gamut: p3), pseudo-classes and pseudo-elements, functions such as color-mix(), units such as dvh and cqi, media queries' range syntax such as (width >= 40rem), and nesting; not what only a context names, or a package's style sheets. index.html counts too, and so does the HTML of JSX, such as <dialog> in a component: their elements such as <dialog>, their attributes such as loading on <img> and the global popover, and those attributes' values such as <input type=\"date\"> and hidden=\"until-found\", in JSX when they are strings; not the hints of <meta name>, <meta http-equiv> and <link rel>, such as <meta name=\"theme-color\">, which a browser that does not know them ignores. Nor does CSS that only finishes how the page looks or feels, which a browser without it skips: cursor, text-wrap: pretty, balance and stable, text-wrap-style, scrollbar-color, scrollbar-width, accent-color, caret-color, caret-shape, hyphens, hyphenate-character, text-rendering, text-underline-offset, text-decoration-thickness and scroll-behavior; the editor's hover still shows them. In a sheet the tailwind plugin compiles, Tailwind's own at-rules, such as @apply, do not count; what Tailwind's output needs is not counted. The data is web-features (what caniuse.com and MDN show as Baseline), fetched into the cache once, at a version udone pins.",
+    body: (
+      <>
+        Reports the app's type errors, one a line as path:line:col: message, and exits with 1
+        when there are any, like go vet. It runs udonels, which holds TypeScript 7's compiler:
+        udone downloads it from its own release the first time, checked against the release's
+        SHA256SUMS, and puts it beside itself, or in the cache where it cannot write there;
+        UDONELS names another. The app needs no tsconfig.json and no node_modules, and check
+        writes nothing into it. Needs js.lock, as dev does. -baseline and -browsers, below, also
+        check the web features the app uses, in its code, styles and HTML, against web-features,
+        the data behind Baseline. See <a href="/getting-started">Type errors</a> in Getting
+        started.
+      </>
+    ),
     since: "0.5.0",
+  },
+  {
+    name: "test",
+    body:
+      'Runs the app\'s tests in a real browser, headless: the files below src named as a_test.ts, a.test.tsx or a.spec.ts. A test imports its API, import { test } from "udone:test", whose test takes what Deno.test takes: test(name, fn), test({ name, fn, ignore, only }), and t.step(name, fn) inside, all of them async if need be; so a Deno test moves by replacing Deno.test( with test( and adding the import. Assertions are the app\'s own, such as @std/assert. The tests and what they import are compiled and served as dev serves the app, so they run on the DOM, AudioContext, fetch and the rest of the browser as the page has them. Each file runs in a page of its own, with storage of its own, up to four at once. It prints how the tests went as go test does, ok or FAIL for each file and the tests that failed with their stacks and what they logged, and exits with 1 when one failed. The browser is chrome-headless-shell from Chrome for Testing, at a version udone pins with the SHA-256 of each platform\'s build: the first run downloads it, about 130 MB, checks it and keeps it in the cache, and -offline uses that one. udone starts it with a profile of its own, in English, and stops it and removes the profile when it ends, also on Ctrl-C. The one setting UDONE_BROWSER, the DevTools endpoint of a running Chromium (http://host:port or ws://…), runs the tests there instead, with the flags it was started with. See Testing. A test fails as in deno test when it throws anything, null too, or ends before a step it did not await; once a file\'s tests have ended, it waits for the timers they started, but for those of a test with sanitizeOps: false, so that one that throws fails it. A test file that imports what js.lock does not have fails alone, saying so; a module the tests import that does, such as a helper, stops the run, named. Needs js.lock, as dev does. For now it reads no files: a test that needs the file system stays with deno test.',
+    since: "0.6.0",
+  },
+  {
+    name: "shot",
+    body:
+      "Writes a PNG of each route it is given, such as / or /milestones (/ when none is), as a headless browser shows the page: the browser udone test drives, chrome-headless-shell or the one UDONE_BROWSER names. The app is served as dev serves it, or with -build as a static host serves dist, so a route with no file of its own gets index.html, as on the host; one the server answers with an error, such as 404, fails. Each page loads at a viewport of 1280 by 800 (-width, -height), at device scale 2 (-scale), in the light color scheme or with -dark the dark one, and is shot once it has gone 500 ms with no requests and its fonts have loaded, from top to bottom however tall. A route's shot is named after it, / as index.png, /milestones as milestones.png and /docs/a as docs/a.png, in the app's directory or the one -o names; -o a.png names the file of a single route. Requests that failed in the browser are printed. Several routes run in one browser, each in a page with storage of its own. In Git Bash, which rewrites arguments that start with /, set MSYS_NO_PATHCONV=1.",
+    since: "0.6.0",
   },
   {
     name: "env",
@@ -55,7 +81,7 @@ const commands: readonly Command[] = [
   {
     name: "build",
     body:
-      "Writes the app as static files for any host and base path. TSX, TS and JSX under src are compiled to .js; from 0.4.0 the app's own modules are bundled into one file per page, and from 0.6.0 split at import(): a module only an import() reaches loads, with its packages and style sheets, when the import() runs (see Split at import(), below). Packages stay imports of the file that needs them, so they run before its modules; before 0.6.0 a package only an import() needs loads with the page. The other files are copied, except package.json, js.lock, js.importmap.json, dist and dotfiles, and from 0.5.0 the tests below src, such as a_test.ts, a.test.tsx and a.spec.ts. An -out inside the app, such as the default, is emptied first; one outside it is written over. The output is for production: no dev checks and no hot module code, with the compiled TSX and the CSS under src minified. index.html declares the modules the page always loads with modulepreload, so the browser need not find them one import at a time: the packages' with their hashes. Packages load through the recorded import map, using their production files, and are never bundled: one file per package file. Before 0.4.0 they load from the CDN as published. From 0.4.0 build writes them into the output below @udone/npm/, minified with their license comments kept, so the page loads them from its own host and nothing from a third party: each file must match its recorded hash before it is minified, and the page checks it against the hash of the file as written. With the commonjs plugin, build also makes each CommonJS file an ES module, so the page needs no loader, and leaves out the files that only pass on another file's exports once NODE_ENV is production, such as react/index.js. build fetches the package files into the cache if they are not there yet. Reads js.lock and js.importmap.json and fails if they are out of date; never rewrites them.",
+      "Writes the app as static files for any host and base path. TSX, TS and JSX under src are compiled to .js, and the app's own modules are bundled into one file per page, and from 0.6.0 split at import(): a module only an import() reaches loads, with its packages and style sheets, when the import() runs (see Split at import(), below). Packages stay imports of the file that needs them, so they run before its modules; before 0.6.0 a package only an import() needs loads with the page. Before 0.5.0 the other files are copied, except package.json, js.lock, js.importmap.json, tsconfig.json, node_modules, dist and dotfiles; from 0.5.0 the output holds only what the page refers to and the files asked for by a fixed URL, as What goes into the output says, and never vite.config.*, other package managers' lockfiles such as package-lock.json, or the tests below src, such as a_test.ts, a.test.tsx and a.spec.ts. An -out inside the app, such as the default, is emptied first; one outside it is written over. The output is for production: no dev checks and no hot module code, with the compiled TSX and the CSS under src minified. index.html declares the modules the page always loads with modulepreload, so the browser need not find them one import at a time: the packages' with their hashes. Packages load through the recorded import map, using their production files, and are never bundled with the app: one file per package file, and from 0.5.0 one module for the files that only one entry of a package reaches (see What udone does). build writes them into the output below udone/npm/ (@udone/npm/ before 0.5.0), minified, with their license comments kept in each file before 0.6.0 and from 0.6.0 gathered in udone/licenses.txt instead (see What goes into the output), so the page loads them from its own host and nothing from a third party: each file must match its recorded hash before it is minified, and the page checks it against the hash of the file as written. With the commonjs plugin, build also makes each CommonJS file an ES module, so the page needs no loader, and leaves out the files that only pass on another file's exports once NODE_ENV is production, such as react/index.js. build fetches the package files into the cache if they are not there yet. Reads js.lock and js.importmap.json and fails if they are out of date; never rewrites them. From 0.5.0, with the prerender experiment, build also writes each page's first render into its HTML, rendered in a headless browser: see Experiments.",
   },
 ];
 
@@ -69,13 +95,13 @@ const flags = [
     name: "-cache",
     value: "dir",
     body:
-      "The cache directory, global and outside the app. Default: udone in your user cache directory, or UDONE_CACHE. It only makes things faster: when it holds the locked packages, dev serves them locally. From 0.4.0 build reads the packages from it, fetching them first if needed, and keeps them there minified, so that the next build of the same packages does not minify them again.",
+      "The cache directory, global and outside the app. Default: udone in your user cache directory, or UDONE_CACHE. It only makes things faster: when it holds the locked packages, dev serves them locally. build reads the packages from it, fetching them first if needed, and keeps them there minified, so that the next build of the same packages does not minify them again.",
   },
   {
     name: "-cdn",
     value: "url",
     body:
-      "Where the browser loads packages that are not cached in dev. Before 0.4.0, also where it loads every package after build; from 0.4.0 it is a dev flag only. Default: https://cdn.jsdelivr.net/npm/.",
+      "dev only: where the browser loads packages that are not cached. Default: https://cdn.jsdelivr.net/npm/.",
   },
   {
     name: "-addr",
@@ -102,6 +128,64 @@ const flags = [
     since: "0.5.0",
   },
   {
+    name: "-run",
+    value: "regexp",
+    body:
+      "test only: run only the tests whose names match this regular expression, in the syntax Go and JavaScript share. One the browser does not read, such as (?i)a, fails each file, saying so.",
+    since: "0.6.0",
+  },
+  {
+    name: "-timeout",
+    value: "duration",
+    body: "test only: fail a test file whose tests have not all ended in this time. Default: 1m. 0: no limit.",
+    since: "0.6.0",
+  },
+  {
+    name: "-parallel",
+    value: "n",
+    body: "test only: how many test files run at once, each in a page of its own. Default: up to 4.",
+    since: "0.6.0",
+  },
+  {
+    name: "-o",
+    value: "path",
+    body: "shot only: the directory the shots go to, or, for one route, a file ending in .png. Default: DIR.",
+    since: "0.6.0",
+  },
+  {
+    name: "-width",
+    value: "n",
+    body: "shot only: the viewport's width in CSS pixels, as a phone's 375. Default: 1280.",
+    since: "0.6.0",
+  },
+  {
+    name: "-height",
+    value: "n",
+    body:
+      "shot only: the viewport's height in CSS pixels, which 100vh and the like see; the shot still covers the full page. Default: 800.",
+    since: "0.6.0",
+  },
+  {
+    name: "-scale",
+    value: "n",
+    body:
+      "shot only: the device's pixel ratio, so a shot is this many times its CSS pixels across. Default: 2.",
+    since: "0.6.0",
+  },
+  {
+    name: "-dark",
+    value: "",
+    body: "shot only: prefer the dark color scheme, as prefers-color-scheme: dark.",
+    since: "0.6.0",
+  },
+  {
+    name: "-build",
+    value: "",
+    body:
+      "shot only: shoot the built output in DIR/dist, served as a static host serves it, rather than the app as dev serves it. Run udone build first.",
+    since: "0.6.0",
+  },
+  {
     name: "-template",
     value: "name",
     body: "new only: the app it writes, react, preact or solid. Default: react.",
@@ -113,17 +197,19 @@ const flags = [
       "Skip versions published more recently than this when choosing versions. Default: 24h. 0 turns it off.",
   },
   {
-    name: "-wasm",
-    value: "path",
-    body:
-      "A udone-solid.wasm to use in place of the one built in, or UDONE_WASM. For developing udone.",
+    name: "-v",
+    value: "",
+    body: "Also log every request and fetched package.",
+    more: {
+      text: "With test: print each test as it runs and ends, and what it logs, as go test -v does.",
+      since: "0.6.0",
+    },
   },
-  { name: "-v", value: "", body: "Also log every request and fetched package." },
   {
     name: "-offline",
     value: "",
     body:
-      "Make no request: use only what the cache holds, and fail naming the first thing it lacks. tidy works while js.lock already holds every package the app imports; dev serves every package from the cache, never from -cdn; build still writes the CDN's URLs, as offline is about this machine, not the site. Run the command once online first, so that the cache holds what it needs; check also needs the packages of types, which only check fetches.",
+      "Make no request: use only what the cache holds, and fail naming the first thing it lacks. tidy works while js.lock already holds every package the app imports; dev serves every package from the cache, never from -cdn; build takes the packages from the cache, as it always writes them into its output. Run the command once online first, so that the cache holds what it needs; check also needs the packages of types, which only check fetches.",
     since: "0.5.0",
   },
 ] as const;
@@ -162,7 +248,10 @@ export default function Commands() {
                   {flag.name} {flag.value}
                 </code>
               </dt>
-              <dd data-since={"since" in flag ? flag.since : undefined}>{flag.body}</dd>
+              <dd data-since={"since" in flag ? flag.since : undefined}>
+                {flag.body}
+                {"more" in flag && <span data-since={flag.more.since}> {flag.more.text}</span>}
+              </dd>
             </>
           )}
         </For>
@@ -186,6 +275,12 @@ export default function Commands() {
           A returning visitor then asks the host for index.html alone. The other files
           keep their names, since something may name them by URL: the style sheets under their own
           names too, the plain <code>.js</code> files copied from <code>src</code>, and the rest.
+        </p>
+        <p data-since="0.5.0">
+          A style sheet is written under its own name only if something refers to it by that name,
+          as another sheet's <code>@import</code> does, and a plain <code>.js</code> under{" "}
+          <code>src</code> only if something names it by URL, as a worker's{" "}
+          <code>new URL()</code> does.
         </p>
         <p data-since="0.6.0">
           The chunks <code>build</code> splits the app into at <code>import()</code> are named the
@@ -248,6 +343,70 @@ export default function Commands() {
           The page stays one file, as before, when it has several entry scripts, when modules
           that only an <code>import()</code> reaches import each other in a circle, or when a
           module other than the entry awaits at the top.
+        </p>
+      </div>
+
+      <div data-since="0.5.0">
+        <h2>What goes into the output</h2>
+        <p>
+          <code>build</code> writes <code>index.html</code> and what the page refers to: the
+          scripts, style sheets and files that <code>index.html</code> names in{" "}
+          <code>src</code>, <code>href</code>, <code>srcset</code> and its styles'{" "}
+          <code>url()</code>; what the app's modules import, or name with{" "}
+          <code>new URL("./logo.svg", import.meta.url)</code> or <code>import.meta.resolve()</code>;
+          what the style sheets name with <code>url()</code> and <code>@import</code>; and the icons
+          of a web app manifest the page links. A template, as{" "}
+          <code>{"new URL(`./tags/${name}.svg`, import.meta.url)"}</code>, takes every file it
+          matches, each value matching within one directory. A <code>&lt;meta&gt;</code> image,
+          which must be an absolute URL, as <code>https://example.com/og.png</code>, names the file
+          at its path. The packages and udone's own files below <code>@udone</code> go in too.
+        </p>
+        <p data-since="0.6.0">
+          The packages' license comments, those esbuild calls legal comments (
+          <code>{"/*! … */"}</code>, <code>{"//!"}</code>, and comments with <code>@license</code>{" "}
+          or <code>@preserve</code>), are not in the files the page loads: <code>build</code>{" "}
+          writes them into <code>udone/licenses.txt</code>, each under the name and version of its
+          package, as <code>react@19.2.0:</code>, and each once, so the notices ship with the app
+          and the page does not download them. Nothing loads the file, and there is none when no
+          package has such a comment. The app's own modules keep no legal comments, as before.
+        </p>
+        <p>
+          So do these files beside <code>index.html</code>, which something asks for by a fixed URL
+          though the page need not name them: <code>favicon.ico</code>,{" "}
+          <code>apple-touch-icon.png</code> and <code>apple-touch-icon-precomposed.png</code>,
+          which browsers fetch when the page names no icon; <code>robots.txt</code>, with the
+          sitemaps it names, <code>ads.txt</code> and <code>app-ads.txt</code>, which crawlers
+          fetch; <code>_headers</code>, <code>_redirects</code>, <code>_routes.json</code>,{" "}
+          <code>_worker.js</code>, <code>404.html</code> and <code>CNAME</code>, which Cloudflare
+          Pages, Netlify and GitHub Pages read; and everything below <code>.well-known</code>, such as{" "}
+          <code>security.txt</code> and <code>assetlinks.json</code>.
+        </p>
+        <p>
+          Nothing else goes in: not <code>README.md</code>, the config of other tools, scripts or
+          test data. <code>build</code> lists what it left out at the top of the app. There is no{" "}
+          <code>public</code> directory: put an image beside the module that uses it, and import it
+          or name it with <code>new URL()</code>. <code>dev</code> serves the same files, and
+          answers the rest with a 404 that says why.
+        </p>
+        <p>
+          <code>build</code> checks what <code>index.html</code> loads, by a script's or an
+          image's <code>src</code> or a <code>&lt;link&gt;</code>'s <code>href</code>, such as a
+          style sheet, an icon or a web app manifest. It stops for a file that the app has where
+          the page will not find it, naming the link and where the file is: under Vite's{" "}
+          <code>public/</code>, as <code>public/manifest.webmanifest</code> for{" "}
+          <code>/manifest.webmanifest</code>, which goes beside <code>index.html</code>; or a file
+          udone reads, as <code>package.json</code>. It stops too for a link to a module under{" "}
+          <code>src</code> that is compiled but is not one of the page's module scripts, as{" "}
+          <code>&lt;link rel="modulepreload" href="/src/lazy.tsx"&gt;</code>: build bundles it and
+          writes no file of it. It warns of a file the app does not have, as your host may serve it.{" "}
+          <code>dev</code> warns of all of them, once each, saying which stop the build.
+        </p>
+        <p>
+          A URL in a string is not followed, as <code>register("/sw.js")</code>'s. To register a
+          service worker for the whole site, put <code>sw.js</code> beside{" "}
+          <code>index.html</code> and name it from a module under <code>src</code>, as{" "}
+          <code>{'register(new URL("../sw.js", import.meta.url))'}</code>, which resolves to{" "}
+          <code>/sw.js</code>, so that its scope is the root.
         </p>
       </div>
 

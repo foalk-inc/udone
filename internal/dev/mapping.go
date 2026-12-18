@@ -227,6 +227,9 @@ func (m *mapping) style(specifier string) (file, integrity string, ok bool) {
 
 // sheet points the @imports of packages' sheets in css, the style sheet name
 // of app, plain or a compiled CSS module, at url of their files, as importmap.Map.Sheet does.
+// When url is the CDN's, such a package sheet loads from the CDN without
+// integrity, as a CSS @import has no way to carry it; build hosts the sheet
+// and checks it.
 func (m *mapping) sheet(app fs.FS, name string, css []byte, url func(file string) string) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -356,8 +359,8 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	var missing []string
 	for specifier := range app.Imports {
 		if _, ok := cur.Imports[specifier]; !ok {
-			if name := importmap.PackageName(specifier); !m.declared.Declares(name) && !importmap.Provided(m.declared.Udone.Plugins, specifier) {
-				return false, fmt.Errorf("%q: %s is not in package.json; run tidy and restart dev", specifier, name)
+			if _, ok := m.declared.DeclaredPackage(specifier); !ok && !importmap.Provided(m.declared.Udone.Plugins, specifier) {
+				return false, fmt.Errorf("%q: %s is not in package.json; run tidy and restart dev", specifier, importmap.PackageName(specifier))
 			}
 			missing = append(missing, specifier)
 		}
