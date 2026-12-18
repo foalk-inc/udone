@@ -147,7 +147,14 @@ func joinESModules(ctx context.Context, codes map[string][]byte, made *importmap
 	published, recorded := maps.Clone(codes), maps.Clone(made.Barrels)
 	var shaken map[string]*shakeable
 	if shake != nil {
-		shaken = shakeables(modules, wrappers, isES, codes, published, recorded, made, shake.effects)
+		// A package that loads files by a pattern may load any of them
+		// whole, which no importer's code says: none of its modules is
+		// shaken.
+		declared := maps.Clone(shake.effects)
+		for dir := range patterned {
+			delete(declared, dir)
+		}
+		shaken = shakeables(modules, wrappers, isES, codes, published, recorded, made, declared)
 	}
 	// The modules that join files, but for those a shaker writes: they are
 	// joined only once, shaken or not. Each ES module is bundled apart from

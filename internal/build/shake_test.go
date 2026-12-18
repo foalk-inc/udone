@@ -617,3 +617,25 @@ func TestJoinESModules_ShakenByURL(t *testing.T) {
 		})
 	}
 }
+
+// A package that loads its files by a pattern may load any of them whole,
+// which no importer's code says: none of its modules is shaken.
+func TestJoinESModules_ShakenPatterned(t *testing.T) {
+	files := map[string][]byte{
+		"p@1.0.0/index.js":     []byte("export const a=\"a-mark\",b=\"b-mark\";export const load=l=>import(`./locale/${l}.js`);"),
+		"p@1.0.0/locale/en.js": []byte(`export const a="en-a",b="en-b";`),
+	}
+	made := &importmap.Map{
+		Imports:   map[string]string{"p": "p@1.0.0/index.js"},
+		Integrity: map[string]string{"p@1.0.0/index.js": "", "p@1.0.0/locale/en.js": ""},
+	}
+	shake := &shaker{effects: sideEffects{"p@1.0.0": {all: true}}}
+	_, err := joinESModules(t.Context(), files, made, shake)
+	require.NoError(t, err)
+
+	_, err = shake.run([][]byte{[]byte(`import{a}from"p";console.log(a);`)})
+
+	require.NoError(t, err)
+	assert.Contains(t, string(files["p@1.0.0/index.js"]), "b-mark")
+	assert.Empty(t, shake.decided, "no module of the package was a candidate")
+}
