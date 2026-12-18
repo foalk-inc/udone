@@ -432,7 +432,8 @@ func newUsage() string {
 	for _, name := range scaffold.Templates() {
 		fmt.Fprintf(&b, "  %-8s %s\n", name, scaffold.Describe(name))
 	}
-	return strings.TrimSuffix(b.String(), "\n")
+	b.WriteString("\nTailwind: write @import \"tailwindcss\"; in src/style.css, then udone tidy.")
+	return b.String()
 }
 
 // otherTemplates names the templates but chosen, as "a, b or c".
