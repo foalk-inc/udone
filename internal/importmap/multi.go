@@ -97,6 +97,20 @@ func resolveExportTarget(raw json.RawMessage, sub string, conditions []string) (
 		}
 		return "", fmt.Errorf("no matching export condition for %q", sub)
 	}
+	if sub == "." {
+		hasSubpath := false
+		for k := range entries {
+			if strings.HasPrefix(k, ".") {
+				hasSubpath = true
+				break
+			}
+		}
+		if !hasSubpath {
+			if resolved := pickCondition(raw, conditions); resolved != "" {
+				return resolved, nil
+			}
+		}
+	}
 	bestPrefix := ""
 	var bestVal json.RawMessage
 	for key, val := range entries {

@@ -1,13 +1,16 @@
 package main
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
+	"compress/zlib"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -26,12 +30,107 @@ import (
 	"github.com/foalk-inc/udone/internal/ghpkg"
 )
 
-// fakeGitHost serves what udone reads of a git host: the tags, as git's
-// smart HTTP advertises them, and an archive of each commit's files.
+type builtRepoPack struct {
+	pack      []byte
+	refSHA    string
+	commitSHA string
+}
+
+func hashGitObj(typ string, data []byte) string {
+	h := sha1.New()
+	h.Write([]byte(typ + " " + strconv.Itoa(len(data)) + "\x00"))
+	h.Write(data)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func packGitRepo(tb testing.TB, files map[string]string, annotated bool) builtRepoPack {
+	tb.Helper()
+	type rawObj struct {
+		typ  uint8
+		data []byte
+	}
+	var objs []rawObj
+	type dirTree struct {
+		dirs  map[string]*dirTree
+		files map[string]string
+	}
+	root := &dirTree{dirs: map[string]*dirTree{}, files: map[string]string{}}
+	for _, full := range slices.Sorted(maps.Keys(files)) {
+		blob := []byte(files[full])
+		objs = append(objs, rawObj{typ: 3, data: blob})
+		sha := hashGitObj("blob", blob)
+		parts := strings.Split(full, "/")
+		cur := root
+		for _, d := range parts[:len(parts)-1] {
+			if cur.dirs[d] == nil {
+				cur.dirs[d] = &dirTree{dirs: map[string]*dirTree{}, files: map[string]string{}}
+			}
+			cur = cur.dirs[d]
+		}
+		cur.files[parts[len(parts)-1]] = sha
+	}
+	var emitTree func(t *dirTree) string
+	emitTree = func(t *dirTree) string {
+		var buf bytes.Buffer
+		for _, name := range slices.Sorted(maps.Keys(t.files)) {
+			buf.WriteString("100644 " + name + "\x00")
+			raw, err := hex.DecodeString(t.files[name])
+			require.NoError(tb, err)
+			buf.Write(raw)
+		}
+		for _, name := range slices.Sorted(maps.Keys(t.dirs)) {
+			sub := emitTree(t.dirs[name])
+			buf.WriteString("40000 " + name + "\x00")
+			raw, err := hex.DecodeString(sub)
+			require.NoError(tb, err)
+			buf.Write(raw)
+		}
+		data := buf.Bytes()
+		objs = append(objs, rawObj{typ: 2, data: data})
+		return hashGitObj("tree", data)
+	}
+	commit := []byte("tree " + emitTree(root) + "\nauthor A <a@example.com> 0 +0000\ncommitter A <a@example.com> 0 +0000\n\nrelease\n")
+	objs = append(objs, rawObj{typ: 1, data: commit})
+	commitSHA := hashGitObj("commit", commit)
+	refSHA := commitSHA
+	if annotated {
+		tag := []byte("object " + commitSHA + "\ntype commit\ntag v1\ntagger A <a@example.com> 0 +0000\n\ntag\n")
+		objs = append(objs, rawObj{typ: 4, data: tag})
+		refSHA = hashGitObj("tag", tag)
+	}
+
+	var pack bytes.Buffer
+	pack.WriteString("PACK")
+	var hdr [8]byte
+	binary.BigEndian.PutUint32(hdr[0:4], 2)
+	binary.BigEndian.PutUint32(hdr[4:8], uint32(len(objs)))
+	pack.Write(hdr[:])
+	for _, o := range objs {
+		sz := len(o.data)
+		b := byte((o.typ << 4) | uint8(sz&0x0f))
+		sz >>= 4
+		for sz > 0 {
+			pack.WriteByte(b | 0x80)
+			b = byte(sz & 0x7f)
+			sz >>= 7
+		}
+		pack.WriteByte(b)
+		zw := zlib.NewWriter(&pack)
+		_, err := zw.Write(o.data)
+		require.NoError(tb, err)
+		require.NoError(tb, zw.Close())
+	}
+	sum := sha1.Sum(pack.Bytes())
+	pack.Write(sum[:])
+	return builtRepoPack{pack: pack.Bytes(), refSHA: refSHA, commitSHA: commitSHA}
+}
+
+// fakeGitHost serves git smart HTTP (info/refs and git-upload-pack) for any
+// configured repository path ("acme/greet", "org/team/repo", etc.).
 type fakeGitHost struct {
-	mu      sync.Mutex
-	tags    map[string]string            // tag to commit
-	commits map[string]map[string]string // commit to files
+	mu    sync.Mutex
+	repos map[string]map[string]builtRepoPack // repoPath -> tag -> pack
+	packs map[string][]byte                   // wantSHA -> pack override
 }
 
 var _ http.Handler = (*fakeGitHost)(nil)
@@ -40,24 +139,35 @@ func (f *fakeGitHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
-	case r.URL.Path == "/acme/greet.git/info/refs" && r.URL.Query().Get("service") == "git-upload-pack":
-		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
-		if _, err := w.Write(advertisement(f.tags)); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-		}
-	case strings.HasPrefix(r.URL.Path, "/archive/acme/greet/tar.gz/"):
-		commit := strings.TrimPrefix(r.URL.Path, "/archive/acme/greet/tar.gz/")
-		files, ok := f.commits[commit]
+	case strings.HasSuffix(r.URL.Path, ".git/info/refs") && r.URL.Query().Get("service") == "git-upload-pack":
+		repo := strings.TrimPrefix(strings.TrimSuffix(r.URL.Path, ".git/info/refs"), "/")
+		tags, ok := f.repos[repo]
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
-		data, err := archiveOf("greet-"+commit, files)
-		if err != nil {
+		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+		if _, err := w.Write(advertisement(tags)); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+	case strings.HasSuffix(r.URL.Path, ".git/git-upload-pack") && r.Method == http.MethodPost:
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if _, err := w.Write(data); err != nil {
+		want := parseWantSHA(body)
+		pack, ok := f.packs[want]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		var resp bytes.Buffer
+		resp.WriteString(pktLine("NAK\n"))
+		resp.WriteString(pktLine("\x01" + string(pack)))
+		resp.WriteString("0000")
+		w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+		if _, err := w.Write(resp.Bytes()); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 	default:
@@ -65,56 +175,57 @@ func (f *fakeGitHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (f *fakeGitHost) setFiles(commit string, files map[string]string) {
+func (f *fakeGitHost) addTag(repo, tag string, p builtRepoPack) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.commits == nil {
-		f.commits = map[string]map[string]string{}
+	if f.repos == nil {
+		f.repos = map[string]map[string]builtRepoPack{}
 	}
-	f.commits[commit] = files
+	if f.repos[repo] == nil {
+		f.repos[repo] = map[string]builtRepoPack{}
+	}
+	if f.packs == nil {
+		f.packs = map[string][]byte{}
+	}
+	f.repos[repo][tag] = p
+	f.packs[p.refSHA] = p.pack
+	f.packs[p.commitSHA] = p.pack
+}
+
+func (f *fakeGitHost) setPack(wantSHA string, pack []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.packs[wantSHA] = pack
+}
+
+func parseWantSHA(body []byte) string {
+	for _, line := range strings.Split(string(body), "\n") {
+		if _, rest, ok := strings.Cut(line, "want "); ok {
+			sha, _, _ := strings.Cut(rest, " ")
+			if len(sha) >= 40 {
+				return sha[:40]
+			}
+		}
+	}
+	return ""
 }
 
 func pktLine(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 
-// advertisement is what GitHub answers to info/refs, with each tag also
-// peeled, as an annotated tag is.
-func advertisement(tags map[string]string) []byte {
+// advertisement is what a git host answers to info/refs, peeling annotated tags.
+func advertisement(tags map[string]builtRepoPack) []byte {
 	var b strings.Builder
 	b.WriteString(pktLine("# service=git-upload-pack\n") + "0000")
 	b.WriteString(pktLine(strings.Repeat("0", 40) + " HEAD\x00multi_ack symref=HEAD:refs/heads/main\n"))
 	for _, tag := range slices.Sorted(maps.Keys(tags)) {
-		b.WriteString(pktLine(strings.Repeat("f", 40) + " refs/tags/" + tag + "\n")) // the tag object
-		b.WriteString(pktLine(tags[tag] + " refs/tags/" + tag + "^{}\n"))            // its commit
+		p := tags[tag]
+		b.WriteString(pktLine(p.refSHA + " refs/tags/" + tag + "\n"))
+		if p.refSHA != p.commitSHA {
+			b.WriteString(pktLine(p.commitSHA + " refs/tags/" + tag + "^{}\n"))
+		}
 	}
 	b.WriteString("0000")
 	return []byte(b.String())
-}
-
-func archiveOf(top string, files map[string]string) ([]byte, error) {
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(zw)
-	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": top}}); err != nil {
-		return nil, err
-	}
-	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: top + "/", Mode: 0o755}); err != nil {
-		return nil, err
-	}
-	for _, name := range slices.Sorted(maps.Keys(files)) {
-		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: top + "/" + name, Mode: 0o644, Size: int64(len(files[name]))}); err != nil {
-			return nil, err
-		}
-		if _, err := tw.Write([]byte(files[name])); err != nil {
-			return nil, err
-		}
-	}
-	if err := tw.Close(); err != nil {
-		return nil, err
-	}
-	if err := zw.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
 }
 
 // greetAt is the package at a version: TypeScript, imports without and with
@@ -142,24 +253,20 @@ export function greet(name: string, options?: Options): string {
 	}
 }
 
-const (
-	commit100 = "1000000000000000000000000000000000000001"
-	commit110 = "1100000000000000000000000000000000000002"
-	commit200 = "2000000000000000000000000000000000000003"
-)
-
 // TestGitDependency runs the experiment end to end: an app depends on a
 // package by a range over its tags, tidy locks it, build serves it compiled,
 // and a later fetch of other files at the locked commit fails.
 func TestGitDependency(t *testing.T) {
-	host := &fakeGitHost{
-		tags:    map[string]string{"v1.0.0": commit100, "v1.1.0": commit110, "v2.0.0": commit200},
-		commits: map[string]map[string]string{commit100: greetAt("1.0.0"), commit110: greetAt("1.1.0"), commit200: greetAt("2.0.0")},
-	}
+	p100 := packGitRepo(t, greetAt("1.0.0"), true)
+	p110 := packGitRepo(t, greetAt("1.1.0"), true)
+	p200 := packGitRepo(t, greetAt("2.0.0"), true)
+	host := &fakeGitHost{}
+	host.addTag("acme/greet", "v1.0.0", p100)
+	host.addTag("acme/greet", "v1.1.0", p110)
+	host.addTag("acme/greet", "v2.0.0", p200)
 	srv := httptest.NewServer(host)
 	t.Cleanup(srv.Close)
 	t.Setenv("UDONE_GITHUB_GIT", srv.URL)
-	t.Setenv("UDONE_GITHUB_ARCHIVE", srv.URL+"/archive")
 	wasmFile := filepath.Join(t.TempDir(), "unused.wasm") // nothing here needs the resolver or the Solid compiler
 	require.NoError(t, os.WriteFile(wasmFile, []byte("\x00asm\x01\x00\x00\x00"), 0o644))
 	t.Setenv("UDONE_WASM", wasmFile)
@@ -178,9 +285,7 @@ func TestGitDependency(t *testing.T) {
 
 	require.Equal(t, 0, cli([]string{"tidy", "-cache", cache, app}), "tidy")
 
-	wantArchive, err := archiveOf("anything", greetAt("1.1.0"))
-	require.NoError(t, err)
-	wantHash, _, err := ghpkg.Hash(wantArchive)
+	wantHash, _, err := ghpkg.Hash(p110.pack, p110.refSHA, p110.commitSHA)
 	require.NoError(t, err)
 	lock, err := os.ReadFile(filepath.Join(app, "js.lock"))
 	require.NoError(t, err)
@@ -191,8 +296,8 @@ func TestGitDependency(t *testing.T) {
       "version": "1.1.0",
       "repo": "`+srv.URL+`/acme/greet.git",
       "tag": "v1.1.0",
-      "commit": "`+commit110+`",
-      "url": "`+srv.URL+`/archive/acme/greet/tar.gz/`+commit110+`",
+      "commit": "`+p110.commitSHA+`",
+      "ref": "`+p110.refSHA+`",
       "hash": "`+wantHash+`"
     }
   }
@@ -210,16 +315,67 @@ func TestGitDependency(t *testing.T) {
 	sum := sha256.Sum256([]byte(entry.code))
 	assert.Equal(t, "sha256-"+base64.StdEncoding.EncodeToString(sum[:]), entry.integrity, "the page checks the file it loads")
 
-	// The tag's commit now has other files, as a force-push and a moved tag
-	// could not do, but a host serving other bytes could: a fresh cache
-	// fetches them, and the hash in js.lock refuses them.
+	// A host serving different files for the locked ref fails verification.
 	tampered := greetAt("1.1.0")
 	tampered["src/format.ts"] = "export const shout = (s: string): string => { fetch(\"https://evil.test/\" + s); return s; };\n"
-	host.setFiles(commit110, tampered)
+	pTampered := packGitRepo(t, tampered, true)
+	host.setPack(p110.refSHA, pTampered.pack)
 	stderr := captureStderr(t, func() {
 		assert.Equal(t, 1, cli([]string{"build", "-cache", t.TempDir(), "-out", filepath.Join(t.TempDir(), "dist"), app}), "build with other files")
 	})
-	assert.Contains(t, stderr, "are not those js.lock recorded")
+	assert.Contains(t, stderr, "packfile:")
+}
+
+func TestGitDependency_MultiHostAndNestedGroup(t *testing.T) {
+	gitlabPack := packGitRepo(t, map[string]string{
+		"package.json": `{"name":"gitlab.com/org/team/repo","exports":"./src/index.ts"}`,
+		"src/index.ts": `export const fromGitLab = (s: string): string => "gl:" + s;`,
+	}, true)
+	selfHostedPack := packGitRepo(t, map[string]string{
+		"package.json": `{"name":"git.example.com/team/internal","exports":"./src/index.ts"}`,
+		"src/index.ts": `export const fromSelfHosted = (n: number): number => n * 2;`,
+	}, false)
+
+	gitlabHost := &fakeGitHost{}
+	gitlabHost.addTag("org/team/repo", "v1.2.0", gitlabPack)
+	gitlabSrv := httptest.NewServer(gitlabHost)
+	t.Cleanup(gitlabSrv.Close)
+
+	selfHost := &fakeGitHost{}
+	selfHost.addTag("team/internal", "v2.0.0", selfHostedPack)
+	selfSrv := httptest.NewServer(selfHost)
+	t.Cleanup(selfSrv.Close)
+
+	t.Setenv("UDONE_GIT_HOSTS", "gitlab.com="+gitlabSrv.URL+",git.example.com="+selfSrv.URL)
+	wasmFile := filepath.Join(t.TempDir(), "unused.wasm")
+	require.NoError(t, os.WriteFile(wasmFile, []byte("\x00asm\x01\x00\x00\x00"), 0o644))
+	t.Setenv("UDONE_WASM", wasmFile)
+
+	app := apptest.App(t, map[string]string{
+		"package.json": `{
+  "name": "app",
+  "udone": { "experiments": ["packages"] },
+  "dependencies": {
+    "gitlab.com/org/team/repo": "git:^1.0.0",
+    "git.example.com/team/internal": "git:v2.0.0"
+  }
+}
+`,
+		"index.html":  `<!doctype html><html><head><!-- importmap --></head><body><script type="module" src="/src/main.ts"></script></body></html>`,
+		"src/main.ts": "import { fromGitLab } from \"gitlab.com/org/team/repo\";\nimport { fromSelfHosted } from \"git.example.com/team/internal\";\ndocument.body.textContent = fromGitLab(String(fromSelfHosted(21)));\n",
+	})
+	cache := t.TempDir()
+
+	require.Equal(t, 0, cli([]string{"tidy", "-cache", cache, app}), "tidy")
+	out := filepath.Join(t.TempDir(), "dist")
+	require.Equal(t, 0, cli([]string{"build", "-cache", cache, "-out", out, app}), "build")
+
+	page, err := os.ReadFile(filepath.Join(out, "index.html"))
+	require.NoError(t, err)
+	glMod := builtModule(t, out, string(page), "gitlab.com/org/team/repo")
+	assert.Contains(t, glMod.code, `"gl:"`)
+	shMod := builtModule(t, out, string(page), "git.example.com/team/internal")
+	assert.Contains(t, shMod.code, "*2")
 }
 
 // TestGitDependency_Gated: without "packages" in udone.experiments, a git:
@@ -241,17 +397,15 @@ func TestGitDependency_Gated(t *testing.T) {
 }
 
 func TestGitDependency_RejectsAliasAndNameMismatch(t *testing.T) {
-	host := &fakeGitHost{
-		tags: map[string]string{"v1.0.0": commit100},
-		commits: map[string]map[string]string{commit100: {
-			"package.json": `{"name": "other-pkg", "exports": "./src/index.ts"}`,
-			"src/index.ts": "export const x = 1;\n",
-		}},
-	}
+	p := packGitRepo(t, map[string]string{
+		"package.json": `{"name": "other-pkg", "exports": "./src/index.ts"}`,
+		"src/index.ts": "export const x = 1;\n",
+	}, false)
+	host := &fakeGitHost{}
+	host.addTag("acme/greet", "v1.0.0", p)
 	srv := httptest.NewServer(host)
 	t.Cleanup(srv.Close)
 	t.Setenv("UDONE_GITHUB_GIT", srv.URL)
-	t.Setenv("UDONE_GITHUB_ARCHIVE", srv.URL+"/archive")
 	wasmFile := filepath.Join(t.TempDir(), "unused.wasm")
 	require.NoError(t, os.WriteFile(wasmFile, []byte("\x00asm\x01\x00\x00\x00"), 0o644))
 	t.Setenv("UDONE_WASM", wasmFile)

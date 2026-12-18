@@ -1,11 +1,16 @@
 package ghpkg
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
+	"compress/zlib"
+	"context"
+	"crypto/sha1"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,35 +74,50 @@ func TestSpec_Pick(t *testing.T) {
 		"v2.0.0": "c200", "latest": "cl", "v1.3": "c13",
 	}
 	tests := map[string]struct {
-		declared          string
-		tag, commit, want string
-		wantErr           string
+		declared string
+		tag      string
+		ref      TagRef
+		want     string
+		wantErr  string
 	}{
-		"exact tag":               {declared: "git:v1.1.0", tag: "v1.1.0", commit: "c110", want: "1.1.0"},
-		"exact numeric":           {declared: "git:1.1.0", tag: "v1.1.0", commit: "c110", want: "1.1.0"},
-		"caret: newest of 1":      {declared: "git:^1.0.0", tag: "v1.1.5", commit: "c115", want: "1.1.5"},
-		"tilde":                   {declared: "git:~1.0.0", tag: "v1.0.0", commit: "c100", want: "1.0.0"},
-		"caret below 1":           {declared: "git:^0.9.0", tag: "v0.9.0", commit: "c09", want: "0.9.0"},
-		"any":                     {declared: "git:*", tag: "v2.0.0", commit: "c200", want: "2.0.0"},
-		"exact prerelease by tag": {declared: "git:v1.2.0-rc.1", tag: "v1.2.0-rc.1", commit: "crc", want: "1.2.0-rc.1"},
+		"exact tag":               {declared: "git:v1.1.0", tag: "v1.1.0", ref: TagRef{RefSHA: "c110", CommitSHA: "c110"}, want: "1.1.0"},
+		"exact numeric":           {declared: "git:1.1.0", tag: "v1.1.0", ref: TagRef{RefSHA: "c110", CommitSHA: "c110"}, want: "1.1.0"},
+		"caret: newest of 1":      {declared: "git:^1.0.0", tag: "v1.1.5", ref: TagRef{RefSHA: "c115", CommitSHA: "c115"}, want: "1.1.5"},
+		"tilde":                   {declared: "git:~1.0.0", tag: "v1.0.0", ref: TagRef{RefSHA: "c100", CommitSHA: "c100"}, want: "1.0.0"},
+		"caret below 1":           {declared: "git:^0.9.0", tag: "v0.9.0", ref: TagRef{RefSHA: "c09", CommitSHA: "c09"}, want: "0.9.0"},
+		"any":                     {declared: "git:*", tag: "v2.0.0", ref: TagRef{RefSHA: "c200", CommitSHA: "c200"}, want: "2.0.0"},
+		"exact prerelease by tag": {declared: "git:v1.2.0-rc.1", tag: "v1.2.0-rc.1", ref: TagRef{RefSHA: "crc", CommitSHA: "crc"}, want: "1.2.0-rc.1"},
 		"no such tag":             {declared: "git:v9.0.0", wantErr: "no tag v9.0.0"},
 		"none in range":           {declared: "git:^3.0.0", wantErr: "no tag in the range"},
+	}
+	tagRefs := make(map[string]TagRef, len(tags))
+	for k, v := range tags {
+		tagRefs[k] = TagRef{RefSHA: v, CommitSHA: v}
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			spec, err := ParseSpec("github.com/a/b", tt.declared)
 			require.NoError(t, err)
 
-			tag, commit, version, err := spec.Pick(tags)
+			tag, ref, version, err := spec.Pick(tagRefs)
 
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, []string{tt.tag, tt.commit, tt.want}, []string{tag, commit, version})
+			assert.Equal(t, tt.tag, tag)
+			assert.Equal(t, tt.ref, ref)
+			assert.Equal(t, tt.want, version)
 		})
 	}
+}
+
+func TestSource_RepoURL(t *testing.T) {
+	src := NewSource(map[string]string{"github.com": "http://127.0.0.1:9000/"}, nil)
+	assert.Equal(t, "http://127.0.0.1:9000/udone-dev/synctest.git", src.RepoURL(Spec{Host: "github.com", Path: "udone-dev/synctest"}))
+	assert.Equal(t, "https://gitlab.com/org/team/repo.git", src.RepoURL(Spec{Host: "gitlab.com", Path: "org/team/repo"}))
+	assert.Equal(t, "https://git.example.com/team/internal.git", src.RepoURL(Spec{Host: "git.example.com", Path: "team/internal"}))
 }
 
 func pkt(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
@@ -115,7 +135,10 @@ func TestParseRefs(t *testing.T) {
 	tags, err := parseRefs([]byte(body))
 
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"v1.0.0": sha('d'), "v1.1.0": sha('e')}, tags)
+	assert.Equal(t, map[string]TagRef{
+		"v1.0.0": {RefSHA: sha('c'), CommitSHA: sha('d')},
+		"v1.1.0": {RefSHA: sha('e'), CommitSHA: sha('e')},
+	}, tags)
 }
 
 func TestParseRefs_NotGit(t *testing.T) {
@@ -124,38 +147,255 @@ func TestParseRefs_NotGit(t *testing.T) {
 	assert.ErrorContains(t, err, "not a git advertisement")
 }
 
-func archive(tb testing.TB, top string, files map[string]string) []byte {
+type packInput struct {
+	typ     objType
+	data    []byte
+	baseOff int
+	baseSHA string
+}
+
+func encodePackHeader(typ objType, size int) []byte {
+	var out []byte
+	b := byte((uint8(typ) << 4) | uint8(size&0x0f))
+	size >>= 4
+	for size > 0 {
+		b |= 0x80
+		out = append(out, b)
+		b = byte(size & 0x7f)
+		size >>= 7
+	}
+	out = append(out, b)
+	return out
+}
+
+func encodeOfsDelta(rel int) []byte {
+	var chunks []byte
+	chunks = append(chunks, byte(rel&0x7f))
+	rel >>= 7
+	for rel > 0 {
+		rel--
+		chunks = append(chunks, byte(0x80|(rel&0x7f)))
+		rel >>= 7
+	}
+	slices.Reverse(chunks)
+	return chunks
+}
+
+func buildPackFromEntries(tb testing.TB, entries []packInput) []byte {
 	tb.Helper()
 	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(zw)
-	require.NoError(tb, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": top}}))
-	for _, name := range slices.Sorted(maps.Keys(files)) {
-		require.NoError(tb, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: top + "/" + name, Mode: 0o644, Size: int64(len(files[name]))}))
-		_, err := tw.Write([]byte(files[name]))
+	buf.WriteString("PACK")
+	var hdr [8]byte
+	binary.BigEndian.PutUint32(hdr[0:4], 2)
+	binary.BigEndian.PutUint32(hdr[4:8], uint32(len(entries)))
+	buf.Write(hdr[:])
+
+	offsets := make([]int, len(entries))
+	for i, e := range entries {
+		offsets[i] = buf.Len()
+		rawLen := len(e.data)
+		buf.Write(encodePackHeader(e.typ, rawLen))
+		switch e.typ {
+		case objOfsDelta:
+			rel := offsets[i] - offsets[e.baseOff]
+			buf.Write(encodeOfsDelta(rel))
+		case objRefDelta:
+			rawSHA, err := hex.DecodeString(e.baseSHA)
+			require.NoError(tb, err)
+			buf.Write(rawSHA)
+		}
+		zw := zlib.NewWriter(&buf)
+		_, err := zw.Write(e.data)
 		require.NoError(tb, err)
+		require.NoError(tb, zw.Close())
 	}
-	require.NoError(tb, tw.Close())
-	require.NoError(tb, zw.Close())
+	sum := sha1.Sum(buf.Bytes())
+	buf.Write(sum[:])
 	return buf.Bytes()
 }
 
-// The hash is of the files: the archive's top directory and its pax header,
-// which GitHub names after the URL, do not change it; a file's content does.
+type treeNode struct {
+	mode string
+	name string
+	sha  string
+}
+
+func buildTreeData(tb testing.TB, entries []treeNode) []byte {
+	tb.Helper()
+	var b bytes.Buffer
+	for _, e := range entries {
+		b.WriteString(e.mode)
+		b.WriteByte(' ')
+		b.WriteString(e.name)
+		b.WriteByte(0)
+		raw, err := hex.DecodeString(e.sha)
+		require.NoError(tb, err)
+		b.Write(raw)
+	}
+	return b.Bytes()
+}
+
+func buildRepoPack(tb testing.TB, files map[string]string, annotated bool) (pack []byte, wantSHA, commitSHA string) {
+	tb.Helper()
+	var inputs []packInput
+
+	type dirTree struct {
+		dirs  map[string]*dirTree
+		files map[string]string // leaf name -> blob sha
+	}
+	root := &dirTree{dirs: map[string]*dirTree{}, files: map[string]string{}}
+	for _, full := range slices.Sorted(maps.Keys(files)) {
+		blob := []byte(files[full])
+		inputs = append(inputs, packInput{typ: objBlob, data: blob})
+		sha := hashObject(objBlob, blob)
+		parts := strings.Split(full, "/")
+		cur := root
+		for _, d := range parts[:len(parts)-1] {
+			if cur.dirs[d] == nil {
+				cur.dirs[d] = &dirTree{dirs: map[string]*dirTree{}, files: map[string]string{}}
+			}
+			cur = cur.dirs[d]
+		}
+		cur.files[parts[len(parts)-1]] = sha
+	}
+
+	var emitTree func(t *dirTree) string
+	emitTree = func(t *dirTree) string {
+		var nodes []treeNode
+		for _, name := range slices.Sorted(maps.Keys(t.files)) {
+			nodes = append(nodes, treeNode{mode: "100644", name: name, sha: t.files[name]})
+		}
+		for _, name := range slices.Sorted(maps.Keys(t.dirs)) {
+			subSHA := emitTree(t.dirs[name])
+			nodes = append(nodes, treeNode{mode: "40000", name: name, sha: subSHA})
+		}
+		data := buildTreeData(tb, nodes)
+		inputs = append(inputs, packInput{typ: objTree, data: data})
+		return hashObject(objTree, data)
+	}
+
+	rootTreeSHA := emitTree(root)
+	commitData := []byte("tree " + rootTreeSHA + "\nauthor A <a@example.com> 0 +0000\ncommitter A <a@example.com> 0 +0000\n\ninit\n")
+	inputs = append(inputs, packInput{typ: objCommit, data: commitData})
+	commitSHA = hashObject(objCommit, commitData)
+	wantSHA = commitSHA
+
+	if annotated {
+		tagData := []byte("object " + commitSHA + "\ntype commit\ntag v1.0.0\ntagger A <a@example.com> 0 +0000\n\nrelease\n")
+		inputs = append(inputs, packInput{typ: objTag, data: tagData})
+		wantSHA = hashObject(objTag, tagData)
+	}
+	return buildPackFromEntries(tb, inputs), wantSHA, commitSHA
+}
+
+func TestSource_FetchPack(t *testing.T) {
+	pack, wantSHA, commitSHA := buildRepoPack(t, map[string]string{"package.json": `{"name":"x"}`}, true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sideband/acme/greet.git/git-upload-pack":
+			var resp bytes.Buffer
+			resp.WriteString(pkt("NAK\n"))
+			resp.WriteString(pkt("\x02Counting objects: 3, done.\n"))
+			resp.WriteString(pkt("\x01" + string(pack)))
+			resp.WriteString("0000")
+			if _, err := w.Write(resp.Bytes()); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
+		case "/raw/acme/greet.git/git-upload-pack":
+			if _, err := w.Write(pack); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
+		case "/err/acme/greet.git/git-upload-pack":
+			if _, err := w.Write([]byte(pkt("\x03forbidden object"))); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	src := NewSource(nil, srv.Client())
+	gotSideband, err := src.FetchPack(context.Background(), srv.URL+"/sideband/acme/greet.git", wantSHA)
+	require.NoError(t, err)
+	assert.Equal(t, pack, gotSideband)
+
+	gotRaw, err := src.FetchPack(context.Background(), srv.URL+"/raw/acme/greet.git", wantSHA)
+	require.NoError(t, err)
+	assert.Equal(t, pack, gotRaw)
+
+	sum, _, err := Hash(gotSideband, wantSHA, commitSHA)
+	require.NoError(t, err)
+	assert.Regexp(t, `^h1:[A-Za-z0-9+/]{43}=$`, sum)
+
+	_, err = src.FetchPack(context.Background(), srv.URL+"/err/acme/greet.git", wantSHA)
+	assert.ErrorContains(t, err, "forbidden object")
+}
+
 func TestHash(t *testing.T) {
 	files := map[string]string{"package.json": `{"name":"x"}`, "src/index.ts": "export const x = 1;\n"}
-	byTag, _, err := Hash(archive(t, "greet-1.0.0", files))
+	packAnnotated, wantAnn, commitAnn := buildRepoPack(t, files, true)
+	byTag, manifest, err := Hash(packAnnotated, wantAnn, commitAnn)
 	require.NoError(t, err)
-	byCommit, manifest, err := Hash(archive(t, "greet-0123abc", files))
+
+	packLight, wantLight, commitLight := buildRepoPack(t, files, false)
+	byCommit, _, err := Hash(packLight, wantLight, commitLight)
 	require.NoError(t, err)
+
 	files["src/index.ts"] = "export const x = 2;\n"
-	changed, _, err := Hash(archive(t, "greet-1.0.0", files))
+	packChanged, wantCh, commitCh := buildRepoPack(t, files, true)
+	changed, _, err := Hash(packChanged, wantCh, commitCh)
 	require.NoError(t, err)
 
 	assert.Equal(t, byTag, byCommit)
 	assert.Regexp(t, `^h1:[A-Za-z0-9+/]{43}=$`, byTag)
 	assert.NotEqual(t, byTag, changed)
 	assert.Equal(t, `{"name":"x"}`, string(manifest))
+
+	_, _, err = Hash(packAnnotated, wantAnn, strings.Repeat("0", 40))
+	assert.ErrorContains(t, err, "tag points to")
+}
+
+func TestHash_Deltas(t *testing.T) {
+	base := []byte(`{"name":"x","v":1}`)
+	target := []byte(`{"name":"x","v":2}`)
+	delta := []byte{
+		byte(len(base)), byte(len(target)), // base & target varints
+		0x80 | 0x10, 16, // copy 16 bytes (`{"name":"x","v":`) from offset 0
+		2, '2', '}', // insert `2}`
+	}
+	blobSHA := hashObject(objBlob, target)
+	treeData := buildTreeData(t, []treeNode{{mode: "100644", name: "package.json", sha: blobSHA}})
+	treeSHA := hashObject(objTree, treeData)
+	commitData := []byte("tree " + treeSHA + "\nauthor A <a@example.com> 0 +0000\ncommitter A <a@example.com> 0 +0000\n\ndelta\n")
+	commitSHA := hashObject(objCommit, commitData)
+
+	t.Run("OFS_DELTA", func(t *testing.T) {
+		pack := buildPackFromEntries(t, []packInput{
+			{typ: objBlob, data: base},
+			{typ: objOfsDelta, data: delta, baseOff: 0},
+			{typ: objTree, data: treeData},
+			{typ: objCommit, data: commitData},
+		})
+		sum, manifest, err := Hash(pack, commitSHA, commitSHA)
+		require.NoError(t, err)
+		assert.Regexp(t, `^h1:`, sum)
+		assert.Equal(t, target, manifest)
+	})
+
+	t.Run("REF_DELTA", func(t *testing.T) {
+		baseSHA := hashObject(objBlob, base)
+		pack := buildPackFromEntries(t, []packInput{
+			{typ: objRefDelta, data: delta, baseSHA: baseSHA},
+			{typ: objBlob, data: base},
+			{typ: objTree, data: treeData},
+			{typ: objCommit, data: commitData},
+		})
+		sum, manifest, err := Hash(pack, commitSHA, commitSHA)
+		require.NoError(t, err)
+		assert.Regexp(t, `^h1:`, sum)
+		assert.Equal(t, target, manifest)
+	})
 }
 
 func TestHash_UnsafePath(t *testing.T) {
@@ -172,28 +412,48 @@ func TestHash_UnsafePath(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := Hash(archive(t, "top", map[string]string{tt.path: "x", "package.json": "{}"}))
+			pkg := []byte("{}")
+			evil := []byte("x")
+			treeData := buildTreeData(t, []treeNode{
+				{mode: "100644", name: "package.json", sha: hashObject(objBlob, pkg)},
+				{mode: "100644", name: tt.path, sha: hashObject(objBlob, evil)},
+			})
+			commitData := []byte("tree " + hashObject(objTree, treeData) + "\nauthor A <a@example.com> 0 +0000\ncommitter A <a@example.com> 0 +0000\n\nunsafe\n")
+			commitSHA := hashObject(objCommit, commitData)
+			pack := buildPackFromEntries(t, []packInput{
+				{typ: objBlob, data: pkg},
+				{typ: objBlob, data: evil},
+				{typ: objTree, data: treeData},
+				{typ: objCommit, data: commitData},
+			})
+
+			_, _, err := Hash(pack, commitSHA, commitSHA)
 
 			assert.ErrorContains(t, err, "unsafe path")
 		})
 	}
 }
 
-// Links are neither followed nor made: only regular files are unpacked.
-func TestUnpack_Links(t *testing.T) {
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(zw)
-	require.NoError(t, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeSymlink, Name: "top/out", Linkname: "../../.."}))
-	require.NoError(t, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeLink, Name: "top/hard", Linkname: "/etc/passwd"}))
-	require.NoError(t, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "top/package.json", Mode: 0o644, Size: 2}))
-	_, err := tw.Write([]byte("{}"))
-	require.NoError(t, err)
-	require.NoError(t, tw.Close())
-	require.NoError(t, zw.Close())
+// Symlinks and submodules are skipped: only regular files are unpacked.
+func TestUnpack_SkipsSymlinksAndSubmodules(t *testing.T) {
+	pkg := []byte("{}")
+	target := []byte("../../..")
+	treeData := buildTreeData(t, []treeNode{
+		{mode: "120000", name: "link", sha: hashObject(objBlob, target)},
+		{mode: "100644", name: "package.json", sha: hashObject(objBlob, pkg)},
+		{mode: "160000", name: "submod", sha: strings.Repeat("a", 40)},
+	})
+	commitData := []byte("tree " + hashObject(objTree, treeData) + "\nauthor A <a@example.com> 0 +0000\ncommitter A <a@example.com> 0 +0000\n\nlinks\n")
+	commitSHA := hashObject(objCommit, commitData)
+	pack := buildPackFromEntries(t, []packInput{
+		{typ: objBlob, data: target},
+		{typ: objBlob, data: pkg},
+		{typ: objTree, data: treeData},
+		{typ: objCommit, data: commitData},
+	})
 	dir := t.TempDir()
 
-	_, err = Unpack(buf.Bytes(), dir)
+	_, err := Unpack(pack, commitSHA, commitSHA, dir)
 
 	require.NoError(t, err)
 	entries, err := os.ReadDir(dir)
@@ -202,9 +462,9 @@ func TestUnpack_Links(t *testing.T) {
 	assert.Equal(t, "package.json", entries[0].Name())
 }
 
-// An archive that unpacks to too much fails, by file, in all, or by count.
+// A packfile that unpacks to too much fails, by file, in all, or by count.
 func TestHash_Limits(t *testing.T) {
-	lim := archiveLimits{file: 10, unpacked: 20, files: 4}
+	lim := packLimits{file: 10, unpacked: 20, files: 4}
 	tests := map[string]struct {
 		files   map[string]string
 		wantErr string
@@ -216,7 +476,10 @@ func TestHash_Limits(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := read(archive(t, "top", tt.files), lim)
+			pack, wantSHA, commitSHA := buildRepoPack(t, tt.files, false)
+			objs, err := parsePack(pack, defaultLimits)
+			require.NoError(t, err)
+			_, _, err = extractCommitFiles(objs, wantSHA, commitSHA, lim)
 
 			if tt.wantErr == "" {
 				assert.NoError(t, err)
@@ -357,4 +620,47 @@ func readFile(tb testing.TB, dir, name string) string {
 	content, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))
 	require.NoError(tb, err)
 	return string(content)
+}
+
+func TestApplyDelta_OverflowRejected(t *testing.T) {
+	base := []byte("0123456789")
+	tests := map[string]struct {
+		delta []byte
+	}{
+		"copy exceeds target": {
+			delta: []byte{10, 2, 0x80 | 0x10, 5}, // targetSize=2, copy=5
+		},
+		"insert exceeds target": {
+			delta: []byte{10, 2, 4, 'a', 'b', 'c', 'd'}, // targetSize=2, insert=4
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := applyDelta(base, tt.delta, 1024)
+			assert.ErrorContains(t, err, "exceeds target size")
+		})
+	}
+}
+
+func TestResolvePackEntries_RefDeltaDepthLimit(t *testing.T) {
+	// Reverse-ordered REF_DELTA chain of length maxDeltaDepth + 1 (65), each
+	// step appending one byte so each level depends on the previous pass.
+	cur := []byte("a")
+	shas := make([]string, maxDeltaDepth+2)
+	deltas := make([][]byte, maxDeltaDepth+2)
+	shas[0] = hashObject(objBlob, cur)
+	for i := 1; i <= maxDeltaDepth+1; i++ {
+		next := append(slices.Clone(cur), 'x')
+		deltas[i] = []byte{byte(len(cur)), byte(len(next)), 0x80 | 0x10, byte(len(cur)), 1, 'x'}
+		shas[i] = hashObject(objBlob, next)
+		cur = next
+	}
+	entries := make([]rawPackEntry, 0, maxDeltaDepth+2)
+	for i := maxDeltaDepth + 1; i >= 1; i-- {
+		entries = append(entries, rawPackEntry{typ: objRefDelta, data: deltas[i], baseSHA: shas[i-1]})
+	}
+	entries = append(entries, rawPackEntry{typ: objBlob, data: []byte("a")})
+
+	_, err := resolvePackEntries(entries, map[int64]int{}, 1024)
+	assert.ErrorContains(t, err, "delta depth exceeds")
 }
