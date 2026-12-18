@@ -40,28 +40,64 @@ export default function Benchmarks() {
         WebContainer. How they are measured is at the end.
       </p>
 
-      <h2>Production build</h2>
+      <div class="bench-key" aria-label="How to read the charts">
+        <span class="bench-key-item">
+          <span class="chart-swatch tone-udone" aria-hidden="true" />
+          <span>
+            <strong>udone</strong> / highlighted row
+          </span>
+        </span>
+        <span class="bench-key-item">
+          <span class="chart-swatch tone-other" aria-hidden="true" />
+          comparison
+        </span>
+        <span class="bench-key-item">
+          <span class="chart-swatch tone-other is-striped" aria-hidden="true" />
+          second condition
+        </span>
+        <span class="bench-key-item">
+          <span class="bench-key-range" aria-hidden="true" />
+          range across runs
+        </span>
+        <span class="bench-key-item">
+          <span class="chart-delta">19% faster</span>
+          difference between highlighted and comparison bars
+        </span>
+      </div>
+
+      <nav class="bench-jump" aria-label="Benchmarks on this page">
+        <a href="#build">Build</a>
+        <a href="#edits">Edits</a>
+        <a href="#dev-start">Dev start</a>
+        <a href="#worktree">Worktree</a>
+        <a href="#loading">Loading</a>
+        <a href="#install">Install</a>
+        <a href="#playground">Playground</a>
+        <a href="#measured">Method</a>
+      </nav>
+
+      <h2 id="build">Production build</h2>
       <Build />
 
-      <h2>Showing an edit</h2>
+      <h2 id="edits">Showing an edit</h2>
       <Hmr />
 
-      <h2>Starting the dev server</h2>
+      <h2 id="dev-start">Starting the dev server</h2>
       <Large />
 
-      <h2>A new git worktree</h2>
+      <h2 id="worktree">A new git worktree</h2>
       <Worktrees />
 
-      <h2>Loading the built page</h2>
+      <h2 id="loading">Loading the built page</h2>
       <PageLoad />
 
-      <h2>Install size</h2>
+      <h2 id="install">Install size</h2>
       <Footprint />
 
-      <h2>Browser playground</h2>
+      <h2 id="playground">Browser playground</h2>
       <Playground />
 
-      <h2>How these are measured</h2>
+      <h2 id="measured">How these are measured</h2>
       <p>
         Every number comes from the <a href={workflow}>Bench workflow</a> on GitHub Actions (
         {worktrees.machine}).{" "}
