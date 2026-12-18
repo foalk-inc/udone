@@ -15,7 +15,10 @@ import (
 // writeApp writes files, by their slash-separated names, into a new app.
 func writeApp(t *testing.T, files ...string) string {
 	t.Helper()
-	app := t.TempDir()
+	// By its real path, as the resolver names the app and esbuild the folders
+	// it resolves from: on macOS the temporary directory's /var is a link to
+	// /private/var.
+	app := Real(t.TempDir())
 	for _, name := range files {
 		file := filepath.Join(app, filepath.FromSlash(name))
 		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))

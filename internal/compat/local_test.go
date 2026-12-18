@@ -14,7 +14,7 @@ import (
 // beside it, client depending on api, and returns the app's directory.
 func localApp(t *testing.T) string {
 	t.Helper()
-	repo := apptest.App(t, map[string]string{
+	repo := Real(apptest.App(t, map[string]string{
 		"app/package.json":             `{"dependencies": {"@acme/client": "file:../packages/client", "solid-js": "^2.0.0"}}`,
 		"app/src/main.tsx":             "",
 		"app/src/logo.svg":             "<svg/>",
@@ -27,7 +27,7 @@ func localApp(t *testing.T) string {
 		"packages/api/package.json":    `{"exports": {".": {"types": "./mod.ts"}}}`,
 		"packages/api/mod.ts":          "",
 		"packages/other/x.ts":          "",
-	})
+	}))
 	return filepath.Join(repo, "app")
 }
 
