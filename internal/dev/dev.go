@@ -107,6 +107,10 @@ type server struct {
 	// have (reach.MissingLinks) that dev has warned of, by what it said.
 	warnedLinks sync.Map
 
+	// files resolves the imports of the modules served, until a change
+	// under src/ or to index.html drops it; see resolver.
+	files atomic.Pointer[compat.Resolver]
+
 	envMu     sync.Mutex
 	envCached viteenv.Env
 	envStamps [4]envStamp
@@ -780,9 +784,19 @@ func (s *server) module(name, code string) (string, error) {
 		s.globbed(name, patterns)
 	}
 	if err == nil {
-		code, err = compat.Rewrite(s.dir, name, code, false)
+		code, err = compat.Rewrite(s.resolver(), name, code, false)
 	}
 	return code, err
+}
+
+// resolver is what resolves the imports of the modules served: one for all
+// requests, so that each folder is listed once, until a change drops it.
+func (s *server) resolver() *compat.Resolver {
+	if r := s.files.Load(); r != nil {
+		return r
+	}
+	s.files.CompareAndSwap(nil, compat.NewResolver(s.dir))
+	return s.files.Load()
 }
 
 // env is import.meta.env as the .env files have it now. Without the vite-env

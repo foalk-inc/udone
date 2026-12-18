@@ -303,7 +303,7 @@ func covers(appDir string, made *importmap.Record, w *walked, name, code string)
 	if err != nil || !slices.Equal(entries, w.entries) {
 		return false
 	}
-	module, err := importmap.ReadModule(appDir, name, code)
+	module, err := importmap.ReadModule(compat.NewResolver(appDir), name, code)
 	if err != nil || !made.Covers(module) {
 		return false
 	}
@@ -359,7 +359,7 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	app, keep := walks.load(m.appDir, m.lockID, entries)
 	if app != nil {
 		m.log.Debug("walk taken from the last start", "took", time.Since(loading).Round(time.Microsecond))
-	} else if app, err = importmap.WalkApp(ctx, m.c, m.appDir, entries); err != nil {
+	} else if app, err = importmap.WalkApp(ctx, m.c, compat.NewResolver(m.appDir), entries); err != nil {
 		return false, err
 	}
 	defer func() {

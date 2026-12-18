@@ -2,9 +2,9 @@
 // not take:
 //
 //   - as TypeScript resolves them with moduleResolution "bundler", without
-//     the extension, naming a folder for its index file, from src through
-//     @/, or from the app's root (/src/...). udone compiles TypeScript, and
-//     resolves its imports as TypeScript does, with no plugin.
+//     the extension, naming a folder for its index file, or from the app's
+//     root or src. udone compiles TypeScript, and resolves its imports as
+//     TypeScript does, with no plugin: see Resolver.
 //   - of a style sheet, as bundlers allow, which adds it to the page. It is
 //     rewritten to a module beside the sheet that adds it once, however many
 //     modules import it.
@@ -21,185 +21,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/localpkg"
 )
-
-// probe marks a resolution that Resolve asked for, so that the OnResolve
-// handlers it passes through leave it to esbuild.
-type probe struct{}
-
-// Probing reports whether args are of a resolution that Resolve asked for.
-func Probing(args api.OnResolveArgs) bool {
-	_, ok := args.PluginData.(probe)
-	return ok
-}
-
-// Resolver returns a function that resolves an import as a bundler would, one
-// from the app's root (/src/...) included, and returns the file of the app,
-// or of one of its local packages, it means. It reports false for a package
-// of npm and for what resolves to nothing. A local package reaches only its
-// own files, and other local packages by their names: any other file it
-// imports resolves to nothing.
-//
-// It resolves each specifier once per directory and kind of import. Each
-// resolution esbuild does for a plugin starts with nothing cached, and so
-// lists every directory from the importer's up and checks each entry for a
-// link: in an app of many modules, every one of which imports react, that
-// grew with the square of the app's size.
-func Resolver(b api.PluginBuild, appDir string) func(api.OnResolveArgs) (string, bool) {
-	packages, _ := localpkg.Read(appDir) // none: Aliases has none to resolve to
-	// The real directory of the app, and of each local package, by its path.
-	roots := map[string]string{appDir: appDir}
-	for _, p := range packages {
-		roots[p.Dir] = p.Dir
-	}
-	for dir := range roots {
-		if real, err := filepath.EvalSymlinks(dir); err == nil {
-			roots[dir] = real
-		}
-	}
-	type key struct {
-		path, dir, namespace string
-		kind                 api.ResolveKind
-	}
-	type file struct {
-		path string
-		ok   bool
-	}
-	var mu sync.Mutex
-	done := map[key]file{}
-	dirs := map[string]map[string]fs.FileMode{}
-	// exact reports whether name is a file, not a link, in dir, by its name
-	// exactly, as the listing of dir has it.
-	exact := func(dir, name string) bool {
-		mu.Lock()
-		names, ok := dirs[dir]
-		mu.Unlock()
-		if !ok {
-			entries, _ := os.ReadDir(dir) // none: esbuild says what is wrong
-			names = make(map[string]fs.FileMode, len(entries))
-			for _, e := range entries {
-				names[e.Name()] = e.Type()
-			}
-			mu.Lock()
-			dirs[dir] = names
-			mu.Unlock()
-		}
-		mode, ok := names[name]
-		return ok && mode.IsRegular()
-	}
-	// realPath is filepath.EvalSymlinks, which checks every directory of the
-	// path for a link, each time: on Windows that was most of a build of a
-	// large app. A file that is not a link is where its directory really is,
-	// and each directory is looked up once. Like dirs, what it knows lasts
-	// one build, so a change on disk is seen by the next.
-	reals := map[string]string{}
-	realPath := func(file string) (string, error) {
-		dir, name := filepath.Dir(file), filepath.Base(file)
-		if !exact(dir, name) {
-			return filepath.EvalSymlinks(file)
-		}
-		mu.Lock()
-		realDir, ok := reals[dir]
-		mu.Unlock()
-		if !ok {
-			var err error
-			if realDir, err = filepath.EvalSymlinks(dir); err != nil {
-				return "", fmt.Errorf("real path of %s: %w", file, err)
-			}
-			mu.Lock()
-			reals[dir] = realDir
-			mu.Unlock()
-		}
-		return filepath.Join(realDir, name), nil
-	}
-	own := func(args api.OnResolveArgs, file string) (string, bool) {
-		root := appDir
-		if p, _, ok := localpkg.Holding(packages, file); ok {
-			root = p.Dir
-		}
-		if !reachable(packages, args, file) {
-			return "", false
-		}
-		return within(root, roots[root], realPath, file)
-	}
-	return func(args api.OnResolveArgs) (string, bool) {
-		// An import that names a file exactly, as a browser's must, means that
-		// file, so esbuild need not look.
-		if args.Namespace == "file" && (strings.HasPrefix(args.Path, "./") || strings.HasPrefix(args.Path, "../")) {
-			target := filepath.Join(args.ResolveDir, filepath.FromSlash(args.Path))
-			if exact(filepath.Dir(target), filepath.Base(target)) {
-				return own(args, target)
-			}
-		}
-		k := key{args.Path, args.ResolveDir, args.Namespace, args.Kind}
-		mu.Lock()
-		f, ok := done[k]
-		mu.Unlock()
-		if ok {
-			return f.path, f.ok
-		}
-		f.path, f.ok = appFile(b, own, args)
-		mu.Lock()
-		defer mu.Unlock()
-		done[k] = f
-		return f.path, f.ok
-	}
-}
-
-func appFile(b api.PluginBuild, own func(api.OnResolveArgs, string) (string, bool), args api.OnResolveArgs) (string, bool) {
-	found := b.Resolve(args.Path, api.ResolveOptions{
-		Kind: args.Kind, Importer: args.Importer, Namespace: args.Namespace, ResolveDir: args.ResolveDir, PluginData: probe{},
-	})
-	if len(found.Errors) > 0 || found.External {
-		return "", false
-	}
-	return own(args, found.Path)
-}
-
-// reachable reports whether the import of args may load file: an import
-// of the app may load any file of the app, and a local package's by that
-// package's name; one of a local package only its own files, and another
-// local package's by that package's name.
-func reachable(packages []localpkg.Package, args api.OnResolveArgs, file string) bool {
-	from, _, ok := localpkg.Holding(packages, args.ResolveDir)
-	if !ok {
-		_, _, toLocal := localpkg.Holding(packages, file)
-		return !toLocal || bare(args.Path)
-	}
-	to, _, ok := localpkg.Holding(packages, file)
-	return ok && (to.Name == from.Name || bare(args.Path))
-}
-
-// within reports whether file is below root, the app's directory or a local
-// package's, not in a package of npm, and does not escape root through a
-// symlink; realRoot is root's real path, and realPath is
-// filepath.EvalSymlinks.
-func within(root, realRoot string, realPath func(string) (string, error), file string) (string, bool) {
-	rel, err := filepath.Rel(root, file)
-	if err != nil || !filepath.IsLocal(rel) || slices.Contains(strings.Split(filepath.ToSlash(rel), "/"), "node_modules") {
-		return "", false
-	}
-	realFile, err := realPath(file)
-	if err != nil {
-		return "", false
-	}
-	realRel, err := filepath.Rel(realRoot, realFile)
-	if err != nil || !filepath.IsLocal(realRel) || slices.Contains(strings.Split(filepath.ToSlash(realRel), "/"), "node_modules") {
-		return "", false
-	}
-	return filepath.Join(root, realRel), true
-}
 
 // HiddenAppPath reports whether a slash-separated path relative to the app
 // directory stays out of built output and the dev server's static files: what
@@ -257,22 +88,141 @@ func IsTest(slashRel string) bool {
 // StyleModule writes beside it; minify says to print the result minified. An
 // import that a browser could not load is an error, since the page would be
 // blank with nothing said. A module whose imports all name their files is
-// returned as it is.
-func Rewrite(appDir, file, code string, minify bool) (string, error) {
-	appDir = Real(appDir)
-	locals, err := localpkg.Read(appDir)
-	if err != nil {
-		return "", err
+// returned as it is. files resolves the imports; its app is the module's.
+//
+// A module a compiler wrote has its specifiers replaced where they are
+// written, as the dev server serves each module the page loads; esbuild
+// prints the module anew only where more than a specifier changes, as for
+// an asset, which becomes code. Either way the module means the same.
+func Rewrite(files *Resolver, file, code string, minify bool) (string, error) {
+	if files.localsErr != nil {
+		return "", files.localsErr
 	}
-	dir := filepath.Dir(File(appDir, locals, file))
+	if rewritten, ok, err := rewriteInPlace(files, file, code, minify); ok {
+		return rewritten, err
+	}
+	return rewriteBuild(files, file, code, minify)
+}
+
+// rewriteInPlace is Rewrite without esbuild, which replaces each specifier
+// where it is written: ok is false where esbuild must, which is when the
+// module was not compiled, so may not even parse, when esbuild must
+// resolve an import, when an asset is imported, or when minify and the
+// module changes.
+func rewriteInPlace(files *Resolver, file, code string, minify bool) (rewritten string, ok bool, err error) {
+	if !slices.Contains(compiledExts, path.Ext(file)) {
+		return "", false, nil
+	}
+	refs, ok := scanImports(code)
+	if !ok {
+		return "", false, nil
+	}
+	appDir := files.appDir
+	dir := filepath.Dir(File(appDir, files.locals, file))
+	var out strings.Builder
+	last, changed, cssModules := 0, false, false
+	for _, ref := range refs {
+		args := api.OnResolveArgs{
+			Path: ref.path, Importer: filepath.Join(dir, path.Base(file)), Namespace: "file", ResolveDir: dir,
+			Kind: api.ResolveJSImportStatement,
+		}
+		if ref.kind == dynamicImport {
+			args.Kind = api.ResolveJSDynamicImport
+		}
+		target, found, known := files.resolve(nil, args)
+		if !known {
+			return "", false, nil
+		}
+		to, err := point(files, file, args, ref.attributes, target, found)
+		if err != nil {
+			return "", true, err
+		}
+		if to.asset {
+			return "", false, nil // the import becomes code
+		}
+		cssModules = cssModules || to.cssModule
+		if to.specifier == ref.path {
+			continue
+		}
+		if minify {
+			return "", false, nil
+		}
+		out.WriteString(code[last:ref.start])
+		out.WriteString(`"` + specifierEscaper.Replace(to.specifier) + `"`)
+		last, changed = ref.end, true
+	}
+	if !changed {
+		return code, true, nil // what else is wrong with it is the browser's to say
+	}
+	if cssModules {
+		if err := checkCSSModuleImports(appDir, dir, path.Base(file), code, Tsconfig(appDir)); err != nil {
+			return "", true, err
+		}
+	}
+	out.WriteString(code[last:])
+	return out.String(), true, nil
+}
+
+// specifierEscaper escapes a specifier for a string in double quotes.
+var specifierEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
+// pointed is what an import of the app's modules becomes.
+type pointed struct {
+	specifier string // as written, if it is not rewritten
+	asset     bool   // an asset's: the import becomes its URL
+	cssModule bool   // a CSS module's
+}
+
+// point says what the import of args, from the module named file, with
+// attributes or not, becomes, given what files resolves it to: target, if
+// found. An import that a browser could not load is an error.
+func point(files *Resolver, file string, args api.OnResolveArgs, attributes bool, target string, found bool) (pointed, error) {
+	appDir, locals := files.appDir, files.locals
 	_, local := localpkg.File(locals, file) // file is a local package's
+	asWritten := pointed{specifier: args.Path}
+	if local && FromRoot(args.Path) {
+		return asWritten, RootOfApp(args.Path)
+	}
+	if !found {
+		if args.Namespace == "file" && (args.Path == "." || args.Path == ".." || strings.HasPrefix(args.Path, "./") || strings.HasPrefix(args.Path, "../")) {
+			joined := filepath.Join(args.ResolveDir, filepath.FromSlash(args.Path))
+			if local && moduleExists(joined) {
+				return asWritten, OutsidePackage(args.Path)
+			}
+			if outsideSrcFallback(appDir, joined) {
+				return asWritten, fmt.Errorf("imports %q, which is outside src: only what is under src is served", args.Path)
+			}
+		}
+		return asWritten, nil
+	}
+	// The URL of the target relative to the module's, as dev serves them
+	// both.
+	name, _ := Name(appDir, locals, target) // files gives only those
+	_, toLocal := localpkg.File(locals, name)
+	if !toLocal && !strings.HasPrefix(name, "src/") {
+		return asWritten, fmt.Errorf("imports %q, which is outside src: only what is under src is served", args.Path)
+	}
+	if IsTest(name) && !IsTest(file) { // a test may import a helper named as one
+		return asWritten, fmt.Errorf("imports %q, which is a test: tests are not part of the app", args.Path)
+	}
+	specifier := relativeURL(path.Dir(file), name)
+	switch ext := path.Ext(specifier); {
+	case IsAsset(specifier) && !attributes:
+		return pointed{specifier: specifier, asset: true}, nil
+	case ext == ".css" && !attributes:
+		return pointed{specifier: specifier + ".js", cssModule: IsCSSModule(specifier)}, nil
+	case !slices.Contains(moduleExts, ext) && !attributes:
+		return asWritten, fmt.Errorf("imports %q, which is not a module a browser can run", args.Path)
+	}
+	return pointed{specifier: specifier}, nil
+}
+
+// rewriteBuild is Rewrite through an esbuild build, which prints the
+// module anew.
+func rewriteBuild(files *Resolver, file, code string, minify bool) (string, error) {
+	appDir := files.appDir
+	dir := filepath.Dir(File(appDir, files.locals, file))
 	tsconfig := Tsconfig(appDir)
-	// Without local packages and a package.json that names itself, a bare
-	// specifier such as "react" means a package, so esbuild need not look. To
-	// find that nothing of the app is there, it lists every directory from the
-	// module's up, and the dev server asks once for each module the page
-	// loads.
-	packages := len(locals) == 0 && !selfReferencing(appDir, dir)
 	var changed atomic.Bool    // whether an import is rewritten
 	var cssModules atomic.Bool // whether a CSS module is imported
 	result := api.Build(api.BuildOptions{
@@ -285,58 +235,27 @@ func Rewrite(appDir, file, code string, minify bool) (string, error) {
 		LogLevel:    api.LogLevelSilent,
 		TsconfigRaw: tsconfig,
 		Plugins: []api.Plugin{{Name: "compat", Setup: func(b api.PluginBuild) {
-			resolve := Resolver(b, appDir)
+			resolve := files.For(b)
 			b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				if Probing(args) || args.Kind == api.ResolveEntryPoint {
 					return api.OnResolveResult{}, nil
 				}
-				asWritten := api.OnResolveResult{Path: args.Path, External: true}
-				if packages && bare(args.Path) {
-					return asWritten, nil
-				}
-				if local && FromRoot(args.Path) {
-					return asWritten, RootOfApp(args.Path)
-				}
-				target, ok := resolve(args)
-				if !ok {
-					if args.Namespace == "file" && (args.Path == "." || args.Path == ".." || strings.HasPrefix(args.Path, "./") || strings.HasPrefix(args.Path, "../")) {
-						joined := filepath.Join(args.ResolveDir, filepath.FromSlash(args.Path))
-						if local && moduleExists(joined) {
-							return asWritten, OutsidePackage(args.Path)
-						}
-						if outsideSrcFallback(appDir, joined) {
-							return asWritten, fmt.Errorf("imports %q, which is outside src: only what is under src is served", args.Path)
-						}
-					}
-					return asWritten, nil
-				}
-				// The URL of the target relative to the module's, as dev
-				// serves them both.
-				name, _ := Name(appDir, locals, target) // resolve gives only those
-				_, toLocal := localpkg.File(locals, name)
-				if !toLocal && !strings.HasPrefix(name, "src/") {
-					return asWritten, fmt.Errorf("imports %q, which is outside src: only what is under src is served", args.Path)
-				}
-				if IsTest(name) && !IsTest(file) { // a test may import a helper named as one
-					return asWritten, fmt.Errorf("imports %q, which is a test: tests are not part of the app", args.Path)
-				}
-				specifier := relativeURL(path.Dir(file), name)
-				switch ext := path.Ext(specifier); {
-				case IsAsset(specifier) && len(args.With) == 0:
+				target, found := resolve(args)
+				to, err := point(files, file, args, len(args.With) > 0, target, found)
+				switch {
+				case err != nil:
+					return api.OnResolveResult{Path: args.Path, External: true}, err
+				case to.asset:
 					changed.Store(true)
-					return api.OnResolveResult{Path: specifier, Namespace: assetNamespace}, nil
-				case ext == ".css" && len(args.With) == 0:
-					if IsCSSModule(specifier) {
-						cssModules.Store(true)
-					}
-					specifier += ".js"
-				case !slices.Contains(moduleExts, ext) && len(args.With) == 0:
-					return asWritten, fmt.Errorf("imports %q, which is not a module a browser can run", args.Path)
+					return api.OnResolveResult{Path: to.specifier, Namespace: assetNamespace}, nil
 				}
-				if specifier != args.Path {
+				if to.cssModule {
+					cssModules.Store(true)
+				}
+				if to.specifier != args.Path {
 					changed.Store(true)
 				}
-				return api.OnResolveResult{Path: specifier, External: true}, nil
+				return api.OnResolveResult{Path: to.specifier, External: true}, nil
 			})
 			b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: assetNamespace}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 				code := AssetURL(args.Path)
@@ -442,27 +361,6 @@ func OutsidePackage(specifier string) error {
 // one of the "imports" of package.json (#name).
 func bare(specifier string) bool {
 	return specifier != "" && !strings.HasPrefix(specifier, "@/") && !strings.ContainsAny(specifier[:1], "./#") && !strings.Contains(specifier, ":")
-}
-
-// selfReferencing reports whether the package.json nearest dir, up to the app
-// at appDir, has "exports", through which its own name maps to its files.
-func selfReferencing(appDir, dir string) bool {
-	appDir = filepath.Clean(appDir)
-	dir = filepath.Clean(dir)
-	for {
-		content, err := os.ReadFile(filepath.Join(dir, "package.json"))
-		if err == nil {
-			var manifest struct {
-				Exports json.RawMessage `json:"exports"`
-			}
-			// One that does not parse is esbuild's to report.
-			return json.Unmarshal(content, &manifest) != nil || manifest.Exports != nil
-		}
-		if dir == appDir || filepath.Dir(dir) == dir {
-			return false
-		}
-		dir = filepath.Dir(dir)
-	}
 }
 
 // assetNamespace holds the modules that imports of assets become.

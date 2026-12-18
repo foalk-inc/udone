@@ -111,15 +111,16 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	// the app's modules to check the record, but for when it cannot tell, or
 	// fails: then the walk's error comes first, as it would without the
 	// bundle, and nothing is written before the record is checked.
+	files := compat.NewResolver(appDir) // the bundle's, the walk's and the copy's
 	viteEnv, envErr := viteenv.New(plugins, appDir, "production")
 	env := rewriter{env: viteEnv, glob: viteglob.New(plugins), app: os.DirFS(appDir)}
 	var scripts *bundled
 	bundleErr := envErr
 	if envErr == nil {
-		scripts, bundleErr = bundle(ctx, c, env, appDir, outDir, entries)
+		scripts, bundleErr = bundle(ctx, c, env, files, appDir, outDir, entries)
 	}
-	if bundleErr != nil || !scripts.covers(appDir, &made.Production) {
-		if err := walkedRecord(ctx, c, appDir, entries, made); err != nil {
+	if bundleErr != nil || !scripts.covers(files, &made.Production) {
+		if err := walkedRecord(ctx, c, files, entries, made); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -193,7 +194,7 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 		}
 		return minifiedSheet(name, css)
 	}
-	leftOut, err = copyApp(ctx, styles, env, appDir, outDir, head, scripts, sheetOf, sheetImports, joinSheet, sheets)
+	leftOut, err = copyApp(ctx, styles, env, files, appDir, outDir, head, scripts, sheetOf, sheetImports, joinSheet, sheets)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -362,9 +363,9 @@ func ownPath(path string) string {
 // It returns what it left out at the top of the app, a directory with a
 // trailing /, but for what udone and the tools before it read
 // (compat.HiddenAppPath): the user may have meant the page to have it.
-func copyApp(ctx context.Context, styles styleCompiler, env rewriter, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports, joinSheet func(name string, css []byte) ([]byte, error), joiner sheetJoiner) ([]string, error) {
+func copyApp(ctx context.Context, styles styleCompiler, env rewriter, files *compat.Resolver, appDir, outDir, head string, scripts *bundled, sheetOf func(specifier string) (href, integrity string, ok bool), sheetImports, joinSheet func(name string, css []byte) ([]byte, error), joiner sheetJoiner) ([]string, error) {
 	c := &copier{
-		ctx: ctx, styles: styles, env: env, sheetImports: sheetImports, joinSheet: joinSheet, joiner: joiner, appDir: appDir, outDir: outDir, app: os.DirFS(appDir),
+		ctx: ctx, styles: styles, env: env, files: files, sheetImports: sheetImports, joinSheet: joinSheet, joiner: joiner, appDir: appDir, outDir: outDir, app: os.DirFS(appDir),
 		written: map[string]string{}, reserved: map[string]string{}, done: map[string]copied{},
 	}
 	for name := range scripts.files {
@@ -405,6 +406,8 @@ type copier struct {
 	ctx    context.Context
 	styles styleCompiler
 	env    rewriter
+	// files resolves the imports of the plain modules it copies.
+	files *compat.Resolver
 	// sheetImports points a sheet's @imports of packages' sheets at their files.
 	sheetImports func(name string, css []byte) ([]byte, error)
 	// joinSheet gives a plain sheet, which holds css, with the sheets it
@@ -636,7 +639,7 @@ func (c *copier) content(name string) (copied, error) {
 	case inSrc && (ext == ".js" || ext == ".mjs"):
 		code, err := c.env.Module(name, string(content))
 		if err == nil {
-			code, err = compat.Rewrite(c.appDir, name, code, false)
+			code, err = compat.Rewrite(c.files, name, code, false)
 		}
 		if err == nil {
 			content, refs, err = relativeImports(c.appDir, name, code)
@@ -740,8 +743,8 @@ func builtRecord(appDir, lockID string, plugins []string) (*importmap.Record, []
 
 // walkedRecord checks that made covers every package the app's modules
 // import from entries, and every name they import from a barrel.
-func walkedRecord(ctx context.Context, c compiler, appDir string, entries []string, made *importmap.Record) error {
-	app, err := importmap.WalkApp(ctx, c, appDir, entries)
+func walkedRecord(ctx context.Context, c compiler, files *compat.Resolver, entries []string, made *importmap.Record) error {
+	app, err := importmap.WalkApp(ctx, c, files, entries)
 	if err != nil {
 		return err
 	}

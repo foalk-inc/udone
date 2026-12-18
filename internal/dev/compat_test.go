@@ -1,6 +1,7 @@
 package dev
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -8,8 +9,10 @@ import (
 	"path/filepath"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/wasm/wasmtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -136,4 +139,30 @@ func TestServer_Source_PackageSheet(t *testing.T) {
 			assert.Equal(t, tt.body, w.Body.String())
 		})
 	}
+}
+
+// The modules served share what is known of the app's folders, until a
+// change to a source: a file added since is found after it.
+func TestServer_Source_ResolverUntilChange(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(app, "src"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "main.js"), []byte(`import "./later";`), 0o644))
+	s := &server{c: wasmtest.Helper(t), dir: app, app: os.DirFS(app), imports: &mapping{}, log: slog.New(slog.DiscardHandler)}
+	serve := func() string {
+		w := httptest.NewRecorder()
+		s.source(w, httptest.NewRequest(http.MethodGet, "/src/main.js", nil))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		return w.Body.String()
+	}
+	require.Contains(t, serve(), `"./later"`)
+	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "later.ts"), []byte(`export const a = 1;`), 0o644))
+
+	before := serve()
+	s.change(ctx, "src/later.ts")
+	after := serve()
+
+	assert.Contains(t, before, `"./later"`, "the folder is listed once, before the file was there")
+	assert.Contains(t, after, `"./later.ts"`)
 }

@@ -51,7 +51,7 @@ func TestRewrite_LocalPackage(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := Rewrite(app, tt.file, tt.code, false)
+			got, err := Rewrite(NewResolver(app), tt.file, tt.code, false)
 
 			require.NoError(t, err)
 			assert.Contains(t, got, tt.want)
@@ -75,7 +75,7 @@ func TestRewrite_LocalPackage_Refused(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, err := Rewrite(app, tt.file, tt.code, false)
+			_, err := Rewrite(NewResolver(app), tt.file, tt.code, false)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.want)

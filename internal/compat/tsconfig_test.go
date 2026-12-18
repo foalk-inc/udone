@@ -30,7 +30,7 @@ func TestTsconfig(t *testing.T) {
 				tt.file = "src/main.ts"
 			}
 
-			got, err := compat.Rewrite(app, tt.file, tt.code, false)
+			got, err := compat.Rewrite(compat.NewResolver(app), tt.file, tt.code, false)
 
 			require.NoError(t, err)
 			assert.Contains(t, got, tt.want)

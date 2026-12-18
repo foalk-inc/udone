@@ -376,7 +376,8 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	if err != nil {
 		return nil, err
 	}
-	app, err := WalkApp(ctx, c, appDir, starts)
+	files := compat.NewResolver(appDir) // the walk's and the map's
+	app, err := WalkApp(ctx, c, files, starts)
 	if err != nil {
 		return nil, err
 	}
@@ -404,7 +405,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		Loader:      assetLoaders(),
 		TsconfigRaw: compat.Tsconfig(appDir),
 		Plugins: []api.Plugin{{Name: "compiled", Setup: func(b api.PluginBuild) {
-			resolveApp := compat.Resolver(b, appDir)
+			resolveApp := files.For(b)
 			styleSheetsAlone(b, appDir, pkgDir, packages)
 			if slices.Contains(plugins, PreactCompatPlugin) {
 				b.OnResolve(api.OnResolveOptions{Filter: compatFilter}, toPreactCompat(b))
@@ -995,10 +996,11 @@ type App struct {
 	Outside bool
 }
 
-// WalkApp finds what the app's own modules import, starting from entries. It
-// needs no package files.
-func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (*App, error) {
-	appDir = compat.Real(appDir)
+// WalkApp finds what the app's own modules import, starting from entries,
+// resolving their imports with resolver, whose app it walks. It needs no
+// package files.
+func WalkApp(ctx context.Context, c compiler, resolver *compat.Resolver, entries []string) (*App, error) {
+	appDir := resolver.AppDir()
 	sheets, err := sheetEntries(appDir)
 	if err != nil {
 		return nil, err
@@ -1021,23 +1023,23 @@ func WalkApp(ctx context.Context, c compiler, appDir string, entries []string) (
 		LogLevel:    api.LogLevelSilent,
 		TsconfigRaw: compat.Tsconfig(appDir),
 		Plugins: []api.Plugin{{Name: "imports", Setup: func(b api.PluginBuild) {
-			resolveApp := compat.Resolver(b, appDir)
+			resolveApp := resolver.For(b)
 			styleSheetsAlone(b, appDir, "", nil)
-			b.OnResolve(api.OnResolveOptions{Filter: `^[^./]`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-				switch args.Kind {
-				case api.ResolveEntryPoint:
-					return api.OnResolveResult{}, nil
-				}
-				if strings.Contains(args.Path, "://") || compat.Probing(args) {
+			b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+				if args.Kind == api.ResolveEntryPoint || strings.Contains(args.Path, "://") || compat.Probing(args) {
 					return api.OnResolveResult{}, nil
 				}
 				if args.Path == testapi.Specifier { // udone's, not a package's
 					return api.OnResolveResult{Path: args.Path, External: true}, nil
 				}
 				// A package.json that names itself, or a local package's name,
-				// makes a bare specifier a file of the app or of a local package.
+				// makes a bare specifier a file of the app or of a local
+				// package too.
 				if target, ok := resolveApp(args); ok {
 					return api.OnResolveResult{Path: target}, nil
+				}
+				if strings.HasPrefix(args.Path, ".") || strings.HasPrefix(args.Path, "/") {
+					return api.OnResolveResult{}, nil // esbuild says what is wrong
 				}
 				mu.Lock()
 				defer mu.Unlock()
@@ -1106,9 +1108,10 @@ type Module struct {
 // as WalkApp compiles it, and file, its name relative to appDir. It resolves
 // the imports as WalkApp does, but follows none of them. An import that
 // names neither a package nor a file of the app is an error, as one is that
-// resolves to nothing.
-func ReadModule(appDir, file, code string) (*Module, error) {
-	appDir = compat.Real(appDir)
+// resolves to nothing. resolver resolves the imports; its app is the
+// module's.
+func ReadModule(resolver *compat.Resolver, file, code string) (*Module, error) {
+	appDir := resolver.AppDir()
 	locals, err := localpkg.Read(appDir)
 	if err != nil {
 		return nil, err
@@ -1127,7 +1130,7 @@ func ReadModule(appDir, file, code string) (*Module, error) {
 		LogLevel:    api.LogLevelSilent,
 		TsconfigRaw: compat.Tsconfig(appDir),
 		Plugins: []api.Plugin{{Name: "imports", Setup: func(b api.PluginBuild) {
-			resolveApp := compat.Resolver(b, appDir)
+			resolveApp := resolver.For(b)
 			b.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				if args.Kind == api.ResolveEntryPoint || compat.Probing(args) {
 					return api.OnResolveResult{}, nil

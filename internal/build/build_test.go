@@ -1006,7 +1006,7 @@ func TestBundled_Covers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			app := apptest.App(t, map[string]string{"src/main.js": "", "src/dev.js": ""})
 
-			assert.Equal(t, tt.want, tt.scripts.covers(app, tt.made))
+			assert.Equal(t, tt.want, tt.scripts.covers(compat.NewResolver(app), tt.made))
 		})
 	}
 }
@@ -1046,11 +1046,11 @@ console.log(import.meta.env.MODE, import.meta.url, logo, hello);`,
 			require.NoError(t, err)
 			env, err := viteenv.New([]string{viteenv.Plugin}, app, "production")
 			require.NoError(t, err)
-			scripts, err := bundle(ctx, wasmtest.Helper(t).Production(), rewriter{env: env, app: os.DirFS(app)}, app, filepath.Join(app, "dist"), entries)
+			scripts, err := bundle(ctx, wasmtest.Helper(t).Production(), rewriter{env: env, app: os.DirFS(app)}, compat.NewResolver(app), app, filepath.Join(app, "dist"), entries)
 			require.NoError(t, err)
 			require.NotEmpty(t, scripts.compiled, "the env rewrote a module")
 
-			assert.Equal(t, tt.want, scripts.covers(app, record))
+			assert.Equal(t, tt.want, scripts.covers(compat.NewResolver(app), record))
 		})
 	}
 }
@@ -1089,10 +1089,10 @@ console.log(Alpha, Bravo, Charlie, Delta, Echo, Foxtrot, Golf, Hotel, India, Jul
 			env, err := viteenv.New(nil, app, "production")
 			require.NoError(t, err)
 			c := wasmtest.Helper(t).Production()
-			walked, err := importmap.WalkApp(ctx, c, app, entries)
+			walked, err := importmap.WalkApp(ctx, c, compat.NewResolver(app), entries)
 			require.NoError(t, err)
 
-			got, err := bundle(ctx, c, rewriter{env: env, app: os.DirFS(app)}, app, filepath.Join(app, "dist"), entries)
+			got, err := bundle(ctx, c, rewriter{env: env, app: os.DirFS(app)}, compat.NewResolver(app), app, filepath.Join(app, "dist"), entries)
 
 			require.NoError(t, err)
 			assert.Equal(t, walked.Imports, got.imports)
@@ -1117,7 +1117,7 @@ func TestBundle_NamesUnused(t *testing.T) {
 	env, err := viteenv.New(nil, app, "production")
 	require.NoError(t, err)
 
-	got, err := bundle(ctx, wasmtest.Helper(t).Production(), rewriter{env: env, app: os.DirFS(app)}, app, filepath.Join(app, "dist"), entries)
+	got, err := bundle(ctx, wasmtest.Helper(t).Production(), rewriter{env: env, app: os.DirFS(app)}, compat.NewResolver(app), app, filepath.Join(app, "dist"), entries)
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{"one": true, "two": true}, got.imports)

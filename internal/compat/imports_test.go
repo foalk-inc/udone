@@ -62,7 +62,7 @@ func TestRewrite(t *testing.T) {
 				tt.file = "src/main.tsx"
 			}
 
-			got, err := Rewrite(app, tt.file, tt.code, false)
+			got, err := Rewrite(NewResolver(app), tt.file, tt.code, false)
 
 			require.NoError(t, err)
 			assert.Contains(t, got, tt.want)
@@ -89,27 +89,32 @@ func TestRewrite_Refused(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, err := Rewrite(app, "src/main.tsx", tt.code, false)
+			_, err := Rewrite(NewResolver(app), "src/main.tsx", tt.code, false)
 
 			assert.ErrorContains(t, err, tt.want)
 		})
 	}
 }
 
-// The rest of the module is what the compiler made of it.
+// The rest of the module is what the compiler made of it, byte for byte:
+// only the specifiers change.
 func TestRewrite_KeepsTheModule(t *testing.T) {
-	code := `import { a } from "./lib/utils";
+	code := `import { a } from './lib/utils';
+// what it says
 const unused = 1;
 import.meta.hot?.accept();
-export default function App() { return a; }
+export default function App() { return import(` + "`./App`" + `).then(() => a); }
 `
 
-	got, err := Rewrite(testApp(t), "src/main.tsx", code, false)
+	got, err := Rewrite(NewResolver(testApp(t)), "src/main.tsx", code, false)
 
 	require.NoError(t, err)
-	for _, want := range []string{`from "./lib/utils.ts"`, "unused = 1", "import.meta.hot?.accept()", "function App()", "as default"} {
-		assert.Contains(t, got, want)
-	}
+	assert.Equal(t, `import { a } from "./lib/utils.ts";
+// what it says
+const unused = 1;
+import.meta.hot?.accept();
+export default function App() { return import("./App.tsx").then(() => a); }
+`, got)
 }
 
 // A module whose imports all name their files is left as it is, but an
@@ -127,7 +132,7 @@ func TestImports_Rewrite_AsIs(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := Rewrite(app, "src/main.tsx", tt.code, true)
+			got, err := Rewrite(NewResolver(app), "src/main.tsx", tt.code, true)
 
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)
@@ -166,7 +171,7 @@ func TestImports_Rewrite_SelfReference(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := Rewrite(app, tt.file, tt.code, false)
+			got, err := Rewrite(NewResolver(app), tt.file, tt.code, false)
 
 			require.NoError(t, err)
 			assert.Contains(t, got, tt.want)
@@ -178,7 +183,7 @@ func TestImports_Rewrite_OutsideSrc(t *testing.T) {
 	app := testApp(t)
 	require.NoError(t, os.WriteFile(filepath.Join(app, "outside.ts"), nil, 0o644))
 
-	_, err := Rewrite(app, "src/main.tsx", `import "../outside.ts";`, false)
+	_, err := Rewrite(NewResolver(app), "src/main.tsx", `import "../outside.ts";`, false)
 
 	assert.ErrorContains(t, err, "outside src")
 }
@@ -192,7 +197,7 @@ func TestImports_Rewrite_Link(t *testing.T) {
 		t.Skip("cannot make a link here:", err)
 	}
 
-	_, err := Rewrite(app, "src/main.tsx", `import "./link.ts";`, false)
+	_, err := Rewrite(NewResolver(app), "src/main.tsx", `import "./link.ts";`, false)
 
 	assert.ErrorContains(t, err, "outside src")
 }
@@ -205,7 +210,7 @@ func TestImports_Rewrite_LinkDirEscape(t *testing.T) {
 		t.Skip("cannot make a link here:", err)
 	}
 
-	_, err := Rewrite(app, "src/main.tsx", `import "./ext/secret.ts";`, false)
+	_, err := Rewrite(NewResolver(app), "src/main.tsx", `import "./ext/secret.ts";`, false)
 
 	assert.ErrorContains(t, err, "outside src")
 }
@@ -221,7 +226,7 @@ func TestRewrite_LinkDirEscapeDeep(t *testing.T) {
 		t.Skip("cannot make a link here:", err)
 	}
 
-	_, err := Rewrite(app, "src/main.tsx", `import "./lib/utils.ts"; import "./ext/deep/secret.ts";`, false)
+	_, err := Rewrite(NewResolver(app), "src/main.tsx", `import "./lib/utils.ts"; import "./ext/deep/secret.ts";`, false)
 
 	assert.ErrorContains(t, err, "outside src")
 }
@@ -234,7 +239,7 @@ func TestImports_Rewrite_ThroughALink(t *testing.T) {
 		t.Skip("cannot make a link here:", err)
 	}
 
-	got, err := Rewrite(link, "src/main.tsx", `import "./App"; import "/src/lib/utils";`, false)
+	got, err := Rewrite(NewResolver(link), "src/main.tsx", `import "./App"; import "/src/lib/utils";`, false)
 
 	require.NoError(t, err)
 	assert.Contains(t, got, `import "./App.tsx";`)
@@ -249,7 +254,7 @@ func TestRewrite_LinkDirInsideAppOutsideSrc(t *testing.T) {
 		t.Skip("cannot make a link here:", err)
 	}
 
-	_, err := Rewrite(app, "src/main.tsx", `import "./root/secret.ts";`, false)
+	_, err := Rewrite(NewResolver(app), "src/main.tsx", `import "./root/secret.ts";`, false)
 
 	assert.ErrorContains(t, err, "outside src")
 }
@@ -259,17 +264,17 @@ func TestRewrite_IndexlessDirAndExtensionlessEscape(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(app, "src", "empty"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(app, "outside.ts"), []byte("export const x = 1;\n"), 0o644))
 
-	got, err := Rewrite(app, "src/main.tsx", `import "./empty";`, false)
+	got, err := Rewrite(NewResolver(app), "src/main.tsx", `import "./empty";`, false)
 	require.NoError(t, err)
 	assert.Contains(t, got, `import "./empty";`)
 
-	_, err = Rewrite(app, "src/main.tsx", `import "../outside";`, false)
+	_, err = Rewrite(NewResolver(app), "src/main.tsx", `import "../outside";`, false)
 	assert.ErrorContains(t, err, "outside src")
 
 	noIndex := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(noIndex, "src"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(noIndex, "src", "main.tsx"), nil, 0o644))
-	got, err = Rewrite(noIndex, "src/main.tsx", `import ".";`, false)
+	got, err = Rewrite(NewResolver(noIndex), "src/main.tsx", `import ".";`, false)
 	require.NoError(t, err)
 	assert.Contains(t, got, `import ".";`)
 }
@@ -283,7 +288,7 @@ func TestRewrite_OutsideSrcSymlinkFallback(t *testing.T) {
 			t.Skip("cannot make a link here:", err)
 		}
 
-		_, err := Rewrite(app, "src/main.tsx", `import "./ext";`, false)
+		_, err := Rewrite(NewResolver(app), "src/main.tsx", `import "./ext";`, false)
 		assert.ErrorContains(t, err, "outside src")
 	})
 
@@ -295,7 +300,7 @@ func TestRewrite_OutsideSrcSymlinkFallback(t *testing.T) {
 			t.Skip("cannot make a link here:", err)
 		}
 
-		_, err := Rewrite(app, "src/main.tsx", `import "./link";`, false)
+		_, err := Rewrite(NewResolver(app), "src/main.tsx", `import "./link";`, false)
 		assert.ErrorContains(t, err, "outside src")
 	})
 }
@@ -305,7 +310,7 @@ func TestRewrite_OutsideSrcSymlinkFallback(t *testing.T) {
 func TestRewrite_Production(t *testing.T) {
 	code := `import{a}from"./lib/utils";export const dev=process.env.NODE_ENV!=="production",b=a;`
 
-	got, err := Rewrite(testApp(t), "src/main.tsx", code, true)
+	got, err := Rewrite(NewResolver(testApp(t)), "src/main.tsx", code, true)
 
 	require.NoError(t, err)
 	assert.Contains(t, got, "process.env.NODE_ENV")
@@ -328,7 +333,7 @@ func TestRewrite_Asset(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got, err := Rewrite(app, "src/main.tsx", tt.code, false)
+			got, err := Rewrite(NewResolver(app), "src/main.tsx", tt.code, false)
 
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)
@@ -405,7 +410,7 @@ func TestImports_Rewrite_Test(t *testing.T) {
 	}
 	for name, specifier := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, err := Rewrite(app, "src/main.tsx", `import "`+specifier+`";`, false)
+			_, err := Rewrite(NewResolver(app), "src/main.tsx", `import "`+specifier+`";`, false)
 
 			assert.ErrorContains(t, err, `imports "`+specifier+`", which is a test: tests are not part of the app`)
 		})
@@ -416,7 +421,7 @@ func TestImports_Rewrite_TestImportsTest(t *testing.T) {
 	app := testApp(t)
 	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "fake_test.ts"), nil, 0o644))
 
-	code, err := Rewrite(app, "src/a_test.ts", `import "./fake_test.ts";`, false)
+	code, err := Rewrite(NewResolver(app), "src/a_test.ts", `import "./fake_test.ts";`, false)
 
 	require.NoError(t, err)
 	assert.Contains(t, code, `"./fake_test.ts"`)

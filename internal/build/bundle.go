@@ -114,8 +114,9 @@ func (b *bundled) write(outDir string) error {
 // rewrote, the walk reads as compiled, so covers reads that too, and reports
 // false when it imports a file of the app the rewritten one does not, from
 // which the walk would go on. It reports false, too, when made falls short,
-// for the walk to name what is missing. appDir is the app's directory.
-func (b *bundled) covers(appDir string, made *importmap.Map) bool {
+// for the walk to name what is missing. files resolves the imports, as the
+// bundle's.
+func (b *bundled) covers(files *compat.Resolver, made *importmap.Map) bool {
 	for specifier := range b.imports {
 		if _, ok := made.Imports[specifier]; !ok {
 			return false
@@ -125,7 +126,7 @@ func (b *bundled) covers(appDir string, made *importmap.Map) bool {
 		return false
 	}
 	for file, code := range b.compiled {
-		module, err := importmap.ReadModule(appDir, file, code)
+		module, err := importmap.ReadModule(files, file, code)
 		if err != nil || !made.Covers(module) {
 			return false
 		}
@@ -167,7 +168,7 @@ func (b *bundled) covers(appDir string, made *importmap.Map) bool {
 // names the files it resolves by their real path.
 //
 // bundle writes nothing; bundled.write does.
-func bundle(ctx context.Context, c compiler, env rewriter, appDir, outDir string, entries []string) (*bundled, error) {
+func bundle(ctx context.Context, c compiler, env rewriter, files *compat.Resolver, appDir, outDir string, entries []string) (*bundled, error) {
 	locals, err := localpkg.Read(appDir)
 	if err != nil {
 		return nil, err
@@ -206,7 +207,7 @@ func bundle(ctx context.Context, c compiler, env rewriter, appDir, outDir string
 	}
 	b, ok := c.(bundler)
 	loads := ok && b.Bundle(&options)
-	options.Plugins = []api.Plugin{appModules(ctx, c, loads, env, appDir, locals, relEntries, made)}
+	options.Plugins = []api.Plugin{appModules(ctx, c, loads, env, files, appDir, locals, relEntries, made)}
 	result := api.Build(options)
 	if len(result.Errors) > 0 {
 		return nil, bundleError(appDir, result.Errors[0])
@@ -260,10 +261,10 @@ func bundle(ctx context.Context, c compiler, env rewriter, appDir, outDir string
 // it may rewrite. A local package gives the bundle its modules only: its
 // style sheets reach the page through an app sheet's @import of them, and
 // its assets are not supported yet.
-func appModules(ctx context.Context, c compiler, loads bool, env rewriter, appDir string, locals []localpkg.Package, entries []string, made *bundled) api.Plugin {
+func appModules(ctx context.Context, c compiler, loads bool, env rewriter, files *compat.Resolver, appDir string, locals []localpkg.Package, entries []string, made *bundled) api.Plugin {
 	var mu sync.Mutex
 	return api.Plugin{Name: "app", Setup: func(b api.PluginBuild) {
-		resolve := compat.Resolver(b, appDir)
+		resolve := files.For(b)
 		b.OnResolve(api.OnResolveOptions{Filter: `^app$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 			if args.Kind != api.ResolveEntryPoint {
 				return api.OnResolveResult{}, nil
