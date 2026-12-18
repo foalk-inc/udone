@@ -71,7 +71,7 @@ func (s *Source) FetchPack(ctx context.Context, gitURL, wantSHA string) ([]byte,
 	writePktLine(&reqBody, "done\n")
 
 	url := strings.TrimSuffix(gitURL, "/") + "/git-upload-pack"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, &reqBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(reqBody.Bytes()))
 	if err != nil {
 		return nil, err
 	}
@@ -85,23 +85,80 @@ func (s *Source) FetchPack(ctx context.Context, gitURL, wantSHA string) ([]byte,
 	return demuxSideband(raw)
 }
 
-func (s *Source) do(req *http.Request) (body []byte, err error) {
-	res, err := s.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", req.Method, req.URL, err)
+const maxRedirects = 10
+
+func (s *Source) do(req *http.Request) ([]byte, error) {
+	client := *s.http
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
-	defer func() { err = errors.Join(err, res.Body.Close()) }()
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s %s: %s", req.Method, req.URL, res.Status)
+	cur := req
+	for redirects := 0; ; redirects++ {
+		res, err := client.Do(cur)
+		if err != nil {
+			return nil, fmt.Errorf("%s %s: %w", cur.Method, cur.URL, err)
+		}
+		if isRedirectStatus(res.StatusCode) {
+			loc := res.Header.Get("Location")
+			if loc != "" {
+				_, drainErr := io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+				if closeErr := errors.Join(drainErr, res.Body.Close()); closeErr != nil {
+					return nil, fmt.Errorf("%s %s: %w", cur.Method, cur.URL, closeErr)
+				}
+				if redirects >= maxRedirects {
+					return nil, fmt.Errorf("%s %s: too many redirects", cur.Method, cur.URL)
+				}
+				target, err := cur.URL.Parse(loc)
+				if err != nil {
+					return nil, fmt.Errorf("%s %s: redirect %q: %w", cur.Method, cur.URL, loc, err)
+				}
+				if target.Scheme != "http" && target.Scheme != "https" {
+					return nil, fmt.Errorf("%s %s: unsupported redirect scheme %q", cur.Method, cur.URL, target.Scheme)
+				}
+				next := cur.Clone(cur.Context())
+				next.URL = target
+				next.Host = ""
+				if cur.Body != nil {
+					if cur.GetBody == nil {
+						return nil, fmt.Errorf("%s %s: cannot replay request body on redirect", cur.Method, cur.URL)
+					}
+					bodyReader, err := cur.GetBody()
+					if err != nil {
+						return nil, fmt.Errorf("%s %s: %w", cur.Method, cur.URL, err)
+					}
+					next.Body = bodyReader
+				}
+				if target.Scheme != cur.URL.Scheme || !strings.EqualFold(target.Host, cur.URL.Host) {
+					next.Header.Del("Authorization")
+				}
+				cur = next
+				continue
+			}
+		}
+		if res.StatusCode != http.StatusOK {
+			closeErr := res.Body.Close()
+			return nil, errors.Join(fmt.Errorf("%s %s: %s", cur.Method, cur.URL, res.Status), closeErr)
+		}
+		body, err := io.ReadAll(io.LimitReader(res.Body, maxPack+1))
+		closeErr := res.Body.Close()
+		if err = errors.Join(err, closeErr); err != nil {
+			return nil, fmt.Errorf("%s %s: %w", cur.Method, cur.URL, err)
+		}
+		if len(body) > maxPack {
+			return nil, fmt.Errorf("%s %s: more than %d bytes", cur.Method, cur.URL, maxPack)
+		}
+		return body, nil
 	}
-	body, err = io.ReadAll(io.LimitReader(res.Body, maxPack+1))
-	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", req.Method, req.URL, err)
+}
+
+func isRedirectStatus(code int) bool {
+	switch code {
+	case http.StatusMovedPermanently, http.StatusFound,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
+	default:
+		return false
 	}
-	if len(body) > maxPack {
-		return nil, fmt.Errorf("%s %s: more than %d bytes", req.Method, req.URL, maxPack)
-	}
-	return body, nil
 }
 
 // parseRefs reads the advertisement of git-upload-pack, protocol version 0:

@@ -192,6 +192,14 @@ export default function GettingStarted() {
       <div data-since="0.5.0">
         <CodeBlock code={neovim} label="init.lua" />
       </div>
+      <p data-since="0.6.0">
+        Going to the definition of a name a package exports opens the package's file in udone's
+        cache, where it is, not in an app's <code>node_modules</code>, which is not there.{" "}
+        <code>udonels doc PACKAGE [SYMBOL]</code> reads the same types from the terminal: every
+        export of a package with its JSDoc, or one export in full, with the members of a class,
+        interface or enum; a member follows a dot, as <code>Box.get</code>. It takes the app from
+        the current directory, through <code>udone env</code>.
+      </p>
       <p data-since="0.5.0">
         At the top of <code>index.html</code>, a code lens says which browsers run the whole app,
         as <code>udone check -browsers</code> counts them: <code>Runs in Chrome 111, Edge 111,
