@@ -9,7 +9,7 @@
 //	udone check [flags] [DIR]  check types and web features with udonels
 //	udone test [flags] [DIR]   run the app's tests in a headless browser
 //	udone shot [flags] [DIR] [ROUTE...]  write a PNG of each route, as a headless browser shows it
-//	udone env [flags] [DIR]    print the app as JSON for udonels
+//	udone env [flags] [DIR]    print the app as appenv JSON for udonels and tools
 //	udone upgrade              replace udone with the latest release
 //	udone version              print the version
 //
@@ -131,7 +131,8 @@ udone itself:
   version              print the version
 
 For editors and tools:
-  env [flags] [DIR]    print the app as udonels takes it, as JSON
+  env [flags] [DIR]    print the app as appenv JSON for udonels and other tools,
+                       fetching its packages
 
 Flags of every command but upgrade and version:
 ` + flags.String() + `
