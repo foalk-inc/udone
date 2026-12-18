@@ -2,6 +2,7 @@ package ghpkg
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
@@ -17,13 +18,13 @@ import (
 	"golang.org/x/mod/sumdb/dirhash"
 )
 
-func startGitHTTPServer(tb testing.TB, projectRoot string) *httptest.Server {
+func newGitHTTPHandler(tb testing.TB, projectRoot string) http.Handler {
 	tb.Helper()
 	gitBin, err := exec.LookPath("git")
 	if err != nil {
 		tb.Skip("git binary not found in PATH")
 	}
-	handler := &cgi.Handler{
+	return &cgi.Handler{
 		Path: gitBin,
 		Args: []string{"http-backend"},
 		Env: []string{
@@ -32,7 +33,11 @@ func startGitHTTPServer(tb testing.TB, projectRoot string) *httptest.Server {
 		},
 		InheritEnv: []string{"PATH", "SystemRoot", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE"},
 	}
-	srv := httptest.NewServer(handler)
+}
+
+func startGitHTTPServer(tb testing.TB, projectRoot string) *httptest.Server {
+	tb.Helper()
+	srv := httptest.NewServer(newGitHTTPHandler(tb, projectRoot))
 	tb.Cleanup(srv.Close)
 	return srv
 }
@@ -481,6 +486,23 @@ func TestSource_Discover_Errors(t *testing.T) {
 			wantSub:    "packages/ui",
 			wantProbes: 3,
 		},
+		"401 on missing paths falls through to parent repo": {
+			// GitHub and GitLab answer 401, not 404, for a path that is no repository.
+			handler: func(hits *[]string) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					*hits = append(*hits, r.URL.Path)
+					if r.URL.Path == "/acme/mono.git/info/refs" {
+						_, err := w.Write([]byte(validRefs))
+						assert.NoError(t, err)
+						return
+					}
+					w.Header().Set("WWW-Authenticate", `Basic realm="git"`)
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+				}
+			},
+			wantSub:    "packages/ui",
+			wantProbes: 3,
+		},
 		"500 fails fast without probing parent": {
 			handler: func(hits *[]string) http.HandlerFunc {
 				return func(w http.ResponseWriter, r *http.Request) {
@@ -513,6 +535,7 @@ func TestSource_Discover_Errors(t *testing.T) {
 			defer cancel()
 
 			src := NewSource(map[string]string{"github.com": srv.URL}, srv.Client())
+			src.git = "" // exercise HTTP only; git fallback is tested separately
 			spec, err := ParseSpec("github.com/acme/mono/packages/ui", "git:^1.0.0")
 			require.NoError(t, err)
 
@@ -527,4 +550,153 @@ func TestSource_Discover_Errors(t *testing.T) {
 			assert.Equal(t, tc.wantSub, sub)
 		})
 	}
+}
+
+func TestSource_RealGit_FallbackAuth(t *testing.T) {
+	root := t.TempDir()
+	const pkgName = "github.com/acme/mono/packages/ui"
+	createBareGitRepo(t, root, "acme/mono", func(workDir string, git func(string, ...string) string) {
+		writeTestFile(t, filepath.Join(workDir, "package.json"),
+			`{"name":"github.com/acme/mono","type":"module"}`)
+		writeTestFile(t, filepath.Join(workDir, "packages/ui/package.json"),
+			`{"name":"`+pkgName+`","version":"1.0.0","type":"module","exports":"./src/index.ts"}`)
+		writeTestFile(t, filepath.Join(workDir, "packages/ui/src/index.ts"), "export const ui = '1.0.0';\n")
+		git(workDir, "add", "-A")
+		git(workDir, "commit", "-m", "v1.0.0")
+		git(workDir, "tag", "-a", "packages/ui/v1.0.0", "-m", "release v1.0.0")
+	})
+
+	handler := newGitHTTPHandler(t, root)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "user" || pass != "secret" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="git"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := filepath.Join(t.TempDir(), "gitconfig")
+	require.NoError(t, os.WriteFile(cfg, []byte(fmt.Sprintf(
+		"[url \"http://user:secret@%s/\"]\n\tinsteadOf = %s/\n",
+		strings.TrimPrefix(srv.URL, "http://"), srv.URL)), 0o644))
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "not-a-repo"))
+
+	src := NewSource(map[string]string{"github.com": srv.URL}, srv.Client())
+	require.NotEmpty(t, src.git, "git must be installed for this test")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	spec, err := ParseSpec(pkgName, "git:^1.0.0")
+	require.NoError(t, err)
+
+	repoURL, subdir, tags, err := src.Discover(ctx, spec, nil)
+	require.NoError(t, err)
+	assert.Equal(t, srv.URL+"/acme/mono.git", repoURL)
+	assert.Equal(t, "packages/ui", subdir)
+	assert.Contains(t, tags, "packages/ui/v1.0.0")
+
+	tag, ref, version, err := spec.Pick(tags, subdir)
+	require.NoError(t, err)
+	assert.Equal(t, "packages/ui/v1.0.0", tag)
+	assert.Equal(t, "1.0.0", version)
+	assert.NotEqual(t, ref.RefSHA, ref.CommitSHA, "annotated tag should peel")
+
+	pack, err := src.FetchPack(ctx, repoURL, ref.RefSHA)
+	require.NoError(t, err)
+	sum, manifest, err := Hash(pack, ref.RefSHA, ref.CommitSHA, subdir)
+	require.NoError(t, err)
+	assert.Contains(t, string(manifest), pkgName)
+
+	outDir := filepath.Join(t.TempDir(), "ui")
+	unpacked, err := Unpack(pack, ref.RefSHA, ref.CommitSHA, subdir, outDir)
+	require.NoError(t, err)
+	assert.Equal(t, sum, unpacked)
+	got, err := os.ReadFile(filepath.Join(outDir, "src", "index.ts"))
+	require.NoError(t, err)
+	assert.Equal(t, "export const ui = '1.0.0';\n", string(got))
+}
+
+func TestSource_RealGit_Fallback404InsteadOf(t *testing.T) {
+	root := t.TempDir()
+	createBareGitRepo(t, root, "acme/greet", func(workDir string, git func(string, ...string) string) {
+		writeTestFile(t, filepath.Join(workDir, "package.json"),
+			`{"name":"github.com/acme/greet","version":"1.0.0","type":"module","exports":"./src/index.ts"}`)
+		writeTestFile(t, filepath.Join(workDir, "src/index.ts"), "export const greet = 'hi';\n")
+		git(workDir, "add", "-A")
+		git(workDir, "commit", "-m", "v1.0.0")
+		git(workDir, "tag", "v1.0.0")
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	fileRoot := filepath.ToSlash(root)
+	if !strings.HasPrefix(fileRoot, "/") {
+		fileRoot = "/" + fileRoot
+	}
+	cfg := filepath.Join(t.TempDir(), "gitconfig")
+	require.NoError(t, os.WriteFile(cfg, []byte(fmt.Sprintf(
+		"[url \"file://%s/\"]\n\tinsteadOf = %s/\n", fileRoot, srv.URL)), 0o644))
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	src := NewSource(map[string]string{"github.com": srv.URL}, srv.Client())
+	require.NotEmpty(t, src.git, "git must be installed for this test")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	spec, err := ParseSpec("github.com/acme/greet", "git:^1.0.0")
+	require.NoError(t, err)
+
+	repoURL, subdir, tags, err := src.Discover(ctx, spec, nil)
+	require.NoError(t, err)
+	assert.Equal(t, srv.URL+"/acme/greet.git", repoURL)
+	assert.Empty(t, subdir)
+	assert.Contains(t, tags, "v1.0.0")
+
+	tag, ref, version, err := spec.Pick(tags, subdir)
+	require.NoError(t, err)
+	assert.Equal(t, "v1.0.0", tag)
+	assert.Equal(t, "1.0.0", version)
+
+	pack, err := src.FetchPack(ctx, repoURL, ref.RefSHA)
+	require.NoError(t, err)
+	_, manifest, err := Hash(pack, ref.RefSHA, ref.CommitSHA, subdir)
+	require.NoError(t, err)
+	assert.Contains(t, string(manifest), "github.com/acme/greet")
+}
+
+func TestSource_RealGit_FallbackFailsFastWithoutCredentials(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="git"`)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := filepath.Join(t.TempDir(), "gitconfig")
+	require.NoError(t, os.WriteFile(cfg, nil, 0o644))
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_ASKPASS", filepath.Join(t.TempDir(), "no-askpass"))
+
+	src := NewSource(map[string]string{"github.com": srv.URL}, srv.Client())
+	require.NotEmpty(t, src.git, "git must be installed for this test")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	spec, err := ParseSpec("github.com/acme/greet", "git:^1.0.0")
+	require.NoError(t, err)
+
+	_, _, _, err = src.Discover(ctx, spec, nil)
+
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "401")
+	assert.ErrorContains(t, err, "git fallback")
 }

@@ -517,7 +517,11 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
 	}
 	if experiments.On(experiment.Packages) {
-		client.EnableGit(ghpkg.NewSource(gitHosts(), nil))
+		src := ghpkg.NewSource(gitHosts(), nil)
+		if err := src.UseDefaultNetrc(); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+		}
+		client.EnableGit(src)
 	}
 	isPkg := experiments.On(experiment.Packages) && declaresExports(content)
 	// A package's own shape first: what would keep an app from using it.
