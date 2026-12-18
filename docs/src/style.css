@@ -587,24 +587,6 @@ td:first-child {
   font-weight: 600;
 }
 
-.chart-delta {
-  display: inline-block;
-  padding: 0.02rem 0.4rem;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--bg-elevated);
-  color: var(--text);
-  font-size: 0.68rem;
-  font-weight: 600;
-  line-height: 1.35;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.chart-row.is-udone .chart-delta {
-  border-color: color-mix(in srgb, var(--chart-udone) 65%, var(--border));
-}
-
 /* Log-scale charts: label, track and printed value line up across rows. */
 .chart-rows-valued {
   grid-template-columns: minmax(6.5rem, 9.5rem) minmax(0, 1fr) fit-content(8rem);

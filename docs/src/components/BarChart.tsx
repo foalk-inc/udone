@@ -26,35 +26,6 @@ export function duration(ms: number): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms.toFixed(0)} ms`;
 }
 
-/** Words for whether a smaller value is better, such as faster/slower. */
-export interface CompareWords {
-  readonly better: string;
-  readonly worse: string;
-}
-
-/**
- * How a value compares with a baseline, compact enough for a chart row:
- * "19% faster", "2.4× slower", or "about the same".
- */
-export function difference(
-  value: number,
-  baseline: number,
-  words: CompareWords,
-): string | undefined {
-  if (!(value > 0) || !(baseline > 0) || value === baseline) return undefined;
-  const change = (value / baseline - 1) * 100;
-  if (Math.abs(change) < 0.5) return "about the same";
-  const improved = change < 0;
-  const ratio = improved ? baseline / value : value / baseline;
-  if (ratio >= 1.95) {
-    const factor = ratio.toFixed(ratio >= 9.5 ? 0 : 1);
-    return `${factor}× ${improved ? words.better : words.worse}`;
-  }
-  const magnitude = Math.abs(change);
-  const percent = magnitude < 10 ? magnitude.toFixed(1) : magnitude.toFixed(0);
-  return `${percent}% ${improved ? words.better : words.worse}`;
-}
-
 /** A value's text for a tooltip, with its range when it has one. */
 function withRange(text: string, r: Range | undefined): string {
   return r ? `${text} (range ${r.text} across runs)` : text;
@@ -94,12 +65,6 @@ export interface GroupedRow {
   readonly values: readonly number[];
   readonly details?: readonly string[];
   readonly ranges?: readonly (Range | undefined)[];
-}
-
-/** Which series of a grouped chart a row's comparison is between. */
-export interface SeriesCompare extends CompareWords {
-  readonly primary?: number;
-  readonly baseline?: number;
 }
 
 interface Tick {
@@ -248,42 +213,28 @@ export function BarChart(props: {
   readonly title: string;
   readonly cue: string;
   readonly items: readonly BarItem[];
-  /** Compare every other row with the first highlighted row (or the first row). */
-  readonly compare?: CompareWords;
 }) {
   const scale = createMemo(() =>
     logScale(props.items.flatMap((i) => [i.value, i.range?.low ?? 0, i.range?.high ?? 0]))
   );
-  const baseline = createMemo(() => props.items.find((item) => item.highlight) ?? props.items[0]);
-  const deltaFor = (item: BarItem): string | undefined => {
-    const base = baseline();
-    if (!props.compare || !base || base === item) return undefined;
-    return difference(item.value, base.value, props.compare);
-  };
 
   return (
     <ChartCard title={props.title} cue={props.cue} scale={scale()}>
       <div class="chart-rows chart-rows-valued">
         <For each={props.items}>
           {(item) => {
-            const delta = createMemo(() => deltaFor(item));
-            const text = withRange(
+            const label = withRange(
               item.detail ? `${item.label}: ${item.detail}` : item.label,
               item.range,
             );
-            const label = createMemo(() => {
-              const d = delta();
-              return d ? `${text}; ${d}` : text;
-            });
             return (
               <div
                 class={["chart-row", { "is-udone": Boolean(item.highlight) }]}
-                title={label()}
-                aria-label={label()}
+                title={label}
+                aria-label={label}
               >
                 <div class="chart-label-cell">
                   <span class="chart-label">{item.label}</span>
-                  <Show when={delta()}>{(d) => <span class="chart-delta">{d()}</span>}</Show>
                 </div>
                 <div class="chart-track">
                   <div
@@ -308,8 +259,6 @@ export function GroupedBarChart(props: {
   readonly cue: string;
   readonly series: readonly SeriesMeta[];
   readonly rows: readonly GroupedRow[];
-  /** Compare two series on every row, by default udone's with the other's. */
-  readonly compare?: SeriesCompare;
 }) {
   const scale = createMemo(() =>
     logScale(props.rows.flatMap((r) => [
@@ -317,18 +266,6 @@ export function GroupedBarChart(props: {
       ...(r.ranges ?? []).flatMap((x) => (x ? [x.low, x.high] : [])),
     ]))
   );
-  const deltaFor = (row: GroupedRow): string | undefined => {
-    if (!props.compare) return undefined;
-    const primary = props.compare.primary ??
-      props.series.findIndex((s) => s.tone === "udone");
-    const baseline = props.compare.baseline ??
-      props.series.findIndex((s) => s.tone === "other");
-    if (primary < 0 || baseline < 0 || primary === baseline) return undefined;
-    const value = row.values[primary];
-    const base = row.values[baseline];
-    if (value === undefined || base === undefined) return undefined;
-    return difference(value, base, props.compare);
-  };
 
   return (
     <ChartCard title={props.title} cue={props.cue} scale={scale()}>
@@ -345,16 +282,14 @@ export function GroupedBarChart(props: {
       <div class="chart-rows chart-rows-valued chart-rows-paired">
         <For each={props.rows}>
           {(row) => {
-            const delta = createMemo(() => deltaFor(row));
             const summary = createMemo(() => {
               const side = (i: number) =>
                 withRange(row.details?.[i] ?? plain(row.values[i] ?? 0), row.ranges?.[i]);
-              const values = row.details || row.ranges
+              return row.details || row.ranges
                 ? `${row.label} — ${
                   props.series.map((s, i) => `${s.label}: ${side(i)}`).join(", ")
                 }`
                 : row.label;
-              return [values, delta()].filter(Boolean).join("; ");
             });
             return (
               <div
@@ -364,7 +299,6 @@ export function GroupedBarChart(props: {
               >
                 <div class="chart-label-cell">
                   <span class="chart-label">{row.label}</span>
-                  <Show when={delta()}>{(d) => <span class="chart-delta">{d()}</span>}</Show>
                 </div>
                 <div class="chart-bars-pair">
                   <For each={props.series}>
