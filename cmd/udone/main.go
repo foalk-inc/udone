@@ -109,7 +109,8 @@ func usage() string {
 Usage: udone <command> [flags] [DIR]
 
 The app:
-  new [flags] DIR      write a new app into DIR (-template react, preact or solid)
+  new [flags] DIR      write a new app into DIR (-template react, preact, solid,
+                       lit or vanilla)
   dev [flags] [DIR]    serve the app for development
   build [flags] [DIR]  write static files for production
   check [flags] [DIR]  report the app's type errors (-baseline widely: and

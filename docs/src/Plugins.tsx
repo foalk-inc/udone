@@ -64,6 +64,10 @@ export default function Plugins() {
         {" "}
         <code>package.json</code> declares.
       </p>
+      <p data-since="0.6.0">
+        Plain TypeScript and Lit need no runtime. Lit's decorators are TC39's, with{" "}
+        <code>accessor</code> on a property: udone reads no <code>experimentalDecorators</code>.
+      </p>
 
       <h2>commonjs</h2>
       <p>

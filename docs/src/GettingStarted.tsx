@@ -66,6 +66,10 @@ export default function GettingStarted() {
         <code>http://127.0.0.1:5199/</code>; edits under <code>src</code> apply as you save.{" "}
         <code>udone build</code> writes the app as static files to <code>dist</code>.
       </p>
+      <p data-since="0.6.0">
+        <code>-template lit</code> and <code>-template vanilla</code> write a Lit or a plain
+        TypeScript app.
+      </p>
 
       <h2>React and Preact</h2>
       <p>

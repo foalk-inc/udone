@@ -3,6 +3,7 @@ package scaffold
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,12 +17,13 @@ func TestWrite(t *testing.T) {
 
 			require.NoError(t, Write(dir, name))
 
-			for _, file := range []string{"package.json", "index.html", "src/main.tsx"} {
-				assert.FileExists(t, filepath.Join(dir, filepath.FromSlash(file)))
-			}
+			assert.FileExists(t, filepath.Join(dir, "package.json"))
 			page, err := os.ReadFile(filepath.Join(dir, "index.html"))
 			require.NoError(t, err)
 			assert.Contains(t, string(page), "<!-- importmap -->")
+			script := regexp.MustCompile(`<script type="module" src="/([^"]+)"`).FindStringSubmatch(string(page))
+			require.NotNil(t, script, "the page loads a module")
+			assert.FileExists(t, filepath.Join(dir, filepath.FromSlash(script[1])))
 		})
 	}
 }
@@ -33,7 +35,7 @@ func TestWrite_Refused(t *testing.T) {
 		want     string
 	}{
 		"directory not empty": {existing: "notes.txt", template: "react", want: "is not empty"},
-		"unknown template":    {template: "vue", want: `unknown template "vue"; the templates are: preact, react, solid`},
+		"unknown template":    {template: "vue", want: `unknown template "vue"; the templates are: lit, preact, react, solid, vanilla`},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
