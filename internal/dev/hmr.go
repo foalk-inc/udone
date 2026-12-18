@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/tailwind"
+	"github.com/foalk-inc/udone/internal/viteenv"
 )
 
 //go:embed client.js
@@ -92,8 +94,8 @@ func quote(s string) string {
 	return string(b)
 }
 
-// watch reports what changes under src/, and index.html, to the pages until
-// ctx is done.
+// watch reports what changes under src/, index.html and the env files to the
+// pages until ctx is done.
 func (s *server) watch(ctx context.Context) {
 	src := newSources(s.dir, s.app, s.log)
 	defer func() {
@@ -108,6 +110,14 @@ func (s *server) watch(ctx context.Context) {
 		}
 	}
 	src.run(ctx, func(name string) {
+		if envFile(name) {
+			// Every module may read import.meta.env, as served before.
+			if slices.Contains(s.plugins, viteenv.Plugin) {
+				s.log.Info("hmr: reload", "id", "/"+name)
+				s.clients.send(ctx, message{Type: "reload"})
+			}
+			return
+		}
 		m, code, read := s.change(ctx, name)
 		if path.Ext(name) == ".css" && s.sheets != nil {
 			s.sheets.keep(func(name string) bool {

@@ -17,7 +17,10 @@ import (
 type overlay struct {
 	vfs.FS
 	app, tree string
-	files     map[string]string // by path
+	// jsr maps the name a JSR package is imported by to that of its package
+	// in the tree, which node_modules has under both.
+	jsr   map[string]string
+	files map[string]string // by path
 }
 
 var _ vfs.FS = (*overlay)(nil)
@@ -31,7 +34,13 @@ func (o *overlay) real(path string) string {
 		return o.tree
 	}
 	if len(path) > len(prefix) && path[len(prefix)] == '/' && o.same(path[:len(prefix)], prefix) {
-		return o.tree + path[len(prefix):]
+		rest := path[len(prefix)+1:]
+		for name, inTree := range o.jsr {
+			if o.same(rest, name) || len(rest) > len(name) && rest[len(name)] == '/' && o.same(rest[:len(name)], name) {
+				return o.tree + "/" + inTree + rest[len(name):]
+			}
+		}
+		return o.tree + "/" + rest
 	}
 	return path
 }

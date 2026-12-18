@@ -3,9 +3,18 @@ package npm
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
+
+// jsrPrefix starts a declaration of a JSR package, as "jsr:^0.31.0", the form
+// pnpm and Deno write in package.json.
+const jsrPrefix = "jsr:"
+
+// npmPrefix starts npm's alias, as "npm:@jsr/qumo__moq@^0.31.0", the form
+// npx jsr add writes for a JSR package. udone reads that one and no other.
+const npmPrefix = "npm:"
 
 // Manifest is the part of package.json that udone reads.
 type Manifest struct {
@@ -35,11 +44,126 @@ func ParseManifest(content []byte) (Manifest, error) {
 		return m, fmt.Errorf("package.json: %w", err)
 	}
 	slices.Sort(m.Udone.Plugins)
+	for _, deps := range []map[string]string{m.Dependencies, m.DevDependencies} {
+		for _, name := range slices.Sorted(maps.Keys(deps)) {
+			if err := checkDeclaration(name, deps[name]); err != nil {
+				return m, fmt.Errorf("package.json: %w", err)
+			}
+		}
+	}
 	return m, nil
 }
 
+// checkDeclaration reports a declaration that udone does not read: a JSR
+// package under another name than its own, and an npm alias of anything but
+// a JSR package under its own name.
+func checkDeclaration(name, declared string) error {
+	if version, ok := strings.CutPrefix(declared, jsrPrefix); ok {
+		if !jsrNamed(name) {
+			return fmt.Errorf("%q is declared as a JSR package, whose names are @scope/name", name)
+		}
+		if strings.Contains(version, "@") {
+			return fmt.Errorf(`%q: %q: declare a JSR package by its own name, as "%s": "jsr:^1.0.0"`, name, declared, name)
+		}
+		return nil
+	}
+	aliased, ok := strings.CutPrefix(declared, npmPrefix)
+	if !ok {
+		return nil
+	}
+	published, version := splitAlias(aliased)
+	own, isJSR := jsrOwnName(published)
+	if isJSR && name == own && version != "" {
+		return nil
+	}
+	if isJSR && name == own {
+		return fmt.Errorf(`%q: %q: give the range, as "%s": "npm:%s@<range>"`, name, declared, own, published)
+	}
+	if version == "" {
+		version = "<range>" // none was given, so none is suggested
+	}
+	if isJSR {
+		return fmt.Errorf(`%q: %q: declare a JSR package by its own name, as "%s": "jsr:%s" or "%s": "npm:%s@%s"`, name, declared, own, version, own, published, version)
+	}
+	return fmt.Errorf(`%q: %q: udone reads no npm aliases but those of JSR packages; declare %s by its own name, as "%s": "%s"`, name, declared, published, published, version)
+}
+
+// splitAlias splits what follows "npm:" into the package's name and range,
+// as "@jsr/qumo__moq@^0.31.0" into "@jsr/qumo__moq" and "^0.31.0". With no
+// range, version is empty.
+func splitAlias(aliased string) (name, version string) {
+	at := strings.LastIndex(aliased, "@")
+	if at <= 0 {
+		return aliased, ""
+	}
+	return aliased[:at], aliased[at+1:]
+}
+
+// jsrOwnName is the JSR name of a package npm.jsr.io publishes, such as
+// @qumo/moq for @jsr/qumo__moq, and whether published is one.
+func jsrOwnName(published string) (string, bool) {
+	rest, ok := strings.CutPrefix(published, jsrScope)
+	scope, name, found := strings.Cut(rest, "__")
+	if !ok || !found || scope == "" || name == "" {
+		return "", false
+	}
+	return "@" + scope + "/" + name, true
+}
+
+// jsrRange is the range of a JSR package's declaration, as "jsr:^0.31.0" or
+// "npm:@jsr/qumo__moq@^0.31.0", and whether declared is one. ParseManifest
+// has checked that the name it is declared under is the package's own.
+func jsrRange(declared string) (string, bool) {
+	if version, ok := strings.CutPrefix(declared, jsrPrefix); ok {
+		return version, true
+	}
+	aliased, ok := strings.CutPrefix(declared, npmPrefix)
+	if !ok {
+		return "", false
+	}
+	published, version := splitAlias(aliased)
+	if _, isJSR := jsrOwnName(published); !isJSR {
+		return "", false
+	}
+	return version, true
+}
+
+// jsrNamed reports whether name is a JSR package's, @scope/name.
+func jsrNamed(name string) bool {
+	scope, rest, ok := strings.Cut(strings.TrimPrefix(name, "@"), "/")
+	return strings.HasPrefix(name, "@") && ok && scope != "" && rest != "" && !strings.Contains(rest, "/")
+}
+
+// jsrName is the name npm.jsr.io publishes the JSR package name, such as
+// @qumo/moq, under: @jsr/qumo__moq. ParseManifest has checked name.
+func jsrName(name string) string {
+	scope, rest, _ := strings.Cut(strings.TrimPrefix(name, "@"), "/")
+	return jsrScope + scope + "__" + rest
+}
+
+// JSR maps the name the app imports each JSR package by, as package.json
+// declares it, as "jsr:" or as npm's alias, to the name npm.jsr.io publishes
+// it under.
+func (m Manifest) JSR() map[string]string {
+	found := map[string]string{}
+	for _, deps := range []map[string]string{m.DevDependencies, m.Dependencies} {
+		for name, version := range deps {
+			if _, ok := jsrRange(version); !ok {
+				delete(found, name) // dependencies wins, as in Reqs
+				continue
+			}
+			found[name] = jsrName(name)
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	return found
+}
+
 // Reqs lists every dependency as "name@range", sorted, but for Vite's: see
-// ViteTools.
+// ViteTools. A JSR package is named as npm.jsr.io publishes it, however it
+// is declared.
 func (m Manifest) Reqs() []string {
 	merged := map[string]string{}
 	for name, version := range m.DevDependencies {
@@ -56,10 +180,27 @@ func (m Manifest) Reqs() []string {
 	}
 	reqs := make([]string, 0, len(merged))
 	for name, version := range merged {
+		if jsr, ok := jsrRange(version); ok {
+			name, version = jsrName(name), jsr
+		}
 		reqs = append(reqs, name+"@"+version)
 	}
 	slices.Sort(reqs)
 	return reqs
+}
+
+// CheckJSRNames returns an error when a name the app imports a JSR package
+// by, as jsr maps them, is also the name of a package in the tree. The import
+// map has one entry for a name, which every module of the page shares, so the
+// importers of the npm package would get the JSR one.
+func CheckJSRNames(jsr map[string]string, packages []Package) error {
+	for _, p := range packages {
+		if published, ok := jsr[p.Name]; ok {
+			return fmt.Errorf(`%s: one name, two packages: package.json declares the JSR package %s by it, and a package depends on the npm package %s; `+
+				`the page can import only one of them by that name, so declare the npm package instead, or drop what depends on it`, p.Name, published, p.ID)
+		}
+	}
+	return nil
 }
 
 // ViteTools lists, sorted, the dependencies that are Vite's own, such as

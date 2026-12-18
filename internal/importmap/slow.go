@@ -51,16 +51,17 @@ func (s Slow) String() string {
 // slow lists the barrels among the app's imports that load whole and large.
 // fromPackages names, by specifier, a package that imports it, and own the
 // names the app imports that its entry defines or changes itself. sizes are
-// the package files of the walk, with their bytes.
-func slow(pkgDir string, packages []npm.Package, app *App, fromPackages map[string]string, own map[string][]string, sizes map[string]int, conditions []string, define map[string]string) ([]Slow, error) {
+// the package files of the walk, with their bytes. jsr is as for Make.
+func slow(pkgDir string, packages []npm.Package, app *App, fromPackages map[string]string, own map[string][]string, sizes map[string]int, jsr map[string]string, conditions []string, define map[string]string) ([]Slow, error) {
 	var found []Slow
 	for _, specifier := range slices.Sorted(maps.Keys(app.Imports)) {
 		s := Slow{Specifier: specifier, Package: fromPackages[specifier]}
 		if s.Package == "" {
 			s.App = app.Whole[specifier]
 		}
+		inTree := inTree(jsr, specifier)
 		bytes := 0
-		prefix := packageOf(specifier, packages) + "/"
+		prefix := packageOf(inTree, packages) + "/"
 		for file, size := range sizes {
 			if strings.HasPrefix(file, prefix) {
 				s.Files++
@@ -71,7 +72,7 @@ func slow(pkgDir string, packages []npm.Package, app *App, fromPackages map[stri
 			continue
 		}
 		// Only a barrel could have loaded in part.
-		output, _, err := reexports(pkgDir, packages, specifier, "export * from "+quote(specifier)+";", conditions, define)
+		output, _, err := reexports(pkgDir, packages, inTree, "export * from "+quote(inTree)+";", conditions, define)
 		if err != nil {
 			return nil, err
 		}

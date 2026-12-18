@@ -58,7 +58,7 @@ func New(plugins []string, appDir, mode string) (Env, error) {
 		return Env{}, nil
 	}
 	values := map[string]string{}
-	for _, name := range []string{".env", ".env.local", ".env." + mode, ".env." + mode + ".local"} {
+	for _, name := range Files(mode) {
 		content, err := os.ReadFile(filepath.Join(appDir, name))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -99,6 +99,11 @@ func New(plugins []string, appDir, mode string) (Env, error) {
 	}
 	define["import.meta.env"] = string(object)
 	return Env{on: true, define: define, unset: &unset{reads: map[string]bool{}}}, nil
+}
+
+// Files are the names of the env files New reads for mode, in its order.
+func Files(mode string) []string {
+	return []string{".env", ".env.local", ".env." + mode, ".env." + mode + ".local"}
 }
 
 // parse adds the variables of a .env file to values: NAME=value lines, with

@@ -27,12 +27,13 @@ import (
 // Nothing in it is GitHub's: another host's entry has the same fields.
 type gitEntry struct {
 	Version string `json:"version"`
-	Repo    string `json:"repo"` // the git URL the tags were listed from
+	Repo    string `json:"repo"` // the git URL the tags were listed and packfiles fetched from
 	Tag     string `json:"tag"`
 	Commit  string `json:"commit"`
-	// URL is where the files are fetched from, and Hash is the h1 hash of
-	// those files (not of the archive's bytes), checked at every fetch.
-	URL  string `json:"url"`
+	// Ref is the advertised ref SHA when it differs from Commit (an annotated
+	// tag object), so strict git hosts accept want <ref> in git-upload-pack.
+	Ref string `json:"ref,omitempty"`
+	// Hash is the h1 hash of the extracted files, checked at every fetch.
 	Hash string `json:"hash"`
 	// Dependencies are the package's own, from its package.json, resolved
 	// with the app's npm packages.
@@ -108,7 +109,7 @@ func (c *Client) resolveGit(ctx context.Context, reqs []string, locked map[strin
 		}
 	}
 	section := map[string]gitEntry{}
-	tags := map[string]map[string]string{} // by repository, listed once
+	tags := map[string]map[string]ghpkg.TagRef{} // by repository, listed once
 	var packages []Package
 	var npmReqs []string
 	for _, req := range reqs {
@@ -131,7 +132,8 @@ func (c *Client) resolveGit(ctx context.Context, reqs []string, locked map[strin
 		section[req] = entry
 		var p Package
 		p.ID, p.Name, p.Version = name+"@"+entry.Version, name, entry.Version
-		p.Dist.Tarball, p.Dist.Integrity = entry.URL, entry.Hash
+		p.Dist.Integrity = entry.Hash
+		p.Git = &GitDist{Repo: entry.Repo, Commit: entry.Commit, Ref: entry.Ref}
 		packages = append(packages, p)
 		for _, dep := range slices.Sorted(maps.Keys(entry.Dependencies)) {
 			if ghpkg.IsSpec(entry.Dependencies[dep]) {
@@ -145,35 +147,28 @@ func (c *Client) resolveGit(ctx context.Context, reqs []string, locked map[strin
 
 // lockGit finds the tag text asks for, fetches the files at its commit and
 // makes their entry.
-func (c *Client) lockGit(ctx context.Context, name, text string, tags map[string]map[string]string) (gitEntry, error) {
+func (c *Client) lockGit(ctx context.Context, name, text string, tags map[string]map[string]ghpkg.TagRef) (gitEntry, error) {
 	spec, err := ghpkg.ParseSpec(name, text)
 	if err != nil {
 		return gitEntry{}, err
 	}
-	repo, err := c.git.RepoURL(spec)
-	if err != nil {
-		return gitEntry{}, err
-	}
+	repo := c.git.RepoURL(spec)
 	if tags[repo] == nil {
 		if tags[repo], err = c.git.Tags(ctx, repo); err != nil {
 			return gitEntry{}, err
 		}
 	}
-	tag, commit, version, err := spec.Pick(tags[repo])
+	tag, ref, version, err := spec.Pick(tags[repo])
 	if err != nil {
 		return gitEntry{}, err
 	}
-	url, err := c.git.ArchiveURL(spec, commit)
+	pack, err := c.git.FetchPack(ctx, repo, ref.RefSHA)
 	if err != nil {
 		return gitEntry{}, err
 	}
-	archive, err := c.git.Get(ctx, url)
+	sum, manifest, err := ghpkg.Hash(pack, ref.RefSHA, ref.CommitSHA)
 	if err != nil {
-		return gitEntry{}, err
-	}
-	sum, manifest, err := ghpkg.Hash(archive)
-	if err != nil {
-		return gitEntry{}, fmt.Errorf("%s: %w", spec, err)
+		return gitEntry{}, fmt.Errorf("%s: %w", spec.CanonicalName(), err)
 	}
 	var m struct {
 		Name         string            `json:"name"`
@@ -189,9 +184,13 @@ func (c *Client) lockGit(ctx context.Context, name, text string, tags map[string
 	if m.Version != "" && m.Version != version {
 		c.log.Warn("package.json's version is not the tag's; the tag is the version", "package", spec.CanonicalName(), "version", m.Version, "tag", tag)
 	}
-	c.keepArchive(sum, archive)
+	c.keepArchive(sum, pack)
+	entryRef := ""
+	if ref.RefSHA != ref.CommitSHA {
+		entryRef = ref.RefSHA
+	}
 	return gitEntry{
-		Version: version, Repo: repo, Tag: tag, Commit: commit, URL: url, Hash: sum,
+		Version: version, Repo: repo, Tag: tag, Commit: ref.CommitSHA, Ref: entryRef, Hash: sum,
 		Dependencies: m.Dependencies,
 	}, nil
 }
@@ -208,32 +207,45 @@ func (c *Client) keepArchive(sum string, archive []byte) {
 }
 
 // fetchGit writes p's files into dir, checked against its hash, ready to be
-// served as an npm package's: see ghpkg.Prepare. The archive is kept in
+// served as an npm package's: see ghpkg.Prepare. The packfile is kept in
 // cacheDir/git once it passed.
 func (c *Client) fetchGit(ctx context.Context, cacheDir, dir string, p Package) error {
+	if p.Git == nil {
+		return fmt.Errorf("%s: missing git location in js.lock", p.ID)
+	}
+	wantSHA := p.Git.Commit
+	if p.Git.Ref != "" {
+		wantSHA = p.Git.Ref
+	}
 	key := sha256.Sum256([]byte(p.Dist.Integrity))
-	file := filepath.Join(cacheDir, "git", hex.EncodeToString(key[:])+".tar.gz")
+	file := filepath.Join(cacheDir, "git", hex.EncodeToString(key[:])+".pack")
 	c.archivesMu.Lock()
-	archive, ok := c.archives[p.Dist.Integrity]
+	pack, ok := c.archives[p.Dist.Integrity]
 	c.archivesMu.Unlock()
 	cached := false
 	if !ok {
 		var err error
-		if archive, err = os.ReadFile(file); err == nil {
+		if pack, err = os.ReadFile(file); err == nil {
 			cached = true
-		} else if archive, err = c.get(ctx, p.Dist.Tarball, "application/gzip"); err != nil {
-			return err
+		} else {
+			src := c.git
+			if src == nil {
+				src = ghpkg.NewSource(nil, c.http)
+			}
+			if pack, err = src.FetchPack(ctx, p.Git.Repo, wantSHA); err != nil {
+				return err
+			}
 		}
 	}
-	sum, err := ghpkg.Unpack(archive, dir)
+	sum, err := ghpkg.Unpack(pack, wantSHA, p.Git.Commit, dir)
 	if err != nil {
 		return fmt.Errorf("%s: %w", p.ID, err)
 	}
 	if sum != p.Dist.Integrity {
-		return fmt.Errorf("%s: the files at %s are not those js.lock recorded: got %s, want %s", p.ID, p.Dist.Tarball, sum, p.Dist.Integrity)
+		return fmt.Errorf("%s: the files at %s are not those js.lock recorded: got %s, want %s", p.ID, p.Git.Repo, sum, p.Dist.Integrity)
 	}
 	if !cached && os.MkdirAll(filepath.Dir(file), 0o755) == nil {
-		keep(file, archive)
+		keep(file, pack)
 	}
 	problems, err := ghpkg.Check(dir)
 	if err != nil {
@@ -251,5 +263,5 @@ func (c *Client) fetchGit(ctx context.Context, cacheDir, dir string, p Package) 
 // IsGit reports whether p comes from a git host, as source: dev must then
 // serve it from the cache, as no CDN has it compiled.
 func IsGit(p Package) bool {
-	return strings.HasPrefix(p.Dist.Integrity, "h1:")
+	return p.Git != nil || strings.HasPrefix(p.Dist.Integrity, "h1:")
 }

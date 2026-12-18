@@ -161,12 +161,16 @@ func (c *Client) tarball(ctx context.Context, dir string, p Package) ([]byte, er
 		return body, nil
 	}
 	body, err := c.get(ctx, p.Dist.Tarball, "application/octet-stream")
+	var status statusError
+	if errors.As(err, &status) && (status == http.StatusNotFound || status == http.StatusGone) {
+		return nil, rebuilt(p, err)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if sum := sha512.Sum512(body); sum != [sha512.Size]byte(want) {
-		return nil, fmt.Errorf("%s: integrity mismatch: got sha512-%s, want %q",
-			p.ID, base64.StdEncoding.EncodeToString(sum[:]), p.Dist.Integrity)
+		return nil, rebuilt(p, fmt.Errorf("%s: integrity mismatch: got sha512-%s, want %q",
+			p.ID, base64.StdEncoding.EncodeToString(sum[:]), p.Dist.Integrity))
 	}
 	f, err := os.CreateTemp(dir, ".tgz-*")
 	if err != nil {
@@ -254,4 +258,15 @@ func Files(tree fs.FS, packages []Package) http.Handler {
 		}
 		http.NotFound(w, r)
 	})
+}
+
+// rebuilt adds to err, of the tarball js.lock names for p, how to lock the one
+// JSR's registry serves now. npm.jsr.io builds its tarballs from what was
+// published to JSR, and may build a version's again, at another URL; nothing
+// promises that it keeps serving the old one, with the same content.
+func rebuilt(p Package, err error) error {
+	if !OfJSR(p) {
+		return err
+	}
+	return fmt.Errorf("%w (npm.jsr.io may have rebuilt the tarball that js.lock names; run udone tidy -u to lock the one it serves now)", err)
 }

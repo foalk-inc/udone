@@ -1,15 +1,18 @@
 package npm
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
+	"compress/zlib"
 	"context"
+	"crypto/sha1"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -27,7 +30,6 @@ const gitLock = `{
       "repo": "https://github.com/acme/greet.git",
       "tag": "v1.0.0",
       "commit": "1000000000000000000000000000000000000001",
-      "url": "https://codeload.github.com/acme/greet/tar.gz/1000000000000000000000000000000000000001",
       "hash": "h1:caOGQlPuBmA1S7QfQgUJgrWodWlyO4CHE31rIRA23Ao="
     }
   }
@@ -39,7 +41,7 @@ const gitLock = `{
 func TestClient_Resolve_GitFrozen(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	client := NewClient("", &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
+	client := NewClient(Registries{}, &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
 
 	packages, lock, err := client.Resolve(ctx, []string{"github.com/acme/greet@git:v1.0.0"}, []byte(gitLock), true)
 
@@ -64,7 +66,7 @@ func TestClient_Resolve_GitFrozenMismatch(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			client := NewClient("", &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
+			client := NewClient(Registries{}, &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
 
 			_, _, err := client.Resolve(ctx, tt.reqs, []byte(gitLock), true)
 
@@ -78,7 +80,7 @@ func TestClient_Resolve_GitFrozenMismatch(t *testing.T) {
 func TestClient_Resolve_GitNotEnabled(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	client := NewClient("", &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
+	client := NewClient(Registries{}, &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
 
 	_, _, err := client.Resolve(ctx, []string{"github.com/acme/greet@git:v1.0.0"}, nil, false)
 
@@ -103,7 +105,6 @@ func TestClient_Resolve_GitFrozenWithStaleNPM(t *testing.T) {
       "repo": "https://github.com/acme/greet.git",
       "tag": "v1.0.0",
       "commit": "1000000000000000000000000000000000000001",
-      "url": "https://codeload.github.com/acme/greet/tar.gz/1000000000000000000000000000000000000001",
       "hash": "h1:caOGQlPuBmA1S7QfQgUJgrWodWlyO4CHE31rIRA23Ao="
     }
   }
@@ -112,15 +113,66 @@ func TestClient_Resolve_GitFrozenWithStaleNPM(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	errAsked := errors.New("asked the resolver")
-	client := NewClient("", &fakeResolver{err: errAsked}, 0, "", slog.New(slog.DiscardHandler))
+	client := NewClient(Registries{}, &fakeResolver{err: errAsked}, 0, "", slog.New(slog.DiscardHandler))
 
 	_, _, err := client.Resolve(ctx, []string{"github.com/acme/greet@git:v1.0.0"}, []byte(staleLock), true)
 
 	assert.ErrorIs(t, err, errAsked)
 }
 
+func testSingleFilePack(tb testing.TB, filename, content string) (pack []byte, commitSHA string) {
+	tb.Helper()
+	hashObj := func(typ string, data []byte) string {
+		h := sha1.New()
+		h.Write([]byte(typ + " " + strconv.Itoa(len(data)) + "\x00"))
+		h.Write(data)
+		return hex.EncodeToString(h.Sum(nil))
+	}
+	blob := []byte(content)
+	blobSHA, err := hex.DecodeString(hashObj("blob", blob))
+	require.NoError(tb, err)
+
+	var tree bytes.Buffer
+	tree.WriteString("100644 " + filename + "\x00")
+	tree.Write(blobSHA)
+	treeBytes := tree.Bytes()
+
+	commit := []byte("tree " + hashObj("tree", treeBytes) + "\nauthor A <a@example.com> 0 +0000\ncommitter A <a@example.com> 0 +0000\n\ninit\n")
+	commitSHA = hashObj("commit", commit)
+
+	type entry struct {
+		typ  uint8
+		data []byte
+	}
+	entries := []entry{{3, blob}, {2, treeBytes}, {1, commit}}
+	var buf bytes.Buffer
+	buf.WriteString("PACK")
+	var hdr [8]byte
+	binary.BigEndian.PutUint32(hdr[0:4], 2)
+	binary.BigEndian.PutUint32(hdr[4:8], uint32(len(entries)))
+	buf.Write(hdr[:])
+	for _, e := range entries {
+		sz := len(e.data)
+		b := byte((e.typ << 4) | uint8(sz&0x0f))
+		sz >>= 4
+		for sz > 0 {
+			buf.WriteByte(b | 0x80)
+			b = byte(sz & 0x7f)
+			sz >>= 7
+		}
+		buf.WriteByte(b)
+		zw := zlib.NewWriter(&buf)
+		_, err := zw.Write(e.data)
+		require.NoError(tb, err)
+		require.NoError(tb, zw.Close())
+	}
+	sum := sha1.Sum(buf.Bytes())
+	buf.Write(sum[:])
+	return buf.Bytes(), commitSHA
+}
+
 func TestClient_Resolve_GitRejectsAliasAndNameMismatch(t *testing.T) {
-	const commit = "1000000000000000000000000000000000000001"
+	pack, commit := testSingleFilePack(t, "package.json", `{"name":"wrong-name","exports":"./index.js"}`)
 	pkt := func(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -129,17 +181,12 @@ func TestClient_Resolve_GitRejectsAliasAndNameMismatch(t *testing.T) {
 			if _, err := w.Write([]byte(pkt("# service=git-upload-pack\n") + "0000" + pkt(commit+" refs/tags/v1.0.0\n") + "0000")); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 			}
-		case "/archive/acme/greet/tar.gz/" + commit:
-			var buf bytes.Buffer
-			zw := gzip.NewWriter(&buf)
-			tw := tar.NewWriter(zw)
-			pkgJSON := `{"name":"wrong-name","exports":"./index.js"}`
-			require.NoError(t, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "greet/package.json", Mode: 0o644, Size: int64(len(pkgJSON))}))
-			_, err := tw.Write([]byte(pkgJSON))
-			require.NoError(t, err)
-			require.NoError(t, tw.Close())
-			require.NoError(t, zw.Close())
-			if _, err := w.Write(buf.Bytes()); err != nil {
+		case "/acme/greet.git/git-upload-pack":
+			var resp bytes.Buffer
+			resp.WriteString(pkt("NAK\n"))
+			resp.WriteString(pkt("\x01" + string(pack)))
+			resp.WriteString("0000")
+			if _, err := w.Write(resp.Bytes()); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 			}
 		default:
@@ -159,8 +206,8 @@ func TestClient_Resolve_GitRejectsAliasAndNameMismatch(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			client := NewClient("", &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
-			client.EnableGit(ghpkg.NewSource(ghpkg.GitHub{GitBase: srv.URL, ArchiveBase: srv.URL + "/archive"}))
+			client := NewClient(Registries{}, &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
+			client.EnableGit(ghpkg.NewSource(map[string]string{"github.com": srv.URL}, srv.Client()))
 
 			_, _, err := client.Resolve(ctx, []string{tt.req}, nil, false)
 
@@ -172,7 +219,7 @@ func TestClient_Resolve_GitRejectsAliasAndNameMismatch(t *testing.T) {
 func TestClient_Fetch_PathConflict(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	client := NewClient("", &fakeResolver{}, 0, "", slog.New(slog.DiscardHandler))
+	client := NewClient(Registries{}, &fakeResolver{}, 0, "", slog.New(slog.DiscardHandler))
 	tree := t.TempDir() + "/tree"
 
 	err := client.Fetch(ctx, t.TempDir(), tree, []Package{

@@ -701,7 +701,7 @@ func (s *server) module(name, code string) (string, error) {
 
 func (s *server) env() (viteenv.Env, error) {
 	var stamps [4]envStamp
-	for i, name := range []string{".env", ".env.local", ".env.development", ".env.development.local"} {
+	for i, name := range viteenv.Files("development") {
 		if info, err := fs.Stat(s.app, name); err == nil && !info.IsDir() {
 			stamps[i] = envStamp{exists: true, mod: info.ModTime(), size: info.Size()}
 		}

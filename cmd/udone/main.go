@@ -471,7 +471,8 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		cfg.command = "tidy" // adds what the app imports, at the newest versions
 		defer func() {
 			if err == nil {
-				fmt.Printf("next: cd %s && udone dev\n", cfg.app)
+				// One command a line: Windows PowerShell 5.1 has no &&.
+				fmt.Printf("next:\n  cd %s\n  udone dev\n", cfg.app)
 			}
 		}()
 	}
@@ -488,7 +489,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	}
 	h := wasm.New(ctx, binary, filepath.Join(cacheDir, "wazero"), log)
 	defer func() { err = errors.Join(err, h.Close(context.WithoutCancel(ctx))) }()
-	client := npm.NewClient(npm.Registry, h, cfg.minAge, filepath.Join(cacheDir, "resolved"), log)
+	client := npm.NewClient(npm.Public, h, cfg.minAge, filepath.Join(cacheDir, "resolved"), log)
 
 	manifestPath := filepath.Join(appDir, "package.json")
 	content, err := os.ReadFile(manifestPath)
@@ -515,7 +516,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
 	}
 	if experiments.On(experiment.Packages) {
-		client.EnableGit(ghpkg.NewSource(gitHub()))
+		client.EnableGit(ghpkg.NewSource(gitHosts(), nil))
 	}
 	isPkg := experiments.On(experiment.Packages) && declaresExports(content)
 	// A package's own shape first: what would keep an app from using it.
@@ -604,7 +605,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 		env := appenv.Env{
 			App: filepath.ToSlash(appDir), Packages: filepath.ToSlash(pkgDir), JSXImportSource: jsxSource,
-			Plugins: declared.Udone.Plugins,
+			Plugins: declared.Udone.Plugins, JSR: declared.JSR(),
 		}
 		if withWebFeatures {
 			data, err := webFeatures(ctx, client, cacheDir)
@@ -745,10 +746,11 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		})
 	case "dev":
 		pkgDir := treeDir(cacheDir, lockID)
-		if cfg.offline || pin != nil || slices.ContainsFunc(packages, npm.IsGit) {
+		if cfg.offline || pin != nil || slices.ContainsFunc(packages, func(p npm.Package) bool { return npm.IsGit(p) || npm.OfJSR(p) }) {
 			// Not from -cdn, where the browser would go: from the cache. So
-			// too for Tailwind, which reads the packages' style sheets, and for
-			// packages from a git host, which no CDN has compiled.
+			// too for Tailwind, which reads the packages' style sheets, for
+			// packages from a git host, which no CDN has compiled, and for
+			// JSR's, since the CDN has only the npm registry's packages.
 			if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 				return err
 			}
@@ -810,7 +812,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 		return err
 	}
-	made, err := importmap.Make(ctx, development, production, appDir, pkgDir, packages, declared.Udone.Plugins)
+	made, err := importmap.Make(ctx, development, production, appDir, pkgDir, packages, declared.JSR(), declared.Udone.Plugins)
 	if err != nil {
 		return err
 	}
@@ -890,15 +892,21 @@ func prerenderPages(ctx context.Context, outDir, cacheDir, runtime string, paths
 
 // gitHub is github.com, or, for tests, what UDONE_GITHUB_GIT (the git
 // server) and UDONE_GITHUB_ARCHIVE (the archives) point at.
-func gitHub() ghpkg.GitHub {
-	g := ghpkg.DefaultGitHub
+// gitHosts maps hostnames to base URLs for tests via UDONE_GIT_HOSTS
+// ("host=url,host2=url2") or UDONE_GITHUB_GIT.
+func gitHosts() map[string]string {
+	hosts := map[string]string{}
 	if v := os.Getenv("UDONE_GITHUB_GIT"); v != "" {
-		g.GitBase = v
+		hosts["github.com"] = v
 	}
-	if v := os.Getenv("UDONE_GITHUB_ARCHIVE"); v != "" {
-		g.ArchiveBase = v
+	if v := os.Getenv("UDONE_GIT_HOSTS"); v != "" {
+		for entry := range strings.SplitSeq(v, ",") {
+			if host, base, ok := strings.Cut(entry, "="); ok && host != "" && base != "" {
+				hosts[host] = base
+			}
+		}
 	}
-	return g
+	return hosts
 }
 
 // declaresExports reports whether package.json has "exports", as a package
