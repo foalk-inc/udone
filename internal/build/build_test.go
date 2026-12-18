@@ -2171,3 +2171,201 @@ func TestBuild_FailedBuildKeepsOutDir(t *testing.T) {
 		})
 	}
 }
+
+// The modules of a local package are bundled into the app's, its imports of
+// packages left to the import map, and nothing of it is copied.
+func TestBuild_LocalPackage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":   `<!-- importmap --><script type="module" src="/src/main.tsx"></script>`,
+		"package.json": `{"dependencies": {"@acme/client": "file:../packages/client"}}`,
+		"js.lock":      testLock,
+		"src/main.tsx": `import { greeting } from "@acme/client"; console.log(greeting);`,
+	})
+	packages := filepath.Join(filepath.Dir(app), "packages")
+	for name, content := range map[string]string{
+		"client/package.json": `{"exports": {".": "./mod.ts"}, "dependencies": {"@acme/api": "file:../api"}}`,
+		"client/mod.ts":       `import { hello } from "greet"; import { who } from "@acme/api"; export const greeting: string = hello + who + "-from-client";`,
+		"api/package.json":    `{"exports": {".": {"types": "./mod.ts"}}}`,
+		"api/mod.ts":          `export const who: string = "-from-api";`,
+	} {
+		apptest.Write(t, filepath.Join(packages, filepath.FromSlash(name)), content)
+	}
+	out := filepath.Join(app, "dist")
+
+	require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil))
+
+	_, main := readHashed(t, out, "src/main.js")
+	assert.Contains(t, main, "-from-client", "the local package's modules are in the app's file")
+	assert.Contains(t, main, "-from-api", "and those of the local package it depends on")
+	assert.Contains(t, main, `from"greet"`, "its imports of packages stay bare for the import map")
+	entries, err := os.ReadDir(out)
+	require.NoError(t, err)
+	for _, entry := range entries {
+		assert.Contains(t, []string{"index.html", "src", "udone"}, entry.Name(), "nothing of it is written")
+	}
+}
+
+// A local package's module that imports a file outside the package fails the
+// build, as it would fail in dev.
+func TestBuild_LocalPackageOutside(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":   `<!-- importmap --><script type="module" src="/src/main.tsx"></script>`,
+		"package.json": `{"dependencies": {"@acme/client": "file:../client"}}`,
+		"js.lock":      testLock,
+		"src/main.tsx": `import "@acme/client";`,
+		"src/util.ts":  `export const x = 1;`,
+	})
+	apptest.Write(t, filepath.Join(filepath.Dir(app), "client", "package.json"), `{"exports": "./mod.ts"}`)
+	apptest.Write(t, filepath.Join(filepath.Dir(app), "client", "mod.ts"), `import { x } from "../`+filepath.Base(app)+`/src/util.ts"; console.log(x);`)
+
+	err := build(t, ctx, wasmtest.Helper(t).Production(), nil, app, filepath.Join(app, "dist"), importmap.LockID([]byte(testLock)), nil)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "@udone/local/@acme/client/mod.ts imports")
+	assert.Contains(t, err.Error(), "outside its package")
+}
+
+// What build does not take of a local package fails the build, naming the
+// fix: a module's import of its style sheet, CSS module or asset, a file it
+// names by URL, and a path out of the app or out of the package.
+func TestBuild_LocalPackage_Refused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	tests := map[string]struct {
+		main, mod string
+		want      string
+	}{
+		"a module's import of its sheet":     {mod: `import "./ui.css";`, want: `@import it there by the package's name`},
+		"a module's import of a CSS module":  {mod: `import c from "./card.module.css"; console.log(c);`, want: "a CSS module inside a local package"},
+		"a module's import of an asset":      {mod: `import logo from "./logo.svg"; console.log(logo);`, want: "an asset inside a local package"},
+		"a module's import of JSON by type":  {mod: `import d from "./d.json" with { type: "json" }; console.log(d);`, want: "an asset inside a local package"},
+		"a file named by URL":                {mod: `console.log(new URL("./logo.svg", import.meta.url));`, want: "an asset inside a local package"},
+		"a path out of the package":          {mod: `import "../other/x.ts";`, want: "outside its package"},
+		"the app's path into the package":    {main: `import "../../ui/mod.ts";`, want: `import the local package @acme/ui by its name, as "@acme/ui"`},
+		"the app's path out of it elsewhere": {main: `import "../../other/x.ts";`, want: `import a local package by its name, declared in package.json as "file:", and a file of the app below src as "@/..."`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			main := tt.main
+			if main == "" {
+				main = `import "@acme/ui";`
+			}
+			app := testBuildApp(t, map[string]string{
+				"index.html":   `<!-- importmap --><script type="module" src="/src/main.tsx"></script>`,
+				"package.json": `{"dependencies": {"@acme/ui": "file:../ui"}}`,
+				"js.lock":      testLock,
+				"src/main.tsx": main,
+			})
+			for name, content := range map[string]string{
+				"ui/package.json":    `{"exports": "./mod.ts"}`,
+				"ui/mod.ts":          tt.mod,
+				"ui/ui.css":          `p { color: red }`,
+				"ui/card.module.css": `.title { color: blue }`,
+				"ui/logo.svg":        "<svg/>",
+				"ui/d.json":          "{}",
+				"other/x.ts":         "export {};",
+			} {
+				apptest.Write(t, filepath.Join(filepath.Dir(app), filepath.FromSlash(name)), content)
+			}
+
+			err := build(t, ctx, wasmtest.Helper(t).Production(), nil, app, filepath.Join(app, "dist"), importmap.LockID([]byte(testLock)), nil)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.want)
+		})
+	}
+}
+
+// An app sheet's @import of a local package's sheet, by the name the package
+// exports it as, is joined into the app's sheet with what that sheet
+// @imports of its own; nothing of the package is written.
+func TestBuild_LocalPackageSheet(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	app := testBuildApp(t, map[string]string{
+		"index.html":    `<!-- importmap --><link rel="stylesheet" href="/src/index.css"><script type="module" src="/src/main.tsx"></script>`,
+		"package.json":  `{"dependencies": {"@acme/design": "file:../design"}}`,
+		"js.lock":       testLock,
+		"src/index.css": `@import "@acme/design/web.css"; body { color: var(--brand) }`,
+		"src/main.tsx":  `console.log(1);`,
+	})
+	for name, content := range map[string]string{
+		"design/package.json":         `{"exports": {".": "./tokens.ts", "./web.css": "./generated/web.css"}}`,
+		"design/tokens.ts":            `export const brand = "red";`,
+		"design/generated/web.css":    `@import "./tokens.css"; p { margin: 0 }`,
+		"design/generated/tokens.css": `:root { --brand: red }`,
+	} {
+		apptest.Write(t, filepath.Join(filepath.Dir(app), filepath.FromSlash(name)), content)
+	}
+	out := filepath.Join(app, "dist")
+
+	require.NoError(t, build(t, ctx, wasmtest.Helper(t).Production(), nil, app, out, importmap.LockID([]byte(testLock)), nil))
+
+	_, index := readHashed(t, out, "src/index.css")
+	assert.Regexp(t, `:root\{--brand:\s*red\s*\}`, index, "the package's sheets are joined in")
+	assert.Contains(t, index, "p{margin:0}")
+	assert.NotContains(t, index, "@import")
+	entries, err := os.ReadDir(out)
+	require.NoError(t, err)
+	for _, entry := range entries {
+		assert.Contains(t, []string{"index.html", "src", "udone"}, entry.Name(), "nothing of the package is written")
+	}
+}
+
+// What build cannot join of a local package's sheet fails the build, naming
+// the fix.
+func TestBuild_LocalPackageSheet_Refused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	tests := map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"a url() in its sheet": {
+			files: map[string]string{"design/web.css": `p { background: url(./dot.png) }`, "design/dot.png": "png"},
+			want:  "an asset inside a local package",
+		},
+		"an @import out of its package": {
+			files: map[string]string{"design/web.css": `@import "../other/x.css";`, "other/x.css": `p { margin: 0 }`},
+			want:  "outside its package",
+		},
+		"a CSS module of it": {
+			files: map[string]string{"design/package.json": `{"exports": {"./web.css": "./web.module.css"}}`, "design/web.module.css": `.a { margin: 0 }`},
+			want:  "a CSS module inside a local package",
+		},
+		"an @import of it from a CSS module": {
+			files: map[string]string{"design/web.css": `p { margin: 0 }`},
+			want:  "which only a plain style sheet of the app that build joins may @import",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			index, main := `@import "@acme/design/web.css";`, `console.log(1);`
+			if name == "an @import of it from a CSS module" {
+				index, main = `p { margin: 1px }`, `import c from "./card.module.css"; console.log(c);`
+			}
+			app := testBuildApp(t, map[string]string{
+				"index.html":          `<!-- importmap --><link rel="stylesheet" href="/src/index.css"><script type="module" src="/src/main.tsx"></script>`,
+				"package.json":        `{"dependencies": {"@acme/design": "file:../design"}}`,
+				"js.lock":             testLock,
+				"src/index.css":       index,
+				"src/card.module.css": `@import "@acme/design/web.css"; .title { color: red }`,
+				"src/main.tsx":        main,
+			})
+			files := map[string]string{"design/package.json": `{"exports": {"./web.css": "./web.css"}}`}
+			maps.Copy(files, tt.files)
+			for name, content := range files {
+				apptest.Write(t, filepath.Join(filepath.Dir(app), filepath.FromSlash(name)), content)
+			}
+
+			err := build(t, ctx, wasmtest.Helper(t).Production(), nil, app, filepath.Join(app, "dist"), importmap.LockID([]byte(testLock)), nil)
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.want)
+		})
+	}
+}

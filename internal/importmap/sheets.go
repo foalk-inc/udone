@@ -11,6 +11,7 @@ import (
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/compat"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/tailwind"
 )
@@ -41,9 +42,11 @@ func PointedSheet(app fs.FS, name string) bool {
 // PackageImport reports whether url, which the style sheet name of app
 // @imports, names a style sheet of a package, as bundlers read it: a bare
 // specifier, such as "@fontsource/inter/700.css", that names no file beside
-// the sheet, where the browser would look for it.
+// the sheet, where the browser would look for it. A sheet of a local
+// package, which the app's package.json declares with "file:", is not: see
+// LocalImport.
 func PackageImport(app fs.FS, name, url string) bool {
-	if url == "" || strings.HasPrefix(url, ".") || strings.HasPrefix(url, "/") || strings.ContainsAny(url, ":?#") {
+	if url == "" || strings.HasPrefix(url, ".") || strings.HasPrefix(url, "/") || strings.ContainsAny(url, ":?#") || LocalImport(app, url) {
 		return false
 	}
 	local := path.Join(path.Dir(name), url)
@@ -51,6 +54,23 @@ func PackageImport(app fs.FS, name, url string) bool {
 		return false
 	}
 	return true
+}
+
+// LocalImport reports whether url, which a style sheet of app @imports,
+// names a file of a local package that the app's package.json declares with
+// "file:": the sheet is the app's own, as its modules are, and not one of
+// js.importmap.json.
+func LocalImport(app fs.FS, url string) bool {
+	content, err := fs.ReadFile(app, "package.json")
+	if err != nil {
+		return false
+	}
+	m, err := npm.ParseManifest(content)
+	if err != nil {
+		return false
+	}
+	name := PackageName(url)
+	return localpkg.Local(m.Dependencies[name]) || localpkg.Local(m.DevDependencies[name])
 }
 
 // sheetEntries are the style sheets under src that PointedSheet takes, as

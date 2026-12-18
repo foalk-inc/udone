@@ -987,6 +987,87 @@ func TestRecord_RequiresJSON(t *testing.T) {
 	}
 }
 
+// A local package's modules are the app's: the record maps the packages they
+// import, through relative imports and other local packages, and nothing of
+// their own.
+func TestMake_LocalPackage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	greet, _ := npmtest.Package(t, "greet", "1.0.0", map[string]string{
+		"package.json": `{"name":"greet","version":"1.0.0","type":"module","main":"index.js"}`,
+		"index.js":     `export const hello = 1;`,
+	})
+	cache := t.TempDir()
+	tree := filepath.Join(cache, "tree")
+	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, []npm.Package{greet}))
+	repo := apptest.App(t, map[string]string{
+		"app/index.html":      mainPage,
+		"app/package.json":    `{"dependencies": {"greet": "^1.0.0", "@acme/client": "file:../client"}}`,
+		"app/src/main.tsx":    `import { n } from "@acme/client"; console.log(n);`,
+		"client/package.json": `{"exports": "./mod.ts", "dependencies": {"@acme/api": "file:../api"}}`,
+		"client/mod.ts":       `export { n } from "./n.ts";`,
+		"client/n.ts":         `import { hello } from "greet"; import { one } from "@acme/api"; export const n = hello + one;`,
+		"api/package.json":    `{"exports": {".": {"types": "./mod.ts"}}}`,
+		"api/mod.ts":          `export const one = 1;`,
+	})
+	app := filepath.Join(repo, "app")
+
+	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, []npm.Package{greet}, nil, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Imports)
+	assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Production.Imports)
+}
+
+// A package that a module of the app or of a local package imports is the
+// locked one of the tree, never a copy in a node_modules beside the module,
+// such as a local package's own as npm or pnpm install it, or the repo's.
+func TestMake_NodeModulesBeside(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	greet, _ := npmtest.Package(t, "greet", "1.0.0", map[string]string{
+		"package.json": `{"name":"greet","version":"1.0.0","type":"module","main":"index.js"}`,
+		"index.js":     `export const hello = 1;`,
+	})
+	cache := t.TempDir()
+	tree := filepath.Join(cache, "tree")
+	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, []npm.Package{greet}))
+	stale := map[string]string{
+		"package.json": `{"name":"greet","version":"0.9.0","type":"module","main":"index.js"}`,
+		"index.js":     `export const hello = 0;`,
+	}
+
+	tests := map[string]struct {
+		dir  string // of the stale copy, in the repo
+		main string
+	}{
+		"a local package's own":           {dir: "client/node_modules/greet", main: `import { n } from "@acme/client"; console.log(n);`},
+		"the repo's, for a local package": {dir: "node_modules/greet", main: `import { n } from "@acme/client"; console.log(n);`},
+		"the repo's, for the app":         {dir: "node_modules/greet", main: `import { hello } from "greet"; console.log(hello);`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{
+				"app/index.html":      mainPage,
+				"app/package.json":    `{"dependencies": {"greet": "^1.0.0", "@acme/client": "file:../client"}}`,
+				"app/src/main.tsx":    tt.main,
+				"client/package.json": `{"exports": "./mod.ts", "dependencies": {"greet": "^1.0.0"}}`,
+				"client/mod.ts":       `import { hello } from "greet"; export const n = hello;`,
+			}
+			for file, content := range stale {
+				files[tt.dir+"/"+file] = content
+			}
+			repo := apptest.App(t, files)
+
+			made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), filepath.Join(repo, "app"), tree, []npm.Package{greet}, nil, nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Imports)
+			assert.Equal(t, map[string]string{"greet": "greet@1.0.0/index.js"}, made.Production.Imports)
+		})
+	}
+}
+
 func TestMap_Head_Tests(t *testing.T) {
 	made := importmap.Map{Imports: map[string]string{}, Tests: true}
 
@@ -1045,4 +1126,52 @@ console.log(greet("a"), shout("b"));
 	assert.Contains(t, made.Barrels, "github.com/acme/greet")
 	assert.Contains(t, made.Integrity, "github.com/acme/greet@1.0.0/src/greet.js")
 	assert.Contains(t, made.Integrity, "github.com/acme/greet@1.0.0/src/format.js")
+}
+
+// A local package's module imports a JSR package by its own name, which the
+// app's package.json declares, as the app's own modules do.
+func TestMake_LocalPackage_JSR(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the first test may compile the WASM
+	defer cancel()
+	moq, _ := npmtest.Package(t, "@jsr/qumo__moq", "0.31.0", map[string]string{
+		"package.json": `{"name":"@jsr/qumo__moq","type":"module","exports":{".":"./src/mod.js"}}`,
+		"src/mod.js":   `export const connect = 1;`,
+	})
+	cache := t.TempDir()
+	tree := filepath.Join(cache, "tree")
+	require.NoError(t, npmtest.Client(t, "").Fetch(ctx, cache, tree, []npm.Package{moq}))
+	repo := apptest.App(t, map[string]string{
+		"app/index.html":      mainPage,
+		"app/package.json":    `{"dependencies": {"@qumo/moq": "jsr:^0.31.0", "@acme/client": "file:../client"}}`,
+		"app/src/main.tsx":    `import { client } from "@acme/client"; console.log(client);`,
+		"client/package.json": `{"exports": "./mod.ts", "dependencies": {"@qumo/moq": "jsr:^0.31.0"}}`,
+		"client/mod.ts":       `import { connect } from "@qumo/moq"; export const client = connect;`,
+	})
+	jsr := map[string]string{"@qumo/moq": "@jsr/qumo__moq"}
+
+	made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), filepath.Join(repo, "app"), tree, []npm.Package{moq}, jsr, nil)
+
+	require.NoError(t, err)
+	want := map[string]string{"@qumo/moq": "@jsr/qumo__moq@0.31.0/src/mod.js"}
+	assert.Equal(t, want, made.Imports)
+	assert.Equal(t, want, made.Production.Imports)
+}
+
+// What a local package's module imports, read as dev reads an edit of it.
+func TestReadModule_LocalPackage(t *testing.T) {
+	repo := apptest.App(t, map[string]string{
+		"app/package.json":    `{"dependencies": {"@acme/client": "file:../client", "@acme/api": "file:../api"}}`,
+		"client/package.json": `{"exports": "./mod.ts"}`,
+		"client/mod.ts":       ``,
+		"client/n.ts":         ``,
+		"api/package.json":    `{"exports": "./mod.ts"}`,
+		"api/mod.ts":          ``,
+	})
+
+	got, err := importmap.ReadModule(filepath.Join(repo, "app"), "@udone/local/@acme/client/mod.ts",
+		`import { n } from "./n.ts"; import { one } from "@acme/api"; import { hello } from "greet"; console.log(n, one, hello);`)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"@udone/local/@acme/api/mod.ts", "@udone/local/@acme/client/n.ts"}, got.Files)
+	assert.Equal(t, map[string][]string{"greet": {"hello"}}, got.Names)
 }

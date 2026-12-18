@@ -74,6 +74,7 @@ import (
 	"github.com/foalk-inc/udone/internal/ghpkg"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/jsx"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/offline"
 	"github.com/foalk-inc/udone/internal/prerender"
@@ -562,6 +563,11 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if locked == nil && len(declared.Reqs()) == 0 && (cfg.command == "check" || cfg.command == "env") && isPkg {
 		locked = []byte("{\n  \"version\": \"5\"\n}\n")
 	}
+	// Read here so that every command says what is wrong with them.
+	locals, err := localpkg.Read(appDir)
+	if err != nil {
+		return err
+	}
 	// From the plugins, which tidy leaves as they are.
 	runtime, err := importmap.Runtime(declared.Udone.Plugins)
 	if err != nil {
@@ -598,6 +604,11 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	packages, newLock, err := client.Resolve(ctx, declared.Reqs(), locked, frozen)
 	if err != nil {
 		return err
+	}
+	if cfg.command == "tidy" {
+		for _, w := range tidy.OutsideRanges(locals, packages, declared.JSR()) {
+			fmt.Fprintln(os.Stderr, "warning: "+w)
+		}
 	}
 	lockID := importmap.LockID(newLock)
 	// Packages from git are compiled as they are unpacked, so their tree is
@@ -640,6 +651,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		env := appenv.Env{
 			App: filepath.ToSlash(appDir), Packages: filepath.ToSlash(pkgDir), JSXImportSource: jsxSource,
 			Plugins: declared.Udone.Plugins, JSR: declared.JSR(),
+		}
+		for _, p := range locals {
+			env.Locals = append(env.Locals, filepath.ToSlash(p.Dir))
 		}
 		if withWebFeatures {
 			data, err := webFeatures(ctx, client, cacheDir)

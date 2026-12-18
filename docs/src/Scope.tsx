@@ -60,6 +60,18 @@ const handled: readonly Handled[] = [
     since: "0.6.0",
   },
   {
+    name: "Local packages",
+    body: (
+      <>
+        A package of your repository, declared as "@acme/client": "file:../packages/client" and imported
+        by its name only: its modules are bundled with your app's, and an app sheet's @import of its style
+        sheet by name is joined in. Nothing of it is written to the output of its own. See{" "}
+        <a href="/packages">Package management</a>.
+      </>
+    ),
+    since: "0.6.0",
+  },
+  {
     name: "Packages in a build",
     body:
       "Written into the output, minified, apart from the app's code, so the page loads them from its own host. CommonJS files become ES modules, and files only one entry reaches are joined into it.",

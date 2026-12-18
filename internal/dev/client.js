@@ -20,9 +20,11 @@ async function apply({ type, id, message }) {
   if (type === "error") return showError(message);
   showError();
   if (type === "css") {
+    let linked = false;
     for (const link of document.querySelectorAll('link[rel="stylesheet"]:not([data-udone-old])')) {
       if (!link.getAttribute("href")) continue;
       if (new URL(link.href).pathname !== id) continue;
+      linked = true;
       // The old sheet stays until the new one has loaded, so that the page
       // does not flash unstyled while it is compiled.
       const next = link.cloneNode();
@@ -42,10 +44,28 @@ async function apply({ type, id, message }) {
       link.dataset.udoneOld = "";
       link.after(next);
     }
+    // A sheet that another sheet @imports has no link of its own to swap.
+    if (!linked && [...document.styleSheets].some((sheet) => imports(sheet, id))) location.reload();
     return;
   }
   if (type !== "update" || !(await update(id, `${id}?t=${Date.now()}-${++seq}`))) return location.reload();
   console.log(`[udone] updated ${id}`);
+}
+
+// imports tells whether sheet @imports, at any depth, the sheet at path.
+function imports(sheet, path) {
+  let rules;
+  try {
+    rules = sheet.cssRules;
+  } catch {
+    return false; // another origin's
+  }
+  for (const rule of rules) {
+    if (!(rule instanceof CSSImportRule) || !rule.styleSheet) continue;
+    if (rule.styleSheet.href && new URL(rule.styleSheet.href).pathname === path) return true;
+    if (imports(rule.styleSheet, path)) return true;
+  }
+  return false;
 }
 
 let queue = Promise.resolve();

@@ -125,6 +125,31 @@ func TestCheck_FromRoot(t *testing.T) {
 	}
 }
 
+// A local package's modules are checked with the app, through the alias of
+// its name, and import packages from the tree as the app's do.
+func TestCheck_LocalPackage(t *testing.T) {
+	tree := apptest.App(t, kit)
+	repo := apptest.App(t, map[string]string{
+		"app/package.json":    `{"dependencies": {"@acme/client": "file:../client"}}`,
+		"client/package.json": `{"exports": {".": "./mod.ts", "./bad": "./bad.ts"}}`,
+		"app/src/main.ts":     `import { total } from "@acme/client"; import "@acme/client/bad"; const s: string = total; console.log(s);`,
+		"client/mod.ts":       `import { add, type Value } from "kit"; const v: Value = { n: add(1, 2) }; export const total = v.n;`,
+		"client/bad.ts":       `export const s: string = 1;`,
+	})
+	client := filepath.ToSlash(filepath.Join(repo, "client"))
+
+	got, err := check.Check(t.Context(), check.Config{
+		AppDir: filepath.Join(repo, "app"), PkgDir: tree,
+		Locals: []string{client},
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"src/main.ts:1:72: Type 'number' is not assignable to type 'string'.",
+		"../client/bad.ts:1:14: Type 'number' is not assignable to type 'string'.",
+	}, got.Errors, "the local package finds kit, its type reaches the app, and its own errors are named relative to the app")
+}
+
 // The app imports a JSR package by its own name, and its types import another
 // by the name JSR's registry gives it.
 func TestCheck_JSR(t *testing.T) {
@@ -143,6 +168,32 @@ func TestCheck_JSR(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"src/main.ts:1:62: Type 'string' is not assignable to type 'number'."}, got.Errors,
 		"the types come from the package in the tree")
+}
+
+// A local package imports a JSR package by its own name, from the tree, as
+// the app would.
+func TestCheck_LocalPackage_JSR(t *testing.T) {
+	tree := apptest.App(t, map[string]string{
+		"@jsr/x__kit/package.json": `{"name":"@jsr/x__kit","type":"module","exports":{".":{"types":"./mod.d.ts","default":"./mod.js"}}}`,
+		"@jsr/x__kit/mod.d.ts":     `export declare function add(a: number, b: number): number;`,
+	})
+	repo := apptest.App(t, map[string]string{
+		"app/package.json":    `{"dependencies": {"@acme/client": "file:../client", "@x/kit": "jsr:^1.0.0"}}`,
+		"client/package.json": `{"exports": "./mod.ts"}`,
+		"app/src/main.ts":     `import { total } from "@acme/client"; console.log(total);`,
+		"client/mod.ts":       `import { add } from "@x/kit"; export const total: string = add(1, 2);`,
+	})
+	client := filepath.ToSlash(filepath.Join(repo, "client"))
+
+	got, err := check.Check(t.Context(), check.Config{
+		AppDir: filepath.Join(repo, "app"), PkgDir: tree,
+		Locals: []string{client},
+		JSR:    map[string]string{"@x/kit": "@jsr/x__kit"},
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"../client/mod.ts:1:44: Type 'number' is not assignable to type 'string'."}, got.Errors,
+		"the local package's node_modules maps the JSR name to the package in the tree")
 }
 
 func TestCheck_Sources(t *testing.T) {

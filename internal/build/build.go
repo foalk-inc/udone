@@ -21,6 +21,7 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
+	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/reach"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/viteenv"
@@ -160,9 +161,20 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	}
 	app := os.DirFS(appDir)
 	sheetImports := func(name string, css []byte) ([]byte, error) {
+		// A sheet this leaves as it is, not joined, would keep its @import
+		// of a local package's sheet, which the output does not have.
+		for _, at := range tailwind.ImportURLs(css) {
+			if specifier := string(css[at[0]:at[1]]); importmap.LocalImport(app, specifier) {
+				return nil, fmt.Errorf("%s imports %q, a local package's sheet, which only a plain style sheet of the app that build joins may @import", name, specifier)
+			}
+		}
 		return packages.Sheet(app, name, css, func(file string) string { return relativeURL(path.Dir(name), dir+file) })
 	}
-	sheets := sheetJoiner{appDir: appDir, pkgDir: pkgDir, dir: dir, made: &made.Production}
+	locals, err := localpkg.Read(appDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	sheets := sheetJoiner{appDir: appDir, pkgDir: pkgDir, dir: dir, made: &made.Production, locals: locals}
 	var unjoined []string
 	joinSheet := func(name string, css []byte) ([]byte, error) {
 		joined, hoisted, err := sheets.join(name)

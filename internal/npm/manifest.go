@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/foalk-inc/udone/internal/localpkg"
 )
 
 // jsrPrefix starts a declaration of a JSR package, as "jsr:^0.31.0", the form
@@ -162,9 +164,10 @@ func (m Manifest) JSR() map[string]string {
 	return found
 }
 
-// Reqs lists every dependency as "name@range", sorted, but for Vite's: see
-// ViteTools. A JSR package is named as npm.jsr.io publishes it, however it
-// is declared.
+// Reqs lists every dependency of a registry as "name@range", sorted, but for
+// Vite's (see ViteTools) and a local package, which a file: range names, and
+// which no registry has. A JSR package is named as npm.jsr.io publishes it,
+// however it is declared.
 func (m Manifest) Reqs() []string {
 	merged := map[string]string{}
 	for name, version := range m.DevDependencies {
@@ -175,6 +178,11 @@ func (m Manifest) Reqs() []string {
 	}
 	for _, name := range m.ViteTools() {
 		delete(merged, name)
+	}
+	for name, version := range merged {
+		if localpkg.Local(version) {
+			delete(merged, name)
+		}
 	}
 	if len(merged) == 0 {
 		return nil
