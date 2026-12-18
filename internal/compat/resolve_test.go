@@ -246,3 +246,56 @@ func TestResolver_LocalPackages_NotExported(t *testing.T) {
 
 	assert.False(t, known)
 }
+
+// One Resolver serves builds with other conditions, as makeMap's walk and its
+// map with "development": esbuild's answer for one is not the other's.
+func TestResolver_EsbuildByConditions(t *testing.T) {
+	app := writeApp(t, "src/env.ts", "src/env.dev.ts", "src/main.ts")
+	require.NoError(t, os.WriteFile(filepath.Join(app, "package.json"),
+		[]byte(`{"name": "app", "exports": {"./env": {"development": "./src/env.dev.ts", "default": "./src/env.ts"}}}`), 0o644))
+	r := NewResolver(app)
+	build := func(conditions []string, file string) api.PluginBuild {
+		// low-level utility: esbuild's build, which answers the self-reference
+		return api.PluginBuild{
+			InitialOptions: &api.BuildOptions{Conditions: conditions},
+			Resolve: func(string, api.ResolveOptions) api.ResolveResult {
+				return api.ResolveResult{Path: filepath.Join(app, "src", file)}
+			},
+		}
+	}
+	args := api.OnResolveArgs{Path: "app/env", ResolveDir: filepath.Join(app, "src"), Namespace: "file", Kind: api.ResolveJSImportStatement}
+
+	walked, ok := r.For(build(nil, "env.ts"))(args)
+	require.True(t, ok)
+	mapped, ok := r.For(build([]string{"development"}, "env.dev.ts"))(args)
+	require.True(t, ok)
+
+	assert.Equal(t, filepath.Join(app, "src", "env.ts"), walked)
+	assert.Equal(t, filepath.Join(app, "src", "env.dev.ts"), mapped)
+}
+
+func TestResolver_CaseMismatch(t *testing.T) {
+	app := writeApp(t, "src/App.tsx", "src/util.ts", "src/main.tsx")
+	r := NewResolver(app)
+	tests := map[string]struct {
+		path    string
+		wantErr string
+	}{
+		"another case":             {path: "./app", wantErr: `imports "./app", but the file is App.tsx: write it in the same case`},
+		"another case, with ext":   {path: "./APP.tsx", wantErr: `imports "./APP.tsx", but the file is App.tsx: write it in the same case`},
+		"the same case":            {path: "./App"},
+		"no such file in any case": {path: "./nothing"},
+		"a package":                {path: "react"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := r.CaseMismatch(api.OnResolveArgs{Path: tt.path, ResolveDir: filepath.Join(app, "src"), Namespace: "file", Kind: api.ResolveJSImportStatement})
+
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.EqualError(t, err, tt.wantErr)
+		})
+	}
+}

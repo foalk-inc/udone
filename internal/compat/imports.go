@@ -184,6 +184,9 @@ func point(files *Resolver, file string, args api.OnResolveArgs, attributes bool
 		return asWritten, RootOfApp(args.Path)
 	}
 	if !found {
+		if err := files.CaseMismatch(args); err != nil {
+			return asWritten, err
+		}
 		if args.Namespace == "file" && (args.Path == "." || args.Path == ".." || strings.HasPrefix(args.Path, "./") || strings.HasPrefix(args.Path, "../")) {
 			joined := filepath.Join(args.ResolveDir, filepath.FromSlash(args.Path))
 			if local && moduleExists(joined) {

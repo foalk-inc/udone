@@ -290,6 +290,11 @@ func appModules(ctx context.Context, c compiler, loads bool, env rewriter, files
 				importer = name
 			}
 			file, ok := resolve(args)
+			if !ok {
+				if err := files.CaseMismatch(args); err != nil {
+					return api.OnResolveResult{}, fmt.Errorf("%s %w", importer, err)
+				}
+			}
 			switch {
 			case !ok && fromLocal && (strings.HasPrefix(args.Path, "./") || strings.HasPrefix(args.Path, "../")):
 				return api.OnResolveResult{}, fmt.Errorf("%s %w", importer, compat.OutsidePackage(args.Path))
