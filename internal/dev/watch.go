@@ -49,6 +49,10 @@ type sources struct {
 	failed   bool              // a directory could not be watched in the last scan
 	silent   bool              // a scan found a change no notification reported
 	warned   bool
+	// onEvent, if not nil, is called with the slash name of what each
+	// notification names, source or not, and with "" when notifications
+	// may have been lost.
+	onEvent func(name string)
 }
 
 // newSources records the sources of the app in dir, with its local packages,
@@ -101,6 +105,9 @@ func (s *sources) run(ctx context.Context, changed func(name string), polling fu
 				continue
 			}
 			heard = true
+			if s.onEvent != nil {
+				s.onEvent(s.name(e.Name))
+			}
 			if !s.event(e) {
 				continue
 			}
@@ -115,6 +122,9 @@ func (s *sources) run(ctx context.Context, changed func(name string), polling fu
 				continue
 			}
 			s.log.Debug("watch", "err", err) // an overflow loses events: scan
+			if s.onEvent != nil {
+				s.onEvent("")
+			}
 		case <-due:
 		case <-poll.C:
 			periodic = true
@@ -128,6 +138,9 @@ func (s *sources) run(ctx context.Context, changed func(name string), polling fu
 						continue
 					}
 					heard = true
+					if s.onEvent != nil {
+						s.onEvent(s.name(e.Name))
+					}
 					if s.event(e) {
 						s.look(e.Name, changed)
 					}
@@ -153,6 +166,12 @@ func (s *sources) run(ctx context.Context, changed func(name string), polling fu
 		heard = false
 		poll.Reset(s.interval())
 	}
+}
+
+// notified tells whether notifications report the app's directory and those
+// under src/, as far as the last scan could tell.
+func (s *sources) notified() bool {
+	return s.notify != nil && !s.failed
 }
 
 func (s *sources) interval() time.Duration {

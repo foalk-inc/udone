@@ -35,6 +35,9 @@ type mapping struct {
 	declared   npm.Manifest
 	tailwind   *tailwind.Pin
 	log        *slog.Logger
+	// walks keeps the walk at the start of dev, which the page waits for. A
+	// walk after an edit is neither kept nor taken from it.
+	walks walkCache
 
 	mu        sync.Mutex
 	refreshMu sync.Mutex
@@ -54,6 +57,8 @@ type mapping struct {
 	// imports nothing new need not walk it again. It is nil before the first
 	// walk and after one that failed, when only a walk can tell.
 	walked *walked
+	// keeping writes the start's walk, for keep to call once dev is ready.
+	keeping func() error
 }
 
 // walked is what a walk of the app saw.
@@ -348,8 +353,13 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	app, err := importmap.WalkApp(ctx, m.c, m.appDir, entries)
-	if err != nil {
+	walks := m.walks
+	m.walks = walkCache{}
+	loading := time.Now()
+	app, keep := walks.load(m.appDir, m.lockID, entries)
+	if app != nil {
+		m.log.Debug("walk taken from the last start", "took", time.Since(loading).Round(time.Microsecond))
+	} else if app, err = importmap.WalkApp(ctx, m.c, m.appDir, entries); err != nil {
 		return false, err
 	}
 	defer func() {
@@ -357,6 +367,12 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 			m.mu.Lock()
 			m.walked = &walked{entries: entries, files: app.Files}
 			m.mu.Unlock()
+			// Whether or not the record was made again: the next start checks
+			// the walk against the record it finds.
+			if keep != nil && walks.holds(m.appDir, app) {
+				keep.App = app
+				m.keeping = func() error { return walks.save(keep) }
+			}
 		}
 	}()
 	var missing []string
@@ -403,6 +419,20 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	m.log.Info("import map updated", "for", strings.Join(missing, ", "), "took", time.Since(start).Round(time.Millisecond))
 	m.warnMade(made)
 	return true, nil
+}
+
+// keep writes the walk at the start of dev for the next start, if it may be
+// kept. It is not called while the start's refresh runs.
+func (m *mapping) keep() {
+	if m.keeping == nil {
+		return
+	}
+	start := time.Now()
+	if err := m.keeping(); err != nil {
+		m.log.Debug("walk not kept", "err", err)
+	} else {
+		m.log.Debug("walk kept for the next start", "took", time.Since(start).Round(time.Microsecond))
+	}
 }
 
 // warn logs what in the record makes the page slow.
