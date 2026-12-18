@@ -96,6 +96,9 @@ type Client struct {
 	// unpacking is held by Fetch and FetchTypes: dev may call them from two
 	// goroutines at once, which would unpack into one directory.
 	unpacking sync.Mutex
+	// solid compiles the TSX of Solid packages from git; nil until
+	// UseSolidCompiler.
+	solid ghpkg.Compiler
 	// git resolves dependencies on git hosts; nil until EnableGit.
 	git *ghpkg.Source
 	// archives are those of git hosts fetched by Resolve, by hash, for Fetch.

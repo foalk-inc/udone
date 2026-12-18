@@ -45,6 +45,10 @@ type gitEntry struct {
 // EnableGit lets the client resolve dependencies on git hosts through s.
 func (c *Client) EnableGit(s *ghpkg.Source) { c.git = s }
 
+// UseSolidCompiler has the client compile the TSX of Solid packages from git
+// with solid when it unpacks them.
+func (c *Client) UseSolidCompiler(solid ghpkg.Compiler) { c.solid = solid }
+
 // gitMarker starts the git section, which udone writes last.
 const gitMarker = ",\n  \"git\": "
 
@@ -294,7 +298,7 @@ func (c *Client) fetchGit(ctx context.Context, cacheDir, dir string, p Package) 
 	if len(problems) > 0 {
 		return fmt.Errorf("%s is not a package udone can use from its source:\n  %s", p.ID, strings.Join(problems, "\n  "))
 	}
-	if err := ghpkg.Prepare(dir); err != nil {
+	if err := ghpkg.Prepare(ctx, dir, c.solid); err != nil {
 		return fmt.Errorf("%s: %w", p.ID, err)
 	}
 	return nil

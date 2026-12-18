@@ -568,3 +568,21 @@ func captureOutput(tb testing.TB, target **os.File, f func()) string {
 	require.NoError(tb, res.err)
 	return res.text
 }
+
+func TestCompiledTreeID(t *testing.T) {
+	base := compiledTreeID("lock", "solid")
+
+	tests := map[string]struct {
+		lockID, solidID string
+		same            bool
+	}{
+		"same lock and compiler": {lockID: "lock", solidID: "solid", same: true},
+		"another lock":           {lockID: "lock2", solidID: "solid"},
+		"another Solid compiler": {lockID: "lock", solidID: "solid2"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.same, compiledTreeID(tt.lockID, tt.solidID) == base)
+		})
+	}
+}
