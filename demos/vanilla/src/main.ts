@@ -6,6 +6,6 @@ document.querySelector<HTMLElement>("#root")!.innerHTML = `
   <h1>udone + TypeScript</h1>
   <button id="counter" type="button"></button>
   <p>Edit <code>src/main.ts</code> and save: the page reloads.</p>
-`;
+`.trim();
 
 setupCounter(document.querySelector<HTMLButtonElement>("#counter")!);
