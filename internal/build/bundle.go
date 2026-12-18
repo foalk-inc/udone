@@ -22,7 +22,6 @@ import (
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/jsx"
 	"github.com/foalk-inc/udone/internal/reach"
-	"github.com/foalk-inc/udone/internal/viteenv"
 )
 
 // appEntry is the output, relative to the output directory and without .js,
@@ -168,7 +167,7 @@ func (b *bundled) covers(appDir string, made *importmap.Map) bool {
 // names the files it resolves by their real path.
 //
 // bundle writes nothing; bundled.write does.
-func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir string, entries []string) (*bundled, error) {
+func bundle(ctx context.Context, c compiler, env rewriter, appDir, outDir string, entries []string) (*bundled, error) {
 	made := &bundled{
 		entries: map[string]string{}, files: map[string]string{}, imports: map[string]bool{},
 		compiled: map[string]string{}, resolved: map[string]map[string]bool{},
@@ -254,7 +253,7 @@ func bundle(ctx context.Context, c compiler, env viteenv.Env, appDir, outDir str
 // of the app each module's imports resolve to, and the modules it rewrote, as
 // compiled. With loads, esbuild compiles the files that c would, as c would
 // (see bundler), but for those it may rewrite.
-func appModules(ctx context.Context, c compiler, loads bool, env viteenv.Env, appDir string, entries []string, made *bundled) api.Plugin {
+func appModules(ctx context.Context, c compiler, loads bool, env rewriter, appDir string, entries []string, made *bundled) api.Plugin {
 	var mu sync.Mutex
 	return api.Plugin{Name: "app", Setup: func(b api.PluginBuild) {
 		resolve := compat.Resolver(b, appDir)

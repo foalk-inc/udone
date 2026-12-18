@@ -1046,7 +1046,7 @@ console.log(import.meta.env.MODE, import.meta.url, logo, hello);`,
 			require.NoError(t, err)
 			env, err := viteenv.New([]string{viteenv.Plugin}, app, "production")
 			require.NoError(t, err)
-			scripts, err := bundle(ctx, wasmtest.Helper(t).Production(), env, app, filepath.Join(app, "dist"), entries)
+			scripts, err := bundle(ctx, wasmtest.Helper(t).Production(), rewriter{env: env, app: os.DirFS(app)}, app, filepath.Join(app, "dist"), entries)
 			require.NoError(t, err)
 			require.NotEmpty(t, scripts.compiled, "the env rewrote a module")
 
@@ -1092,7 +1092,7 @@ console.log(Alpha, Bravo, Charlie, Delta, Echo, Foxtrot, Golf, Hotel, India, Jul
 			walked, err := importmap.WalkApp(ctx, c, app, entries)
 			require.NoError(t, err)
 
-			got, err := bundle(ctx, c, env, app, filepath.Join(app, "dist"), entries)
+			got, err := bundle(ctx, c, rewriter{env: env, app: os.DirFS(app)}, app, filepath.Join(app, "dist"), entries)
 
 			require.NoError(t, err)
 			assert.Equal(t, walked.Imports, got.imports)
@@ -1117,7 +1117,7 @@ func TestBundle_NamesUnused(t *testing.T) {
 	env, err := viteenv.New(nil, app, "production")
 	require.NoError(t, err)
 
-	got, err := bundle(ctx, wasmtest.Helper(t).Production(), env, app, filepath.Join(app, "dist"), entries)
+	got, err := bundle(ctx, wasmtest.Helper(t).Production(), rewriter{env: env, app: os.DirFS(app)}, app, filepath.Join(app, "dist"), entries)
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{"one": true, "two": true}, got.imports)

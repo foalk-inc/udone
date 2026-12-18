@@ -8,6 +8,7 @@ import (
 
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/viteenv"
+	"github.com/foalk-inc/udone/internal/viteglob"
 )
 
 // builtInPlugin is a plugin udone has, with what it lets an app do.
@@ -24,6 +25,7 @@ var builtIn = []builtInPlugin{
 	{SolidPlugin, "compile JSX with Solid's compiler (a runtime)"},
 	{tailwind.Plugin, "compile Tailwind CSS 4"},
 	{viteenv.Plugin, "read import.meta.env as Vite defines it: the VITE_ variables of .env files, MODE, DEV and PROD"},
+	{viteglob.Plugin, "read import.meta.glob as Vite defines it, eager: the modules, text (?raw) or URLs (?url) of the files a pattern matches"},
 }
 
 // builtInSince050 are the plugins of 0.4.0 whose work udone does with no

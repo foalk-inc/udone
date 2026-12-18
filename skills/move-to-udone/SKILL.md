@@ -39,6 +39,7 @@ Read these before changing anything, and list what each says:
 | `@tailwindcss/vite` | plugin `tailwind` |
 | `@deno/vite-plugin` | nothing: move `deno.json`'s `imports` into `package.json` (below) |
 | `import.meta.env` | plugin `vite-env`; only `VITE_` variables, as in Vite |
+| `import.meta.glob(…, { eager: true })` | plugin `vite-glob`, with `query: "?raw"`, `"?url"` or none; patterns from `./`, `../`, `/` or `@/`. A lazy glob (no `eager: true`) is not supported: make it eager, or stop and report it |
 | `define: { __X__: … }` | a `VITE_X` variable read as `import.meta.env.VITE_X`, set in the environment of `build` (CI) and `.env` files; or, for a value that never changes, an export of a module such as `src/config.ts` |
 | `server.proxy: { "/api": target }` or `{ target, changeOrigin }` | `"udone": { "proxy": { "/api": "http://127.0.0.1:8080" } }`; Vite's object form (`target`, `changeOrigin`, `ws`) can be pasted as it is. A value `"$NAME"` reads the origin from the environment, and leaves the prefix out while it is unset |
 | `server.proxy` with `rewrite`, or a target with a path | not supported: serve the backend at the same paths, or stop and report it |

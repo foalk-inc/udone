@@ -295,3 +295,40 @@ func runFor(tb testing.TB, s *sources, edit func()) (string, time.Duration) {
 		return "", 0
 	}
 }
+
+func TestSources_Run_Globbed(t *testing.T) {
+	tests := map[string]struct {
+		change func(t *testing.T, dir string)
+		want   string
+	}{
+		"a matched file changes": {
+			change: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "content", "posts", "a.md"), "# A, again\n") },
+			want:   "content/posts/a.md",
+		},
+		"a file comes that the glob matches": {
+			change: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "content", "posts", "b.md"), "# B\n") },
+			want:   "content/posts/b.md",
+		},
+		"a matched file goes": {
+			change: func(t *testing.T, dir string) {
+				require.NoError(t, os.Remove(filepath.Join(dir, "content", "posts", "a.md")))
+			},
+			want: "content/posts/a.md",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir := testApp(t)
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, "content", "posts"), 0o755))
+			write(t, filepath.Join(dir, "content", "posts", "a.md"), "# A\n")
+			// Polling only, so that the test does not wait on notifications.
+			s := &sources{dir: dir, fsys: os.DirFS(dir), log: slog.New(slog.DiscardHandler), modified: map[string]stamp{}, watched: map[string]bool{},
+				globs: func() []string { return []string{"content/posts/*.md"} }}
+			s.scan(nil)
+
+			got, _ := runFor(t, s, func() { tt.change(t, dir) })
+
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}

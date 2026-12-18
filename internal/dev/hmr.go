@@ -91,6 +91,7 @@ func quote(s string) string {
 // pages until ctx is done.
 func (s *server) watch(ctx context.Context) {
 	src := newSources(s.dir, s.app, s.log)
+	src.globs = s.globPatterns
 	defer func() {
 		if err := src.Close(); err != nil {
 			s.log.Debug("watch", "err", err) // not actionable: the server is stopping
@@ -109,6 +110,12 @@ func (s *server) watch(ctx context.Context) {
 				s.log.Info("hmr: reload", "id", "/"+name)
 				s.clients.send(ctx, message{Type: "reload"})
 			}
+			return
+		}
+		if src.globbed(name) && !strings.HasPrefix(name, "src/") {
+			// What a glob gives is written into the modules that call it.
+			s.log.Info("hmr: reload", "id", "/"+name)
+			s.clients.send(ctx, message{Type: "reload"})
 			return
 		}
 		m, code, read := s.change(ctx, name)
