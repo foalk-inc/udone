@@ -249,7 +249,7 @@ func (c *Client) fetchGit(ctx context.Context, cacheDir, dir string, p Package) 
 	if !cached && os.MkdirAll(filepath.Dir(file), 0o755) == nil {
 		keep(file, pack)
 	}
-	problems, err := ghpkg.Check(dir)
+	problems, _, err := ghpkg.Check(dir) // the advice is for the package's author
 	if err != nil {
 		return fmt.Errorf("%s: %w", p.ID, err)
 	}

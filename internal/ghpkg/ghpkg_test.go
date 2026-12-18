@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -551,23 +552,24 @@ func TestPrepare_Solid(t *testing.T) {
 
 func TestCheck(t *testing.T) {
 	tests := map[string]struct {
-		files map[string]string
-		want  []string
+		files      map[string]string
+		want       []string
+		wantAdvice []string
 	}{
 		"a good package": {
 			files: map[string]string{
-				"package.json":      `{"exports": {".": {"types": "./src/index.ts", "default": "./src/index.ts"}}, "peerDependencies": {"react": "*"}}`,
+				"package.json":      `{"exports": {".": {"types": "./src/index.ts", "default": "./src/index.ts"}}, "peerDependencies": {"react": "*"}, "sideEffects": false}`,
 				"src/index.ts":      "import { useState } from \"react\";\nimport \"./side\";\nexport { useState };\n",
 				"src/side.ts":       "",
 				"src/index.test.ts": "import { expect } from \"vitest\";\n",
 			},
 		},
 		"no exports": {
-			files: map[string]string{"package.json": `{}`},
+			files: map[string]string{"package.json": `{"sideEffects": false}`},
 			want:  []string{`package.json: no "exports"; name the modules the package offers, such as "exports": "./src/index.ts"`},
 		},
 		"commonjs": {
-			files: map[string]string{"package.json": `{"type": "commonjs", "exports": "./x.cjs"}`, "x.cjs": "module.exports = 1;\n"},
+			files: map[string]string{"package.json": `{"type": "commonjs", "exports": "./x.cjs", "sideEffects": false}`, "x.cjs": "module.exports = 1;\n"},
 			want: []string{
 				`package.json: "type": "commonjs"; a package is ES modules only`,
 				`exports: "./x.cjs" is CommonJS; a package is ES modules only`,
@@ -575,7 +577,7 @@ func TestCheck(t *testing.T) {
 			},
 		},
 		"order of conditions": {
-			files: map[string]string{"package.json": `{"exports": {"default": "./x.ts", "types": "./x.ts"}}`, "x.ts": ""},
+			files: map[string]string{"package.json": `{"exports": {"default": "./x.ts", "types": "./x.ts"}, "sideEffects": false}`, "x.ts": ""},
 			want: []string{
 				"exports[default]: default is not last, so the conditions after it are never picked",
 				"exports[types]: types is not first, so TypeScript may pick another condition",
@@ -583,7 +585,7 @@ func TestCheck(t *testing.T) {
 		},
 		"what an app resolves and a package does not": {
 			files: map[string]string{
-				"package.json": `{"exports": "./x.ts"}`,
+				"package.json": `{"exports": "./x.ts", "sideEffects": false}`,
 				"x.ts":         "import \"./x.css\";\nimport { a } from \"@/a\";\nimport { b } from \"/src/b\";\nimport c from \"lodash/get\";\nexport default [a, b, c];\n",
 			},
 			want: []string{
@@ -595,12 +597,47 @@ func TestCheck(t *testing.T) {
 		},
 		"relative import escaping package": {
 			files: map[string]string{
-				"package.json": `{"exports": "./src/x.ts"}`,
+				"package.json": `{"exports": "./src/x.ts", "sideEffects": false}`,
 				"src/x.ts":     "import { u } from \"../../shared/util\";\nexport default u;\n",
 			},
 			want: []string{
 				"src/x.ts: imports ../../shared/util, which escapes the package directory",
 			},
+		},
+		"relative imports resolve as Prepare compiles them": {
+			files: map[string]string{
+				"package.json":  `{"exports": "./x.ts", "sideEffects": false}`,
+				"x.ts":          "import \"./y.js\";\nimport \"./lib\";\nimport \"./data.json\";\nimport \"./missing\";\nimport \"./gone.js\";\n",
+				"y.ts":          "",
+				"lib/index.tsx": "",
+				"data.json":     "{}",
+			},
+			want: []string{
+				"x.ts: imports ./missing, which is not a file of the package",
+				"x.ts: imports ./gone.js, which is not a file of the package",
+			},
+		},
+		"advice for the author": {
+			files: map[string]string{
+				"package.json": `{"exports": {".": "./dist/x.js", "./y": "./dist/y.js", "./z": {"types": "./dist/z.d.ts", "import": {"default": "./dist/z.js"}}}, "files": ["dist"]}`,
+				"dist/x.js":    "",
+				"dist/y.js":    "",
+				"dist/y.d.ts":  "",
+				"dist/z.js":    "",
+				"dist/z.d.ts":  "",
+			},
+			wantAdvice: []string{
+				`package.json: no "sideEffects"; say false, or list the files that do something on import, so that apps leave out what they do not use`,
+				`package.json: "files" is not read; a git package ships every file committed under its directory`,
+				`exports[.]: "./dist/x.js" has no types; add a "types" condition before it, or a .d.ts beside it`,
+			},
+		},
+		"sideEffects of another shape": {
+			files: map[string]string{
+				"package.json": `{"exports": "./x.ts", "sideEffects": "yes"}`,
+				"x.ts":         "",
+			},
+			wantAdvice: []string{`package.json: "sideEffects" is neither true, false nor a list of files, so it is not read`},
 		},
 	}
 	for name, tt := range tests {
@@ -608,12 +645,47 @@ func TestCheck(t *testing.T) {
 			dir := t.TempDir()
 			write(t, dir, tt.files)
 
-			got, err := Check(dir)
+			got, advice, err := Check(dir)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.wantAdvice, advice)
 		})
 	}
+}
+
+func TestCommitted(t *testing.T) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git binary not found in PATH")
+	}
+	repo := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(gitBin, args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "--quiet")
+	write(t, repo, map[string]string{
+		"README.md":                "",
+		"packages/ui/package.json": "{}",
+		"packages/ui/src/a b.ts":   "",
+		"packages/ui/untracked.ts": "",
+	})
+	git("add", "README.md", "packages/ui/package.json", "packages/ui/src/a b.ts")
+	// A symbolic link and a submodule, in the index only.
+	blob := git("hash-object", "-w", "README.md")
+	git("update-index", "--add", "--cacheinfo", "120000,"+blob+",packages/ui/link")
+	git("update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("a", 40)+",packages/ui/sub")
+
+	got, err := Committed(t.Context(), filepath.Join(repo, "packages", "ui"))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"package.json", "src/a b.ts"}, got)
 }
 
 func write(tb testing.TB, dir string, files map[string]string) {

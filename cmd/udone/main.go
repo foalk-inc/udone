@@ -531,12 +531,24 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	isPkg := experiments.On(experiment.Packages) && declaresExports(content)
 	// A package's own shape first: what would keep an app from using it.
 	if cfg.command == "check" && isPkg {
-		problems, err := ghpkg.Check(appDir)
+		problems, advice, err := ghpkg.Check(appDir)
 		if err != nil {
 			return err
 		}
 		for _, p := range problems {
 			fmt.Println(p)
+		}
+		for _, a := range advice {
+			fmt.Fprintf(os.Stderr, "warning: %s\n", a)
+		}
+		if cfg.verbose {
+			shipped, err := ghpkg.Committed(ctx, appDir)
+			if err != nil {
+				return err
+			}
+			for _, f := range shipped {
+				fmt.Fprintf(os.Stderr, "ships %s\n", f)
+			}
 		}
 		if len(problems) > 0 {
 			return errReported
