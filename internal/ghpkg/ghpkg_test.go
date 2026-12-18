@@ -99,7 +99,7 @@ func TestSpec_Pick(t *testing.T) {
 			spec, err := ParseSpec("github.com/a/b", tt.declared)
 			require.NoError(t, err)
 
-			tag, ref, version, err := spec.Pick(tagRefs)
+			tag, ref, version, err := spec.Pick(tagRefs, "")
 
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)
@@ -142,9 +142,10 @@ func TestParseRefs(t *testing.T) {
 }
 
 func TestParseRefs_NotGit(t *testing.T) {
-	_, err := parseRefs([]byte("<!doctype html>"))
-
-	assert.ErrorContains(t, err, "not a git advertisement")
+	for _, body := range []string{"<!doctype html>", "0000"} {
+		_, err := parseRefs([]byte(body))
+		assert.ErrorContains(t, err, "not a git advertisement")
+	}
 }
 
 type packInput struct {
@@ -324,7 +325,7 @@ func TestSource_FetchPack(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, pack, gotRaw)
 
-	sum, _, err := Hash(gotSideband, wantSHA, commitSHA)
+	sum, _, err := Hash(gotSideband, wantSHA, commitSHA, "")
 	require.NoError(t, err)
 	assert.Regexp(t, `^h1:[A-Za-z0-9+/]{43}=$`, sum)
 
@@ -335,16 +336,16 @@ func TestSource_FetchPack(t *testing.T) {
 func TestHash(t *testing.T) {
 	files := map[string]string{"package.json": `{"name":"x"}`, "src/index.ts": "export const x = 1;\n"}
 	packAnnotated, wantAnn, commitAnn := buildRepoPack(t, files, true)
-	byTag, manifest, err := Hash(packAnnotated, wantAnn, commitAnn)
+	byTag, manifest, err := Hash(packAnnotated, wantAnn, commitAnn, "")
 	require.NoError(t, err)
 
 	packLight, wantLight, commitLight := buildRepoPack(t, files, false)
-	byCommit, _, err := Hash(packLight, wantLight, commitLight)
+	byCommit, _, err := Hash(packLight, wantLight, commitLight, "")
 	require.NoError(t, err)
 
 	files["src/index.ts"] = "export const x = 2;\n"
 	packChanged, wantCh, commitCh := buildRepoPack(t, files, true)
-	changed, _, err := Hash(packChanged, wantCh, commitCh)
+	changed, _, err := Hash(packChanged, wantCh, commitCh, "")
 	require.NoError(t, err)
 
 	assert.Equal(t, byTag, byCommit)
@@ -352,7 +353,7 @@ func TestHash(t *testing.T) {
 	assert.NotEqual(t, byTag, changed)
 	assert.Equal(t, `{"name":"x"}`, string(manifest))
 
-	_, _, err = Hash(packAnnotated, wantAnn, strings.Repeat("0", 40))
+	_, _, err = Hash(packAnnotated, wantAnn, strings.Repeat("0", 40), "")
 	assert.ErrorContains(t, err, "tag points to")
 }
 
@@ -377,7 +378,7 @@ func TestHash_Deltas(t *testing.T) {
 			{typ: objTree, data: treeData},
 			{typ: objCommit, data: commitData},
 		})
-		sum, manifest, err := Hash(pack, commitSHA, commitSHA)
+		sum, manifest, err := Hash(pack, commitSHA, commitSHA, "")
 		require.NoError(t, err)
 		assert.Regexp(t, `^h1:`, sum)
 		assert.Equal(t, target, manifest)
@@ -391,7 +392,7 @@ func TestHash_Deltas(t *testing.T) {
 			{typ: objTree, data: treeData},
 			{typ: objCommit, data: commitData},
 		})
-		sum, manifest, err := Hash(pack, commitSHA, commitSHA)
+		sum, manifest, err := Hash(pack, commitSHA, commitSHA, "")
 		require.NoError(t, err)
 		assert.Regexp(t, `^h1:`, sum)
 		assert.Equal(t, target, manifest)
@@ -427,7 +428,7 @@ func TestHash_UnsafePath(t *testing.T) {
 				{typ: objCommit, data: commitData},
 			})
 
-			_, _, err := Hash(pack, commitSHA, commitSHA)
+			_, _, err := Hash(pack, commitSHA, commitSHA, "")
 
 			assert.ErrorContains(t, err, "unsafe path")
 		})
@@ -453,7 +454,7 @@ func TestUnpack_SkipsSymlinksAndSubmodules(t *testing.T) {
 	})
 	dir := t.TempDir()
 
-	_, err := Unpack(pack, commitSHA, commitSHA, dir)
+	_, err := Unpack(pack, commitSHA, commitSHA, "", dir)
 
 	require.NoError(t, err)
 	entries, err := os.ReadDir(dir)
@@ -479,7 +480,7 @@ func TestHash_Limits(t *testing.T) {
 			pack, wantSHA, commitSHA := buildRepoPack(t, tt.files, false)
 			objs, err := parsePack(pack, defaultLimits)
 			require.NoError(t, err)
-			_, _, err = extractCommitFiles(objs, wantSHA, commitSHA, lim)
+			_, _, err = extractCommitFiles(objs, wantSHA, commitSHA, "", lim)
 
 			if tt.wantErr == "" {
 				assert.NoError(t, err)
@@ -592,6 +593,15 @@ func TestCheck(t *testing.T) {
 				"x.ts: imports lodash, which package.json's dependencies and peerDependencies do not declare",
 			},
 		},
+		"relative import escaping package": {
+			files: map[string]string{
+				"package.json": `{"exports": "./src/x.ts"}`,
+				"src/x.ts":     "import { u } from \"../../shared/util\";\nexport default u;\n",
+			},
+			want: []string{
+				"src/x.ts: imports ../../shared/util, which escapes the package directory",
+			},
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -663,4 +673,82 @@ func TestResolvePackEntries_RefDeltaDepthLimit(t *testing.T) {
 
 	_, err := resolvePackEntries(entries, map[int64]int{}, packLimits{file: 1024, unpacked: 1 << 20})
 	assert.ErrorContains(t, err, "delta depth exceeds")
+}
+
+func TestSpec_Pick_Subdir(t *testing.T) {
+	tags := map[string]TagRef{
+		"v2.0.0":                    {RefSHA: "croot", CommitSHA: "croot"},
+		"packages/ui/v1.0.0":        {RefSHA: "c100", CommitSHA: "c100"},
+		"packages/ui/v1.1.0":        {RefSHA: "t110", CommitSHA: "c110"},
+		"packages/ui/v1.2.0-rc.1":   {RefSHA: "crc", CommitSHA: "crc"},
+		"packages/other/v3.0.0":     {RefSHA: "coth", CommitSHA: "coth"},
+		"packages/ui/nested/v9.0.0": {RefSHA: "cnest", CommitSHA: "cnest"},
+	}
+	tests := map[string]struct {
+		declared    string
+		subdir      string
+		wantTag     string
+		wantVersion string
+		wantErr     string
+	}{
+		"range picks subdir tag only": {
+			declared: "git:^1.0.0", subdir: "packages/ui", wantTag: "packages/ui/v1.1.0", wantVersion: "1.1.0",
+		},
+		"exact tag maps to subdir prefix": {
+			declared: "git:v1.0.0", subdir: "packages/ui", wantTag: "packages/ui/v1.0.0", wantVersion: "1.0.0",
+		},
+		"root ignores subdir tags": {
+			declared: "git:^1.0.0", subdir: "", wantErr: "no tag in the range",
+		},
+		"missing subdir tag": {
+			declared: "git:v2.0.0", subdir: "packages/ui", wantErr: "no tag packages/ui/v2.0.0",
+		},
+		"range missing for subdir": {
+			declared: "git:^2.0.0", subdir: "packages/ui", wantErr: "no tag packages/ui/<version> in the range",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			spec, err := ParseSpec("github.com/acme/mono/packages/ui", tt.declared)
+			require.NoError(t, err)
+			tag, _, version, err := spec.Pick(tags, tt.subdir)
+			if tt.wantErr != "" {
+				assert.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantTag, tag)
+			assert.Equal(t, tt.wantVersion, version)
+		})
+	}
+}
+
+func TestHash_Subdir(t *testing.T) {
+	pack, wantSHA, commitSHA := buildRepoPack(t, map[string]string{
+		"README.md":                "# monorepo root\n",
+		"packages/ui/package.json": `{"name":"github.com/acme/mono/packages/ui","version":"1.0.0"}`,
+		"packages/ui/src/index.ts": "export const ui = 1;\n",
+		"packages/other/index.ts":  "export const other = 2;\n",
+	}, false)
+
+	sum, manifest, err := Hash(pack, wantSHA, commitSHA, "packages/ui")
+	require.NoError(t, err)
+	assert.Contains(t, string(manifest), `"github.com/acme/mono/packages/ui"`)
+
+	outDir := filepath.Join(t.TempDir(), "ui")
+	unpackedSum, err := Unpack(pack, wantSHA, commitSHA, "packages/ui", outDir)
+	require.NoError(t, err)
+	assert.Equal(t, sum, unpackedSum)
+
+	assert.Equal(t, "export const ui = 1;\n", readFile(t, outDir, "src/index.ts"))
+	_, err = os.Stat(filepath.Join(outDir, "README.md"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	_, err = os.Stat(filepath.Join(outDir, "packages"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+
+	_, _, err = Hash(pack, wantSHA, commitSHA, "packages/missing")
+	assert.ErrorContains(t, err, `subdirectory "packages/missing" not found`)
+
+	_, _, err = Hash(pack, wantSHA, commitSHA, "../etc")
+	assert.ErrorContains(t, err, `unsafe subdir`)
 }

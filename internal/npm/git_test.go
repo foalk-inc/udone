@@ -12,7 +12,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,53 +125,7 @@ func TestClient_Resolve_GitFrozenWithStaleNPM(t *testing.T) {
 
 func testSingleFilePack(tb testing.TB, filename, content string) (pack []byte, commitSHA string) {
 	tb.Helper()
-	hashObj := func(typ string, data []byte) string {
-		h := sha1.New()
-		h.Write([]byte(typ + " " + strconv.Itoa(len(data)) + "\x00"))
-		h.Write(data)
-		return hex.EncodeToString(h.Sum(nil))
-	}
-	blob := []byte(content)
-	blobSHA, err := hex.DecodeString(hashObj("blob", blob))
-	require.NoError(tb, err)
-
-	var tree bytes.Buffer
-	tree.WriteString("100644 " + filename + "\x00")
-	tree.Write(blobSHA)
-	treeBytes := tree.Bytes()
-
-	commit := []byte("tree " + hashObj("tree", treeBytes) + "\nauthor A <a@example.com> 0 +0000\ncommitter A <a@example.com> 0 +0000\n\ninit\n")
-	commitSHA = hashObj("commit", commit)
-
-	type entry struct {
-		typ  uint8
-		data []byte
-	}
-	entries := []entry{{3, blob}, {2, treeBytes}, {1, commit}}
-	var buf bytes.Buffer
-	buf.WriteString("PACK")
-	var hdr [8]byte
-	binary.BigEndian.PutUint32(hdr[0:4], 2)
-	binary.BigEndian.PutUint32(hdr[4:8], uint32(len(entries)))
-	buf.Write(hdr[:])
-	for _, e := range entries {
-		sz := len(e.data)
-		b := byte((e.typ << 4) | uint8(sz&0x0f))
-		sz >>= 4
-		for sz > 0 {
-			buf.WriteByte(b | 0x80)
-			b = byte(sz & 0x7f)
-			sz >>= 7
-		}
-		buf.WriteByte(b)
-		zw := zlib.NewWriter(&buf)
-		_, err := zw.Write(e.data)
-		require.NoError(tb, err)
-		require.NoError(tb, zw.Close())
-	}
-	sum := sha1.Sum(buf.Bytes())
-	buf.Write(sum[:])
-	return buf.Bytes(), commitSHA
+	return testMultiFilePack(tb, map[string]string{filename: content})
 }
 
 func TestClient_Resolve_GitRejectsAliasAndNameMismatch(t *testing.T) {
@@ -231,4 +188,179 @@ func TestClient_Fetch_PathConflict(t *testing.T) {
 	})
 
 	assert.ErrorContains(t, err, "package path conflict")
+}
+
+func testMultiFilePack(tb testing.TB, files map[string]string) (pack []byte, commitSHA string) {
+	tb.Helper()
+	type treeItem struct {
+		mode string
+		name string
+		sha  string
+	}
+	type dirNode struct {
+		subdirs map[string]*dirNode
+		files   map[string][]byte
+	}
+	root := &dirNode{subdirs: map[string]*dirNode{}, files: map[string][]byte{}}
+	for p, content := range files {
+		parts := strings.Split(p, "/")
+		cur := root
+		for _, seg := range parts[:len(parts)-1] {
+			if cur.subdirs[seg] == nil {
+				cur.subdirs[seg] = &dirNode{subdirs: map[string]*dirNode{}, files: map[string][]byte{}}
+			}
+			cur = cur.subdirs[seg]
+		}
+		cur.files[parts[len(parts)-1]] = []byte(content)
+	}
+
+	type rawObj struct {
+		typ  uint8
+		data []byte
+	}
+	var objs []rawObj
+	hashObj := func(typ uint8, data []byte) string {
+		names := map[uint8]string{1: "commit", 2: "tree", 3: "blob"}
+		h := sha1.New()
+		h.Write([]byte(names[typ] + " " + fmt.Sprintf("%d", len(data)) + "\x00"))
+		h.Write(data)
+		return hex.EncodeToString(h.Sum(nil))
+	}
+	var buildTree func(n *dirNode) string
+	buildTree = func(n *dirNode) string {
+		var items []treeItem
+		for name, content := range n.files {
+			objs = append(objs, rawObj{typ: 3, data: content})
+			items = append(items, treeItem{mode: "100644", name: name, sha: hashObj(3, content)})
+		}
+		for name, sub := range n.subdirs {
+			items = append(items, treeItem{mode: "40000", name: name, sha: buildTree(sub)})
+		}
+		slices.SortFunc(items, func(a, b treeItem) int {
+			ka, kb := a.name, b.name
+			if a.mode == "40000" {
+				ka += "/"
+			}
+			if b.mode == "40000" {
+				kb += "/"
+			}
+			return strings.Compare(ka, kb)
+		})
+		var buf bytes.Buffer
+		for _, it := range items {
+			buf.WriteString(it.mode + " " + it.name)
+			buf.WriteByte(0)
+			raw, err := hex.DecodeString(it.sha)
+			require.NoError(tb, err)
+			buf.Write(raw)
+		}
+		data := buf.Bytes()
+		objs = append(objs, rawObj{typ: 2, data: data})
+		return hashObj(2, data)
+	}
+	treeSHA := buildTree(root)
+	commitData := []byte("tree " + treeSHA + "\nauthor A <a@example.com> 0 +0000\ncommitter A <a@example.com> 0 +0000\n\ninit\n")
+	commitSHA = hashObj(1, commitData)
+	objs = append(objs, rawObj{typ: 1, data: commitData})
+
+	var buf bytes.Buffer
+	buf.WriteString("PACK")
+	var hdr [8]byte
+	binary.BigEndian.PutUint32(hdr[0:4], 2)
+	binary.BigEndian.PutUint32(hdr[4:8], uint32(len(objs)))
+	buf.Write(hdr[:])
+	for _, o := range objs {
+		sz := len(o.data)
+		b := (o.typ << 4) | byte(sz&0x0f)
+		sz >>= 4
+		for sz > 0 {
+			buf.WriteByte(b | 0x80)
+			b = byte(sz & 0x7f)
+			sz >>= 7
+		}
+		buf.WriteByte(b)
+		zw := zlib.NewWriter(&buf)
+		_, err := zw.Write(o.data)
+		require.NoError(tb, err)
+		require.NoError(tb, zw.Close())
+	}
+	sum := sha1.Sum(buf.Bytes())
+	buf.Write(sum[:])
+	return buf.Bytes(), commitSHA
+}
+
+func TestClient_ResolveAndFetch_GitMonorepoSubdirs(t *testing.T) {
+	pack, commit := testMultiFilePack(t, map[string]string{
+		"packages/a/package.json": `{"name":"github.com/acme/mono/packages/a","version":"1.0.0","exports":"./index.js"}`,
+		"packages/a/index.js":     "export const a = 1;\n",
+		"packages/b/package.json": `{"name":"github.com/acme/mono/packages/b","version":"2.0.0","exports":"./index.js"}`,
+		"packages/b/index.js":     "export const b = 2;\n",
+	})
+	pkt := func(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/acme/mono.git/info/refs":
+			w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+			body := pkt("# service=git-upload-pack\n") + "0000" +
+				pkt(commit+" refs/tags/packages/a/v1.0.0\n") +
+				pkt(commit+" refs/tags/packages/b/v2.0.0\n") + "0000"
+			if _, err := w.Write([]byte(body)); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
+		case "/acme/mono.git/git-upload-pack":
+			var resp bytes.Buffer
+			resp.WriteString(pkt("NAK\n"))
+			resp.WriteString(pkt("\x01" + string(pack)))
+			resp.WriteString("0000")
+			if _, err := w.Write(resp.Bytes()); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	client := NewClient(Registries{}, &fakeResolver{err: errors.New("asked the resolver")}, 0, "", slog.New(slog.DiscardHandler))
+	client.EnableGit(ghpkg.NewSource(map[string]string{"github.com": srv.URL}, srv.Client()))
+
+	reqs := []string{
+		"github.com/acme/mono/packages/a@git:^1.0.0",
+		"github.com/acme/mono/packages/b@git:^2.0.0",
+	}
+	pkgs, lock, err := client.Resolve(ctx, reqs, nil, false)
+	require.NoError(t, err)
+	require.Len(t, pkgs, 2)
+	assert.Equal(t, "packages/a", pkgs[0].Git.Subdir)
+	assert.Equal(t, "packages/b", pkgs[1].Git.Subdir)
+	assert.Contains(t, string(lock), `"subdir": "packages/a"`)
+	assert.Contains(t, string(lock), `"subdir": "packages/b"`)
+
+	// Frozen resolve succeeds from lock without hitting network.
+	frozenPkgs, _, err := client.Resolve(ctx, reqs, lock, true)
+	require.NoError(t, err)
+	assert.Equal(t, pkgs, frozenPkgs)
+
+	// Fetch unpacks both sibling packages cleanly into pkgDir.
+	cacheDir := t.TempDir()
+	pkgDir := filepath.Join(t.TempDir(), "pkgs")
+	require.NoError(t, client.Fetch(ctx, cacheDir, pkgDir, frozenPkgs))
+
+	gotA, err := os.ReadFile(filepath.Join(pkgDir, "github.com", "acme", "mono", "packages", "a", "index.js"))
+	require.NoError(t, err)
+	assert.Equal(t, "export const a = 1;\n", string(gotA))
+
+	gotB, err := os.ReadFile(filepath.Join(pkgDir, "github.com", "acme", "mono", "packages", "b", "index.js"))
+	require.NoError(t, err)
+	assert.Equal(t, "export const b = 2;\n", string(gotB))
+
+	// Tampering with subdir in js.lock fails hash check on fetch.
+	tampered := bytes.ReplaceAll(lock, []byte(`"subdir": "packages/a"`), []byte(`"subdir": "packages/b"`))
+	tamperedPkgs, _, err := client.Resolve(ctx, reqs, tampered, true)
+	require.NoError(t, err)
+	err = client.Fetch(ctx, t.TempDir(), filepath.Join(t.TempDir(), "tampered"), tamperedPkgs)
+	assert.ErrorContains(t, err, "are not those js.lock recorded")
 }

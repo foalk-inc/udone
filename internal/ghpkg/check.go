@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -131,7 +132,12 @@ func checkModule(rel string, source []byte, declared func(spec string) bool, rep
 			report("%s: imports %s; a module imports no style sheet: name it in \"exports\" and let the app load it", rel, spec)
 		case strings.HasPrefix(spec, "@/"), strings.HasPrefix(spec, "/"):
 			report("%s: imports %s, which resolves only in an app; import it by a relative path", rel, spec)
-		case strings.HasPrefix(spec, "."), strings.HasPrefix(spec, "node:"):
+		case strings.HasPrefix(spec, "."):
+			joined := path.Join(path.Dir(rel), spec)
+			if joined == ".." || strings.HasPrefix(joined, "../") {
+				report("%s: imports %s, which escapes the package directory", rel, spec)
+			}
+		case strings.HasPrefix(spec, "node:"):
 		case !declared(spec):
 			report("%s: imports %s, which package.json's dependencies and peerDependencies do not declare", rel, packageName(spec))
 		}

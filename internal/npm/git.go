@@ -28,6 +28,7 @@ import (
 type gitEntry struct {
 	Version string `json:"version"`
 	Repo    string `json:"repo"` // the git URL the tags were listed and packfiles fetched from
+	Subdir  string `json:"subdir,omitempty"`
 	Tag     string `json:"tag"`
 	Commit  string `json:"commit"`
 	// Ref is the advertised ref SHA when it differs from Commit (an annotated
@@ -133,7 +134,7 @@ func (c *Client) resolveGit(ctx context.Context, reqs []string, locked map[strin
 		var p Package
 		p.ID, p.Name, p.Version = name+"@"+entry.Version, name, entry.Version
 		p.Dist.Integrity = entry.Hash
-		p.Git = &GitDist{Repo: entry.Repo, Commit: entry.Commit, Ref: entry.Ref}
+		p.Git = &GitDist{Repo: entry.Repo, Subdir: entry.Subdir, Commit: entry.Commit, Ref: entry.Ref}
 		packages = append(packages, p)
 		for _, dep := range slices.Sorted(maps.Keys(entry.Dependencies)) {
 			if ghpkg.IsSpec(entry.Dependencies[dep]) {
@@ -152,13 +153,11 @@ func (c *Client) lockGit(ctx context.Context, name, text string, tags map[string
 	if err != nil {
 		return gitEntry{}, err
 	}
-	repo := c.git.RepoURL(spec)
-	if tags[repo] == nil {
-		if tags[repo], err = c.git.Tags(ctx, repo); err != nil {
-			return gitEntry{}, err
-		}
+	repo, subdir, repoTags, err := c.git.Discover(ctx, spec, tags)
+	if err != nil {
+		return gitEntry{}, err
 	}
-	tag, ref, version, err := spec.Pick(tags[repo])
+	tag, ref, version, err := spec.Pick(repoTags, subdir)
 	if err != nil {
 		return gitEntry{}, err
 	}
@@ -166,7 +165,7 @@ func (c *Client) lockGit(ctx context.Context, name, text string, tags map[string
 	if err != nil {
 		return gitEntry{}, err
 	}
-	sum, manifest, err := ghpkg.Hash(pack, ref.RefSHA, ref.CommitSHA)
+	sum, manifest, err := ghpkg.Hash(pack, ref.RefSHA, ref.CommitSHA, subdir)
 	if err != nil {
 		return gitEntry{}, fmt.Errorf("%s: %w", spec.CanonicalName(), err)
 	}
@@ -190,7 +189,7 @@ func (c *Client) lockGit(ctx context.Context, name, text string, tags map[string
 		entryRef = ref.RefSHA
 	}
 	return gitEntry{
-		Version: version, Repo: repo, Tag: tag, Commit: ref.CommitSHA, Ref: entryRef, Hash: sum,
+		Version: version, Repo: repo, Subdir: subdir, Tag: tag, Commit: ref.CommitSHA, Ref: entryRef, Hash: sum,
 		Dependencies: m.Dependencies,
 	}, nil
 }
@@ -237,7 +236,7 @@ func (c *Client) fetchGit(ctx context.Context, cacheDir, dir string, p Package) 
 			}
 		}
 	}
-	sum, err := ghpkg.Unpack(pack, wantSHA, p.Git.Commit, dir)
+	sum, err := ghpkg.Unpack(pack, wantSHA, p.Git.Commit, p.Git.Subdir, dir)
 	if err != nil {
 		return fmt.Errorf("%s: %w", p.ID, err)
 	}

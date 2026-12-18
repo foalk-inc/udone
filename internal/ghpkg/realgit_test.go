@@ -142,7 +142,7 @@ func TestSource_RealGit_TagsAndDeltas(t *testing.T) {
 			assert.Equal(t, TagRef{RefSHA: v110TagObj, CommitSHA: v110Commit}, tags["v1.1.0"])
 			assert.NotEqual(t, v110TagObj, v110Commit)
 
-			tag, ref, version, err := spec.Pick(tags)
+			tag, ref, version, err := spec.Pick(tags, "")
 			require.NoError(t, err)
 			assert.Equal(t, "v1.1.0", tag)
 			assert.Equal(t, "1.1.0", version)
@@ -150,12 +150,12 @@ func TestSource_RealGit_TagsAndDeltas(t *testing.T) {
 			pack, err := src.FetchPack(ctx, repoURL, ref.RefSHA)
 			require.NoError(t, err)
 
-			sum, manifest, err := Hash(pack, ref.RefSHA, ref.CommitSHA)
+			sum, manifest, err := Hash(pack, ref.RefSHA, ref.CommitSHA, "")
 			require.NoError(t, err)
 			assert.Contains(t, string(manifest), `"version":"1.1.0"`)
 
 			outDir := filepath.Join(t.TempDir(), "unpacked")
-			unpackedSum, err := Unpack(pack, ref.RefSHA, ref.CommitSHA, outDir)
+			unpackedSum, err := Unpack(pack, ref.RefSHA, ref.CommitSHA, "", outDir)
 			require.NoError(t, err)
 			assert.Equal(t, sum, unpackedSum)
 
@@ -170,7 +170,7 @@ func TestSource_RealGit_TagsAndDeltas(t *testing.T) {
 			// Also verify lightweight tag fetch works with depth=1.
 			lightPack, err := src.FetchPack(ctx, repoURL, v100Commit)
 			require.NoError(t, err)
-			_, lightManifest, err := Hash(lightPack, v100Commit, v100Commit)
+			_, lightManifest, err := Hash(lightPack, v100Commit, v100Commit, "")
 			require.NoError(t, err)
 			assert.Contains(t, string(lightManifest), `"version":"1.0.0"`)
 		})
@@ -211,7 +211,7 @@ func TestSource_RealGit_SkipsSymlinksAndSubmodules(t *testing.T) {
 	require.NoError(t, err)
 
 	outDir := filepath.Join(t.TempDir(), "unpacked")
-	_, err = Unpack(pack, commitSHA, commitSHA, outDir)
+	_, err = Unpack(pack, commitSHA, commitSHA, "", outDir)
 	require.NoError(t, err)
 
 	_, err = os.Stat(filepath.Join(outDir, "src", "index.ts"))
@@ -270,7 +270,7 @@ func TestSource_RealGit_Redirect(t *testing.T) {
 
 			pack, err := src.FetchPack(ctx, repoURL, commitSHA)
 			require.NoError(t, err)
-			_, manifest, err := Hash(pack, commitSHA, commitSHA)
+			_, manifest, err := Hash(pack, commitSHA, commitSHA, "")
 			require.NoError(t, err)
 			assert.Contains(t, string(manifest), `"name":"github.com/new/greet"`)
 		})
@@ -343,4 +343,188 @@ func TestSource_RedirectSecurity(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "too many redirects")
 	})
+}
+
+func TestSource_RealGit_MonorepoSubdir(t *testing.T) {
+	tests := map[string]struct {
+		host     string
+		repoPath string
+	}{
+		"github monorepo": {
+			host:     "github.com",
+			repoPath: "acme/mono",
+		},
+		"nested gitlab monorepo": {
+			host:     "gitlab.com",
+			repoPath: "org/team/mono",
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			uiName := tc.host + "/" + tc.repoPath + "/packages/ui"
+			utilName := tc.host + "/" + tc.repoPath + "/packages/util"
+
+			var uiCommit, uiTagObj string
+			createBareGitRepo(t, root, tc.repoPath, func(workDir string, git func(string, ...string) string) {
+				writeTestFile(t, filepath.Join(workDir, "README.md"), "# mono\n")
+				writeTestFile(t, filepath.Join(workDir, "packages/ui/package.json"),
+					`{"name":"`+uiName+`","version":"1.0.0","type":"module","exports":"./src/index.ts"}`)
+				writeTestFile(t, filepath.Join(workDir, "packages/ui/src/index.ts"), "export const ui = '1.0.0';\n")
+				writeTestFile(t, filepath.Join(workDir, "packages/util/package.json"),
+					`{"name":"`+utilName+`","version":"2.0.0","type":"module","exports":"./src/index.ts"}`)
+				writeTestFile(t, filepath.Join(workDir, "packages/util/src/index.ts"), "export const util = '2.0.0';\n")
+				git(workDir, "add", "-A")
+				git(workDir, "commit", "-m", "initial")
+				git(workDir, "tag", "packages/ui/v1.0.0")
+				git(workDir, "tag", "packages/util/v2.0.0")
+				git(workDir, "tag", "v9.0.0")
+
+				writeTestFile(t, filepath.Join(workDir, "packages/ui/package.json"),
+					`{"name":"`+uiName+`","version":"1.1.0","type":"module","exports":"./src/index.ts"}`)
+				writeTestFile(t, filepath.Join(workDir, "packages/ui/src/index.ts"), "export const ui = '1.1.0';\n")
+				git(workDir, "add", "-A")
+				git(workDir, "commit", "-m", "ui v1.1.0")
+				git(workDir, "tag", "-a", "packages/ui/v1.1.0", "-m", "ui 1.1.0")
+				uiCommit = git(workDir, "rev-parse", "HEAD")
+				uiTagObj = git(workDir, "rev-parse", "refs/tags/packages/ui/v1.1.0")
+			})
+
+			srv := startGitHTTPServer(t, root)
+			src := NewSource(map[string]string{tc.host: srv.URL}, srv.Client())
+			cache := map[string]map[string]TagRef{}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+
+			uiSpec, err := ParseSpec(uiName, "git:^1.0.0")
+			require.NoError(t, err)
+			repoURL, subdir, tags, err := src.Discover(ctx, uiSpec, cache)
+			require.NoError(t, err)
+			assert.Equal(t, "packages/ui", subdir)
+			assert.Equal(t, TagRef{RefSHA: uiTagObj, CommitSHA: uiCommit}, tags["packages/ui/v1.1.0"])
+
+			tag, ref, version, err := uiSpec.Pick(tags, subdir)
+			require.NoError(t, err)
+			assert.Equal(t, "packages/ui/v1.1.0", tag)
+			assert.Equal(t, "1.1.0", version)
+
+			pack, err := src.FetchPack(ctx, repoURL, ref.RefSHA)
+			require.NoError(t, err)
+			sum, manifest, err := Hash(pack, ref.RefSHA, ref.CommitSHA, subdir)
+			require.NoError(t, err)
+			assert.Contains(t, string(manifest), uiName)
+
+			outDir := filepath.Join(t.TempDir(), "ui")
+			unpackedSum, err := Unpack(pack, ref.RefSHA, ref.CommitSHA, subdir, outDir)
+			require.NoError(t, err)
+			assert.Equal(t, sum, unpackedSum)
+
+			dirSum, err := dirhash.HashDir(outDir, "", dirhash.Hash1)
+			require.NoError(t, err)
+			assert.Equal(t, dirSum, unpackedSum)
+
+			_, err = os.Stat(filepath.Join(outDir, "README.md"))
+			assert.ErrorIs(t, err, os.ErrNotExist)
+			_, err = os.Stat(filepath.Join(outDir, "packages"))
+			assert.ErrorIs(t, err, os.ErrNotExist)
+
+			// Sibling package reuses the cached tag map without listing the tags again.
+			utilSpec, err := ParseSpec(utilName, "git:^2.0.0")
+			require.NoError(t, err)
+			utilURL, utilSubdir, utilTags, err := src.Discover(ctx, utilSpec, cache)
+			require.NoError(t, err)
+			assert.Equal(t, repoURL, utilURL)
+			assert.Equal(t, "packages/util", utilSubdir)
+			utilTag, _, utilVer, err := utilSpec.Pick(utilTags, utilSubdir)
+			require.NoError(t, err)
+			assert.Equal(t, "packages/util/v2.0.0", utilTag)
+			assert.Equal(t, "2.0.0", utilVer)
+		})
+	}
+}
+
+func TestSource_Discover_Errors(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	validRefs := pkt("# service=git-upload-pack\n") + "0000" + pkt(sha+" refs/tags/packages/ui/v1.0.0\n") + "0000"
+
+	tests := map[string]struct {
+		handler    func(hits *[]string) http.HandlerFunc
+		wantSub    string
+		wantProbes int
+		wantErr    string
+	}{
+		"404 on all prefixes returns longest-path error": {
+			handler: func(hits *[]string) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					*hits = append(*hits, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			},
+			wantProbes: 4,
+			wantErr:    "/acme/mono/packages/ui.git/info/refs",
+		},
+		"HTML 200 falls through to parent repo": {
+			handler: func(hits *[]string) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					*hits = append(*hits, r.URL.Path)
+					if r.URL.Path == "/acme/mono.git/info/refs" {
+						_, err := w.Write([]byte(validRefs))
+						assert.NoError(t, err)
+						return
+					}
+					_, err := w.Write([]byte("<!doctype html><html></html>"))
+					assert.NoError(t, err)
+				}
+			},
+			wantSub:    "packages/ui",
+			wantProbes: 3,
+		},
+		"500 fails fast without probing parent": {
+			handler: func(hits *[]string) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					*hits = append(*hits, r.URL.Path)
+					http.Error(w, "boom", http.StatusInternalServerError)
+				}
+			},
+			wantProbes: 1,
+			wantErr:    "500 Internal Server Error",
+		},
+		"429 fails fast without probing parent": {
+			handler: func(hits *[]string) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					*hits = append(*hits, r.URL.Path)
+					http.Error(w, "slow down", http.StatusTooManyRequests)
+				}
+			},
+			wantProbes: 1,
+			wantErr:    "429 Too Many Requests",
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			var hits []string
+			srv := httptest.NewServer(tc.handler(&hits))
+			defer srv.Close()
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			src := NewSource(map[string]string{"github.com": srv.URL}, srv.Client())
+			spec, err := ParseSpec("github.com/acme/mono/packages/ui", "git:^1.0.0")
+			require.NoError(t, err)
+
+			_, sub, _, err := src.Discover(ctx, spec, nil)
+			assert.Len(t, hits, tc.wantProbes)
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantSub, sub)
+		})
+	}
 }
