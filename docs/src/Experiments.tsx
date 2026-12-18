@@ -122,7 +122,8 @@ export default function Experiments() {
         <span data-since="0.6.0">
           A private repository works with no setup in udone: with a <code>~/.netrc</code>{" "}
           (<code>_netrc</code> on Windows, or the file <code>NETRC</code> names), its{" "}
-          <code>machine</code> entry for the host is sent over HTTPS, and when the host still
+          <code>machine</code> entry for the host is sent over HTTPS (as in Go, a{" "}
+          <code>default</code> entry is not, since a dependency can name any host), and when the host still
           answers 401, 403 or 404, udone asks your <code>git</code> instead, so its SSH keys,{" "}
           <code>insteadOf</code> rules and credential helpers (Git Credential Manager, the
           macOS Keychain, <code>gh auth</code>) reach it. That git never prompts, and udone
