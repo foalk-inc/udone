@@ -48,7 +48,7 @@ func (m *mapping) forTests(ctx context.Context, t *Tests) error {
 	if err := m.fetcher.Fetch(ctx, m.cacheDir, m.pkgDir, m.packages); err != nil {
 		return err
 	}
-	made, skipped, err := importmap.MakeTests(ctx, m.c, m.appDir, m.pkgDir, m.packages, m.declared.Udone.Plugins, t.Files)
+	made, skipped, err := importmap.MakeTests(ctx, m.c, m.appDir, m.pkgDir, m.packages, m.declared.JSR(), m.declared.Udone.Plugins, t.Files)
 	if err != nil {
 		return err
 	}

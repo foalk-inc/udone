@@ -53,6 +53,13 @@ const handled: readonly Handled[] = [
   },
   { name: "@types packages", body: "Never loaded by the page: a browser has no use for types." },
   {
+    name:
+      'JSR packages, declared as "@scope/name": "jsr:^1.0.0" or "@scope/name": "npm:@jsr/scope__name@^1.0.0"',
+    body:
+      "Resolved and fetched from JSR's npm registry, npm.jsr.io, where @scope/name is @jsr/scope__name, as JavaScript with its types. Your app imports it by its own name, which js.importmap.json keeps; dev serves its files from the cache, since CDNs do not have them.",
+    since: "0.6.0",
+  },
+  {
     name: "CommonJS packages (commonjs plugin)",
     body: "A loader in the page runs them as published.",
   },

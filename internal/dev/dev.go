@@ -22,6 +22,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/foalk-inc/udone/internal/compat"
+	"github.com/foalk-inc/udone/internal/hot"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/npm"
 	"github.com/foalk-inc/udone/internal/reach"
@@ -481,7 +482,7 @@ func (s *server) page(prefix string) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "no-cache")
 		tag := head
 		if s.refresh {
-			tag += "<script>" + refreshJS + "</script>"
+			tag += "<script>" + hot.Refresh + "</script>"
 		}
 		tag += `<script type="module" src="/@udone/client"></script>`
 		_, _ = io.WriteString(w, strings.Replace(string(page), "<!-- importmap -->", tag, 1)) // not actionable: the page has gone
@@ -591,7 +592,7 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	}
 	s.note(name, code)
 	if s.tests == nil { // a test is not hot
-		code = withHotContext("/"+name, code)
+		code = hot.WithContext("/@udone/client", "/"+name, code)
 	} else {
 		var err error
 		if code, err = wrapWorkerPrelude(code, r.URL.Query()); err != nil {
@@ -701,7 +702,7 @@ func (s *server) module(name, code string) (string, error) {
 
 func (s *server) env() (viteenv.Env, error) {
 	var stamps [4]envStamp
-	for i, name := range []string{".env", ".env.local", ".env.development", ".env.development.local"} {
+	for i, name := range viteenv.Files("development") {
 		if info, err := fs.Stat(s.app, name); err == nil && !info.IsDir() {
 			stamps[i] = envStamp{exists: true, mod: info.ModTime(), size: info.Size()}
 		}

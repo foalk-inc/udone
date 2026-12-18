@@ -119,7 +119,7 @@ func TestMake_Slow(t *testing.T) {
 			maps.Copy(files, tt.more)
 			app := apptest.App(t, files)
 
-			made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil)
+			made, err := importmap.Make(ctx, wasmtest.Helper(t), wasmtest.Helper(t).Production(), app, tree, packages, nil, nil)
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, made.Slow)

@@ -75,18 +75,28 @@ func TestRun_AlreadyThatBinary(t *testing.T) {
 	assert.False(t, replaced)
 }
 
-// What a previous upgrade left, on Windows, goes at the next.
-func TestRun_RemovesTheOldBinary(t *testing.T) {
+// What earlier upgrades moved aside, on Windows, goes at the next, as far as
+// it can: one still running cannot go, and stops nothing.
+func TestRun_RemovesTheOldBinaries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	exe := installed(t, "new")
-	require.NoError(t, os.WriteFile(exe+".old", []byte("old"), 0o755))
-	url := release(t, map[string]string{"SHA256SUMS": sums("udone-x", "new")})
+	exe := installed(t, "old")
+	require.NoError(t, os.WriteFile(exe+".old", []byte("0.5.0's name"), 0o755))
+	require.NoError(t, os.WriteFile(exe+".123.old", []byte("aside"), 0o755))
+	// A directory with a file in it cannot be removed, as a running program
+	// cannot on Windows.
+	require.NoError(t, os.MkdirAll(filepath.Join(exe+".7.old", "in"), 0o755))
+	require.NoError(t, os.WriteFile(exe+"ls.old", []byte("another binary's"), 0o755))
+	url := release(t, map[string]string{"SHA256SUMS": sums("udone-x", "new"), "udone-x": "new"})
 
-	_, err := upgrade.Run(ctx, upgrade.Options{Release: url, Asset: "udone-x", Executable: exe})
+	replaced, err := upgrade.Run(ctx, upgrade.Options{Release: url, Asset: "udone-x", Executable: exe})
 
 	require.NoError(t, err)
+	assert.True(t, replaced)
 	assert.NoFileExists(t, exe+".old")
+	assert.NoFileExists(t, exe+".123.old")
+	assert.DirExists(t, exe+".7.old")
+	assert.FileExists(t, exe+"ls.old")
 }
 
 func TestRun_Refused(t *testing.T) {

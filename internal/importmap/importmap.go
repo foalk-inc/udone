@@ -269,20 +269,24 @@ func (r *Map) Style(specifier string) (file, integrity string, ok bool) {
 // production walk also sets process.env.NODE_ENV to "production", so that a
 // CommonJS package that picks its file by it reaches only the production one.
 //
+// jsr maps the name the app imports each JSR package by to the name of its
+// package in the tree, as npm.Manifest.JSR gives them: the record keeps the
+// name the app imports.
+//
 // A CommonJS package is an error unless plugins has CommonJSPlugin. With it,
 // the record also holds what the loader needs to run the CommonJS files.
-func Make(ctx context.Context, development, production compiler, appDir, pkgDir string, packages []npm.Package, plugins []string) (*Record, error) {
+func Make(ctx context.Context, development, production compiler, appDir, pkgDir string, packages []npm.Package, jsr map[string]string, plugins []string) (*Record, error) {
 	appDir, pkgDir = compat.Real(appDir), compat.Real(pkgDir)
 	for _, plugin := range plugins {
 		if !slices.ContainsFunc(builtIn, func(p builtInPlugin) bool { return p.name == plugin }) {
 			return nil, unknownPlugin(plugin)
 		}
 	}
-	developed, err := makeMap(ctx, development, appDir, pkgDir, packages, plugins, nil, false, nil)
+	developed, err := makeMap(ctx, development, appDir, pkgDir, packages, jsr, plugins, nil, false, nil)
 	if err != nil {
 		return nil, err
 	}
-	produced, err := makeMap(ctx, production, appDir, pkgDir, packages, plugins, nil, true, nil)
+	produced, err := makeMap(ctx, production, appDir, pkgDir, packages, jsr, plugins, nil, true, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -290,16 +294,17 @@ func Make(ctx context.Context, development, production compiler, appDir, pkgDir 
 }
 
 // MakeTests is the development map of Make for the app with its tests, the
-// files named by tests relative to appDir, as entries too, and with Tests.
+// files named by tests relative to appDir, as entries too, and with Tests;
+// jsr is as for Make.
 // It is udone test's alone: what only the tests import is no part of the
 // app's record. A test that fails the walk, as one that imports what the
 // lock does not have, is left out, with why, in skipped, so that the others
 // still run; the walk is made again without it. Another file that fails the
 // walk, as a helper the tests import, fails it all.
-func MakeTests(ctx context.Context, c compiler, appDir, pkgDir string, packages []npm.Package, plugins, tests []string) (made *Map, skipped map[string]error, err error) {
+func MakeTests(ctx context.Context, c compiler, appDir, pkgDir string, packages []npm.Package, jsr map[string]string, plugins, tests []string) (made *Map, skipped map[string]error, err error) {
 	tests = slices.Clone(tests)
 	for {
-		made, err = makeMap(ctx, c, appDir, pkgDir, packages, plugins, nil, false, tests)
+		made, err = makeMap(ctx, c, appDir, pkgDir, packages, jsr, plugins, nil, false, tests)
 		var at *FileError
 		if errors.As(err, &at) && slices.Contains(tests, at.File) {
 			if skipped == nil {
@@ -350,7 +355,11 @@ func buildError(appDir, dir string, msg api.Message) error {
 // "production" or not. Only the production map lists what to preload, since
 // only build declares it. An app import of a barrel walks through its
 // wrapper, unless published names the specifier: those load as published.
-func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []npm.Package, plugins, published []string, production bool, tests []string) (*Map, error) {
+func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []npm.Package, jsr map[string]string, plugins, published []string, production bool, tests []string) (*Map, error) {
+	// The alias applies to every importer, packages too.
+	if err := npm.CheckJSRNames(jsr, packages); err != nil {
+		return nil, err
+	}
 	conditions, define := []string{"development"}, map[string]string(nil)
 	if production {
 		conditions, define = nil, map[string]string{"process.env.NODE_ENV": `"production"`}
@@ -386,6 +395,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		Bundle:              true, Write: false, Metafile: true, Outdir: "unused",
 		Platform: api.PlatformBrowser, Format: api.FormatESModule,
 		Conditions: conditions, Define: define,
+		Alias:       jsr, // the metafile keeps the specifier as imported
 		Loader:      assetLoaders(),
 		TsconfigRaw: compat.Tsconfig(appDir),
 		Plugins: []api.Plugin{{Name: "compiled", Setup: func(b api.PluginBuild) {
@@ -443,7 +453,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 				}
 				f, ok := barrels[args.Path]
 				if !ok {
-					b, entry, own, err := barrel(pkgDir, packages, args.Path, app.Names[args.Path], conditions, define)
+					b, entry, own, err := barrel(pkgDir, packages, inTree(jsr, args.Path), app.Names[args.Path], conditions, define)
 					if err != nil {
 						return api.OnResolveResult{}, err
 					}
@@ -479,7 +489,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 		}
 	}
 	if len(shared) > 0 {
-		return makeMap(ctx, c, appDir, pkgDir, packages, plugins, append(shared, published...), production, tests)
+		return makeMap(ctx, c, appDir, pkgDir, packages, jsr, plugins, append(shared, published...), production, tests)
 	}
 	var meta metafile
 	if err := json.Unmarshal([]byte(result.Metafile), &meta); err != nil {
@@ -816,7 +826,7 @@ func makeMap(ctx context.Context, c compiler, appDir, pkgDir string, packages []
 	for specifier, f := range barrels {
 		own[specifier] = f.own
 	}
-	if made.Slow, err = slow(pkgDir, packages, app, fromPackages, own, meta.sizes(), conditions, define); err != nil {
+	if made.Slow, err = slow(pkgDir, packages, app, fromPackages, own, meta.sizes(), jsr, conditions, define); err != nil {
 		return nil, err
 	}
 	if production {
@@ -1179,6 +1189,16 @@ func PackageName(specifier string) string {
 		return parts[0] + "/" + parts[1]
 	}
 	return parts[0]
+}
+
+// inTree is specifier with the name of a JSR package, as the app imports it,
+// replaced by the name of its package in the tree, as jsr maps them.
+func inTree(jsr map[string]string, specifier string) string {
+	name := PackageName(specifier)
+	if to, ok := jsr[name]; ok {
+		return to + specifier[len(name):]
+	}
+	return specifier
 }
 
 // Integrity is the Subresource Integrity hash that the record keeps for a

@@ -21,6 +21,40 @@ export function range(
   return { low: span[0], high: span[1], text: `${format(span[0])} to ${format(span[1])}` };
 }
 
+/** A time in milliseconds as a chart prints it: "240 ms", "1.93 s". */
+export function duration(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms.toFixed(0)} ms`;
+}
+
+/** Words for whether a smaller value is better, such as faster/slower. */
+export interface CompareWords {
+  readonly better: string;
+  readonly worse: string;
+}
+
+/**
+ * How a value compares with a baseline, compact enough for a chart row:
+ * "19% faster", "2.4× slower", or "about the same".
+ */
+export function difference(
+  value: number,
+  baseline: number,
+  words: CompareWords,
+): string | undefined {
+  if (!(value > 0) || !(baseline > 0) || value === baseline) return undefined;
+  const change = (value / baseline - 1) * 100;
+  if (Math.abs(change) < 0.5) return "about the same";
+  const improved = change < 0;
+  const ratio = improved ? baseline / value : value / baseline;
+  if (ratio >= 1.95) {
+    const factor = ratio.toFixed(ratio >= 9.5 ? 0 : 1);
+    return `${factor}× ${improved ? words.better : words.worse}`;
+  }
+  const magnitude = Math.abs(change);
+  const percent = magnitude < 10 ? magnitude.toFixed(1) : magnitude.toFixed(0);
+  return `${percent}% ${improved ? words.better : words.worse}`;
+}
+
 /** A value's text for a tooltip, with its range when it has one. */
 function withRange(text: string, r: Range | undefined): string {
   return r ? `${text} (range ${r.text} across runs)` : text;
@@ -37,9 +71,20 @@ export interface BarItem {
 /** A series' color: udone's, udone's second variant, or another tool's. */
 export type Tone = "udone" | "udone-alt" | "other";
 
+function toneClass(tone?: Tone): string {
+  return `tone-${tone ?? "other"}`;
+}
+
+/**
+ * A series of a grouped chart. With a tone, the series is a tool and its bars
+ * wear that tool's color. Without one, the rows are the tools: each bar wears
+ * its row's color, udone's for a highlighted row, and a striped series is
+ * told apart from a solid one by its stripes.
+ */
 export interface SeriesMeta {
   readonly label: string;
   readonly tone?: Tone;
+  readonly striped?: boolean;
 }
 
 /** A row of a grouped chart: one value, detail and range per series, in order. */
@@ -49,31 +94,12 @@ export interface GroupedRow {
   readonly values: readonly number[];
   readonly details?: readonly string[];
   readonly ranges?: readonly (Range | undefined)[];
-  /** More for the tooltip, such as how the two compare. */
-  readonly note?: string;
 }
 
-export interface SegmentMeta {
-  readonly label: string;
-  readonly colorVar: string;
-}
-
-export interface StackedRow {
-  readonly label: string;
-  readonly highlight?: boolean;
-  readonly values: readonly number[];
-  readonly detail?: string;
-}
-
-export interface BadgeItem {
-  readonly label: string;
-  readonly value: string;
-  readonly highlight?: boolean;
-}
-
-function pct(value: number, max: number): string {
-  if (value <= 0 || max <= 0) return "0%";
-  return `${Math.min((value / max) * 100, 100).toFixed(2)}%`;
+/** Which series of a grouped chart a row's comparison is between. */
+export interface SeriesCompare extends CompareWords {
+  readonly primary?: number;
+  readonly baseline?: number;
 }
 
 interface Tick {
@@ -176,14 +202,14 @@ function plain(n: number): string {
 function ChartCard(props: {
   readonly title: string;
   readonly cue: string;
-  readonly scale?: LogScale;
+  readonly scale: LogScale;
   readonly children: JSX.Element;
 }) {
   return (
     <section
       class="chart-card"
       aria-label={props.title}
-      style={props.scale ? { "--chart-lines": props.scale.lines } : undefined}
+      style={{ "--chart-lines": props.scale.lines }}
     >
       <header class="chart-head">
         <h4 class="chart-title">{props.title}</h4>
@@ -222,27 +248,43 @@ export function BarChart(props: {
   readonly title: string;
   readonly cue: string;
   readonly items: readonly BarItem[];
+  /** Compare every other row with the first highlighted row (or the first row). */
+  readonly compare?: CompareWords;
 }) {
   const scale = createMemo(() =>
     logScale(props.items.flatMap((i) => [i.value, i.range?.low ?? 0, i.range?.high ?? 0]))
   );
+  const baseline = createMemo(() => props.items.find((item) => item.highlight) ?? props.items[0]);
+  const deltaFor = (item: BarItem): string | undefined => {
+    const base = baseline();
+    if (!props.compare || !base || base === item) return undefined;
+    return difference(item.value, base.value, props.compare);
+  };
 
   return (
     <ChartCard title={props.title} cue={props.cue} scale={scale()}>
       <div class="chart-rows chart-rows-valued">
         <For each={props.items}>
           {(item) => {
-            const label = withRange(
+            const delta = createMemo(() => deltaFor(item));
+            const text = withRange(
               item.detail ? `${item.label}: ${item.detail}` : item.label,
               item.range,
             );
+            const label = createMemo(() => {
+              const d = delta();
+              return d ? `${text}; ${d}` : text;
+            });
             return (
               <div
                 class={["chart-row", { "is-udone": Boolean(item.highlight) }]}
-                title={label}
-                aria-label={label}
+                title={label()}
+                aria-label={label()}
               >
-                <span class="chart-label">{item.label}</span>
+                <div class="chart-label-cell">
+                  <span class="chart-label">{item.label}</span>
+                  <Show when={delta()}>{(d) => <span class="chart-delta">{d()}</span>}</Show>
+                </div>
                 <div class="chart-track">
                   <div
                     class={["chart-bar", { "is-zero": item.value <= 0 }]}
@@ -266,6 +308,8 @@ export function GroupedBarChart(props: {
   readonly cue: string;
   readonly series: readonly SeriesMeta[];
   readonly rows: readonly GroupedRow[];
+  /** Compare two series on every row, by default udone's with the other's. */
+  readonly compare?: SeriesCompare;
 }) {
   const scale = createMemo(() =>
     logScale(props.rows.flatMap((r) => [
@@ -273,8 +317,18 @@ export function GroupedBarChart(props: {
       ...(r.ranges ?? []).flatMap((x) => (x ? [x.low, x.high] : [])),
     ]))
   );
-
-  const toneClass = (tone?: Tone) => `tone-${tone ?? "other"}`;
+  const deltaFor = (row: GroupedRow): string | undefined => {
+    if (!props.compare) return undefined;
+    const primary = props.compare.primary ??
+      props.series.findIndex((s) => s.tone === "udone");
+    const baseline = props.compare.baseline ??
+      props.series.findIndex((s) => s.tone === "other");
+    if (primary < 0 || baseline < 0 || primary === baseline) return undefined;
+    const value = row.values[primary];
+    const base = row.values[baseline];
+    if (value === undefined || base === undefined) return undefined;
+    return difference(value, base, props.compare);
+  };
 
   return (
     <ChartCard title={props.title} cue={props.cue} scale={scale()}>
@@ -282,7 +336,7 @@ export function GroupedBarChart(props: {
         <For each={props.series}>
           {(s) => (
             <span class="chart-legend-item">
-              <span class={`chart-swatch ${toneClass(s.tone)}`} />
+              <span class={["chart-swatch", toneClass(s.tone), { "is-striped": Boolean(s.striped) }]} />
               {s.label}
             </span>
           )}
@@ -291,25 +345,37 @@ export function GroupedBarChart(props: {
       <div class="chart-rows chart-rows-valued chart-rows-paired">
         <For each={props.rows}>
           {(row) => {
-            const side = (i: number) =>
-              withRange(row.details?.[i] ?? plain(row.values[i] ?? 0), row.ranges?.[i]);
-            const values = row.details || row.ranges
-              ? `${row.label} — ${props.series.map((s, i) => `${s.label}: ${side(i)}`).join(", ")}`
-              : row.label;
-            const summary = row.note ? `${values}; ${row.note}` : values;
+            const delta = createMemo(() => deltaFor(row));
+            const summary = createMemo(() => {
+              const side = (i: number) =>
+                withRange(row.details?.[i] ?? plain(row.values[i] ?? 0), row.ranges?.[i]);
+              const values = row.details || row.ranges
+                ? `${row.label} — ${
+                  props.series.map((s, i) => `${s.label}: ${side(i)}`).join(", ")
+                }`
+                : row.label;
+              return [values, delta()].filter(Boolean).join("; ");
+            });
             return (
               <div
                 class={["chart-row", "chart-row-grouped", { "is-udone": Boolean(row.highlight) }]}
-                title={summary}
-                aria-label={summary}
+                title={summary()}
+                aria-label={summary()}
               >
-                <span class="chart-label">{row.label}</span>
+                <div class="chart-label-cell">
+                  <span class="chart-label">{row.label}</span>
+                  <Show when={delta()}>{(d) => <span class="chart-delta">{d()}</span>}</Show>
+                </div>
                 <div class="chart-bars-pair">
                   <For each={props.series}>
                     {(s, i) => (
                       <div class="chart-track chart-track-thin">
                         <div
-                          class={["chart-bar", toneClass(s.tone), { "is-zero": (row.values[i()] ?? 0) <= 0 }]}
+                          class={[
+                            "chart-bar",
+                            toneClass(s.tone ?? (row.highlight ? "udone" : "other")),
+                            { "is-striped": Boolean(s.striped), "is-zero": (row.values[i()] ?? 0) <= 0 },
+                          ]}
                           style={{ width: scale().width(row.values[i()] ?? 0) }}
                         />
                         <RangeMark scale={scale()} range={row.ranges?.[i()]} />
@@ -319,8 +385,18 @@ export function GroupedBarChart(props: {
                 </div>
                 <div class="chart-values-pair">
                   <For each={props.series}>
-                    {(_, i) => (
-                      <span class="chart-value">{row.details?.[i()] ?? plain(row.values[i()] ?? 0)}</span>
+                    {(s, i) => (
+                      <span class="chart-value">
+                        <span
+                          class={[
+                            "chart-dot",
+                            toneClass(s.tone ?? (row.highlight ? "udone" : "other")),
+                            { "is-striped": Boolean(s.striped) },
+                          ]}
+                          aria-hidden="true"
+                        />
+                        {row.details?.[i()] ?? plain(row.values[i()] ?? 0)}
+                      </span>
                     )}
                   </For>
                 </div>
@@ -331,82 +407,5 @@ export function GroupedBarChart(props: {
         <Axis scale={scale()} />
       </div>
     </ChartCard>
-  );
-}
-
-export function StackedBarChart(props: {
-  readonly title: string;
-  readonly cue: string;
-  readonly segments: readonly SegmentMeta[];
-  readonly rows: readonly StackedRow[];
-}) {
-  const max = () =>
-    Math.max(
-      ...props.rows.map((r) => r.values.reduce((sum, v) => sum + v, 0)),
-      0,
-    );
-
-  return (
-    <ChartCard title={props.title} cue={props.cue}>
-      <div class="chart-legend" aria-hidden="true">
-        <For each={props.segments}>
-          {(seg) => (
-            <span class="chart-legend-item">
-              <span class="chart-swatch" style={{ background: `var(${seg.colorVar})` }} />
-              {seg.label}
-            </span>
-          )}
-        </For>
-      </div>
-      <div class="chart-rows">
-        <For each={props.rows}>
-          {(row) => {
-            const label = row.detail ? `${row.label}: ${row.detail}` : row.label;
-            return (
-              <div
-                class={["chart-row", { "is-udone": Boolean(row.highlight) }]}
-                title={label}
-                aria-label={label}
-              >
-                <span class="chart-label">{row.label}</span>
-                <div class="chart-track chart-track-stacked">
-                  <For each={row.values}>
-                    {(val, idx) => (
-                      <Show when={val > 0}>
-                        <div
-                          class="chart-seg"
-                          style={{
-                            width: pct(val, max()),
-                            background: `var(${props.segments[idx()]?.colorVar ?? "--chart-other"})`,
-                          }}
-                        />
-                      </Show>
-                    )}
-                  </For>
-                </div>
-              </div>
-            );
-          }}
-        </For>
-      </div>
-    </ChartCard>
-  );
-}
-
-export function ChartBadges(props: {
-  readonly title?: string;
-  readonly items: readonly BadgeItem[];
-}) {
-  return (
-    <div class="chart-badges" aria-label={props.title}>
-      <For each={props.items}>
-        {(item) => (
-          <div class={["chart-badge", { "is-udone": Boolean(item.highlight) }]}>
-            <span class="chart-badge-label">{item.label}</span>
-            <span class="chart-badge-value">{item.value}</span>
-          </div>
-        )}
-      </For>
-    </div>
   );
 }

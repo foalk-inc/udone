@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="76 196 1299 484" role="img" aria-labelledby="title">
   <title id="title">udone</title>
   <style>
-    .wordmark { stroke: #2c2627; }
+    .wordmark, .chopsticks { stroke: #2c2627; }
     @media (prefers-color-scheme: dark) {
-      .wordmark { stroke: #f2f2f2; }
+      .wordmark, .chopsticks { stroke: #f2f2f2; }
     }
   </style>
   <defs>
@@ -11,11 +11,15 @@
     <clipPath id="body-clip">
       <use href="#body"/>
     </clipPath>
-    <path id="spark" d="M-15-29A15 15 0 0 1 15-29L11 29A11 11 0 0 1-11 29Z"/>
   </defs>
 
   <!-- noodle mascot -->
   <g transform="translate(0 11)">
+    <!-- chopsticks, held in the noodles: drawn first, so the body hides their ends -->
+    <g class="chopsticks" stroke-width="16" stroke-linecap="round">
+      <path d="M372 430L468 222"/>
+      <path d="M410 440L528 244"/>
+    </g>
     <use href="#body" fill="#fdf3dd"/>
     <g clip-path="url(#body-clip)" fill="none" stroke-linecap="round">
       <path fill="#f8e0b4" d="M268 548C303 550 332 536 346 510C354 535 365 556 380 575C352 586 323 592 294 594C300 575 290 558 268 548Z"/>
@@ -37,11 +41,9 @@
       <ellipse cx="296" cy="467" rx="12" ry="13"/>
     </g>
     <path d="M240 483C245 497 259 497 264 483" fill="none" stroke="#2c2627" stroke-width="10" stroke-linecap="round"/>
-
-    <!-- sparks -->
-    <g fill="#fb815c">
-      <use href="#spark" transform="translate(482 268) rotate(18)"/>
-      <use href="#spark" transform="translate(541 303) rotate(44)"/>
+    <g fill="#f7a39a" opacity="0.7">
+      <ellipse cx="180" cy="492" rx="17" ry="10"/>
+      <ellipse cx="324" cy="492" rx="17" ry="10"/>
     </g>
   </g>
 

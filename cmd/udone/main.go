@@ -9,7 +9,7 @@
 //	udone check [flags] [DIR]  check types and web features with udonels
 //	udone test [flags] [DIR]   run the app's tests in a headless browser
 //	udone shot [flags] [DIR] [ROUTE...]  write a PNG of each route, as a headless browser shows it
-//	udone env [flags] [DIR]    print the app as JSON for udonels
+//	udone env [flags] [DIR]    print the app as appenv JSON for udonels and tools
 //	udone upgrade              replace udone with the latest release
 //	udone version              print the version
 //
@@ -65,6 +65,7 @@ import (
 	"github.com/foalk-inc/udone/internal/baseline"
 	"github.com/foalk-inc/udone/internal/browser"
 	"github.com/foalk-inc/udone/internal/build"
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/dev"
 	"github.com/foalk-inc/udone/internal/experiment"
 	"github.com/foalk-inc/udone/internal/files"
@@ -109,7 +110,8 @@ func usage() string {
 Usage: udone <command> [flags] [DIR]
 
 The app:
-  new [flags] DIR      write a new app into DIR (-template react, preact or solid)
+  new [flags] DIR      write a new app into DIR (-template react, preact, solid,
+                       lit or vanilla)
   dev [flags] [DIR]    serve the app for development
   build [flags] [DIR]  write static files for production
   check [flags] [DIR]  report the app's type errors (-baseline widely: and
@@ -131,7 +133,8 @@ udone itself:
   version              print the version
 
 For editors and tools:
-  env [flags] [DIR]    print the app as udonels takes it, as JSON
+  env [flags] [DIR]    print the app as appenv JSON for udonels and other tools,
+                       fetching its packages
 
 Flags of every command but upgrade and version:
 ` + flags.String() + `
@@ -489,7 +492,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	}
 	h := wasm.New(ctx, binary, filepath.Join(cacheDir, "wazero"), log)
 	defer func() { err = errors.Join(err, h.Close(context.WithoutCancel(ctx))) }()
-	client := npm.NewClient(npm.Registry, h, cfg.minAge, filepath.Join(cacheDir, "resolved"), log)
+	client := npm.NewClient(npm.Public, h, cfg.minAge, filepath.Join(cacheDir, "resolved"), log)
 
 	manifestPath := filepath.Join(appDir, "package.json")
 	content, err := os.ReadFile(manifestPath)
@@ -514,6 +517,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	experiments, experimentWarnings := experiment.Read(declared.Udone.Experiments)
 	for _, w := range experimentWarnings {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+	}
+	if slices.Contains([]string{"dev", "build", "check"}, cfg.command) && compat.ExperimentalDecorators(appDir) {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", decoratorsWarning)
 	}
 	if experiments.On(experiment.Packages) {
 		client.EnableGit(ghpkg.NewSource(gitHosts(), nil))
@@ -541,6 +547,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	runtime, err := importmap.Runtime(declared.Udone.Plugins)
 	if err != nil {
 		return err
+	}
+	if r := declared.SolidBeforeTwo(); r != "" {
+		return fmt.Errorf("package.json: solid-js is %q, Solid 1: udone compiles Solid 2 only, with Solid's own 2.0 compiler, whose code needs Solid 2's runtime; move the app to solid-js 2 and @solidjs/web first (https://docs.udone.dev/from-vite)", r)
 	}
 	jsxSource := importmap.JSXImportSource(runtime) // for the types
 	var development, production compiler
@@ -605,7 +614,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		}
 		env := appenv.Env{
 			App: filepath.ToSlash(appDir), Packages: filepath.ToSlash(pkgDir), JSXImportSource: jsxSource,
-			Plugins: declared.Udone.Plugins,
+			Plugins: declared.Udone.Plugins, JSR: declared.JSR(),
 		}
 		if withWebFeatures {
 			data, err := webFeatures(ctx, client, cacheDir)
@@ -746,10 +755,11 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		})
 	case "dev":
 		pkgDir := treeDir(cacheDir, lockID)
-		if cfg.offline || pin != nil || slices.ContainsFunc(packages, npm.IsGit) {
+		if cfg.offline || pin != nil || slices.ContainsFunc(packages, func(p npm.Package) bool { return npm.IsGit(p) || npm.OfJSR(p) }) {
 			// Not from -cdn, where the browser would go: from the cache. So
-			// too for Tailwind, which reads the packages' style sheets, and for
-			// packages from a git host, which no CDN has compiled.
+			// too for Tailwind, which reads the packages' style sheets, for
+			// packages from a git host, which no CDN has compiled, and for
+			// JSR's, since the CDN has only the npm registry's packages.
 			if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 				return err
 			}
@@ -811,7 +821,7 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if err := client.Fetch(ctx, cacheDir, pkgDir, packages); err != nil {
 		return err
 	}
-	made, err := importmap.Make(ctx, development, production, appDir, pkgDir, packages, declared.Udone.Plugins)
+	made, err := importmap.Make(ctx, development, production, appDir, pkgDir, packages, declared.JSR(), declared.Udone.Plugins)
 	if err != nil {
 		return err
 	}
@@ -945,6 +955,11 @@ func leftOutNote(leftOut []string) string {
 }
 
 // warn tells the user what in the app makes its page slow.
+// decoratorsWarning is for an app whose tsconfig.json turns on
+// experimentalDecorators, which udone does not read.
+const decoratorsWarning = "tsconfig.json turns on experimentalDecorators, which udone ignores: it compiles decorators as standard (TC39) ones.\n" +
+	"  With Lit, add accessor to each property, as @property() accessor count = 0, and delete experimentalDecorators and useDefineForClassFields."
+
 // writtenByUdone reports whether the file at path is a tsconfig.json that
 // udone 0.4.0 wrote for the editor, which starts so.
 func writtenByUdone(path string) bool {

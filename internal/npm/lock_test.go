@@ -31,7 +31,10 @@ func ask(tb testing.TB, ctx context.Context, request map[string]any) resolution 
 // frozen asks the resolver for a frozen resolve of reqs with lock.
 func frozen(tb testing.TB, ctx context.Context, reqs []string, lock string) resolution {
 	tb.Helper()
-	return ask(tb, ctx, map[string]any{"reqs": reqs, "frozen": true, "lock": lock, "packuments": map[string]any{}})
+	return ask(tb, ctx, map[string]any{
+		"reqs": reqs, "frozen": true, "lock": lock, "packuments": map[string]any{},
+		"registries": map[string]string{"@jsr": Public.JSR}, // as the client sends them
+	})
 }
 
 // packument is a registry document of name with these versions, each with
@@ -99,6 +102,8 @@ func TestLockAnswer_AsResolver(t *testing.T) {
 		}}),
 	}})
 	apps["made"] = app{reqs, made.Lock}
+	// A package of JSR's registry, with its tarball there.
+	apps["JSR"] = app{[]string{"@jsr/a__b@1.0.0"}, oneLocked("@jsr/a__b", Public.JSR+"~/11/@jsr/a__b/1.0.0.tgz")}
 	require.Contains(t, made.Lock, `"os": ["darwin", "linux"]`, "the made lock has what the test is for")
 	require.Contains(t, made.Lock, `"alias@npm:d@1.0.0"`)
 	require.Contains(t, made.Lock, `"b@1.0.0"`)
@@ -110,7 +115,7 @@ func TestLockAnswer_AsResolver(t *testing.T) {
 			t.Run(name+" "+ending, func(t *testing.T) {
 				want := frozen(t, ctx, a.reqs, lock)
 
-				packages, written, ok := lockAnswer(a.reqs, []byte(lock))
+				packages, written, ok := lockAnswer(a.reqs, []byte(lock), Public.JSR)
 
 				require.True(t, ok, "a lock the resolver wrote is answered in Go")
 				assert.Equal(t, want.Packages, packages)
@@ -152,22 +157,24 @@ func TestLockAnswer_GivesUp(t *testing.T) {
 		reqs []string
 		lock string
 	}{
-		"a requirement not locked":    {reqs: append(reqs[:len(reqs):len(reqs)], "zod@^4.0.0"), lock: text},
-		"a requirement changed":       {reqs: append([]string{"react@^19.0.0"}, reqs[1:]...), lock: text},
-		"a range the resolver writes": {reqs: append([]string{"react@>=19.3.1 <20"}, reqs[1:]...), lock: text},
-		"a package not reached":       {reqs: reqs, lock: strings.Replace(text, `  "npm": {`, `  "npm": {`+"\n    \"x@1.0.0\": {},", 1)},
-		"variants of one version":     {reqs: []string{"a@1.0.0"}, lock: variants},
-		"printed differently":         {reqs: reqs, lock: strings.ReplaceAll(text, "  ", "\t")},
-		"another version":             {reqs: reqs, lock: strings.Replace(text, `"version": "5"`, `"version": "4"`, 1)},
-		"not JSON":                    {reqs: reqs, lock: "{"},
-		"explicit tarball":            {reqs: []string{"a@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"tarball\": \"https://example.com/a.tgz\"\n    }\n  }\n}\n"},
-		"the registry's tarball":      {reqs: []string{"a@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"tarball\": \"https://registry.npmjs.org/a/-/a-1.0.0.tgz\"\n    }\n  }\n}\n"},
-		"an optional peer not locked": {reqs: []string{"a@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"optionalPeers\": [\n        \"b\"\n      ]\n    }\n  }\n}\n"},
-		"an optional peer not a dep":  {reqs: []string{"a@^1.0.0", "b@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\",\n    \"npm:b@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"optionalPeers\": [\n        \"b\"\n      ]\n    },\n    \"b@1.0.0\": {}\n  }\n}\n"},
+		"a requirement not locked":          {reqs: append(reqs[:len(reqs):len(reqs)], "zod@^4.0.0"), lock: text},
+		"a requirement changed":             {reqs: append([]string{"react@^19.0.0"}, reqs[1:]...), lock: text},
+		"a range the resolver writes":       {reqs: append([]string{"react@>=19.3.1 <20"}, reqs[1:]...), lock: text},
+		"a package not reached":             {reqs: reqs, lock: strings.Replace(text, `  "npm": {`, `  "npm": {`+"\n    \"x@1.0.0\": {},", 1)},
+		"variants of one version":           {reqs: []string{"a@1.0.0"}, lock: variants},
+		"printed differently":               {reqs: reqs, lock: strings.ReplaceAll(text, "  ", "\t")},
+		"another version":                   {reqs: reqs, lock: strings.Replace(text, `"version": "5"`, `"version": "4"`, 1)},
+		"not JSON":                          {reqs: reqs, lock: "{"},
+		"explicit tarball":                  {reqs: []string{"a@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"tarball\": \"https://example.com/a.tgz\"\n    }\n  }\n}\n"},
+		"the registry's tarball":            {reqs: []string{"a@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"tarball\": \"https://registry.npmjs.org/a/-/a-1.0.0.tgz\"\n    }\n  }\n}\n"},
+		"an optional peer not locked":       {reqs: []string{"a@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"optionalPeers\": [\n        \"b\"\n      ]\n    }\n  }\n}\n"},
+		"an optional peer not a dep":        {reqs: []string{"a@^1.0.0", "b@^1.0.0"}, lock: "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\",\n    \"npm:b@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {\n      \"optionalPeers\": [\n        \"b\"\n      ]\n    },\n    \"b@1.0.0\": {}\n  }\n}\n"},
+		"a JSR package without its tarball": {reqs: []string{"@jsr/a__b@1.0.0"}, lock: oneLocked("@jsr/a__b", "")},
+		"a JSR package's tarball elsewhere": {reqs: []string{"@jsr/a__b@1.0.0"}, lock: oneLocked("@jsr/a__b", "https://registry.npmjs.org/@jsr/a__b/-/a__b-1.0.0.tgz")},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, _, ok := lockAnswer(tt.reqs, []byte(tt.lock))
+			_, _, ok := lockAnswer(tt.reqs, []byte(tt.lock), Public.JSR)
 
 			assert.False(t, ok, "the resolver answers")
 		})
@@ -175,7 +182,7 @@ func TestLockAnswer_GivesUp(t *testing.T) {
 
 	t.Run("duplicate normalized requirements", func(t *testing.T) {
 		lock := "{\n  \"version\": \"5\",\n  \"specifiers\": {\n    \"npm:a@1\": \"1.0.0\"\n  },\n  \"npm\": {\n    \"a@1.0.0\": {}\n  }\n}\n"
-		pkgs, _, ok := lockAnswer([]string{"a@^1.0.0", "a@1"}, []byte(lock))
+		pkgs, _, ok := lockAnswer([]string{"a@^1.0.0", "a@1"}, []byte(lock), Public.JSR)
 		assert.True(t, ok)
 		assert.Len(t, pkgs, 1)
 	})
@@ -187,4 +194,25 @@ func TestNormalizeRange_Others(t *testing.T) {
 
 		assert.False(t, ok, "%q is left to the resolver", r)
 	}
+}
+
+// oneLocked is a lock, as the resolver prints it, of name@1.0.0 alone,
+// with tarball unless it is empty.
+func oneLocked(name, tarball string) string {
+	field := ""
+	if tarball != "" {
+		field = ",\n      \"tarball\": \"" + tarball + "\""
+	}
+	return `{
+  "version": "5",
+  "specifiers": {
+    "npm:` + name + `@1.0.0": "1.0.0"
+  },
+  "npm": {
+    "` + name + `@1.0.0": {
+      "integrity": "sha512-z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg/SpIdNs6c5H0NE8XYXysP+DGNKHfuwvY7kxvUdBeoGlODJ6+SfaPg=="` + field + `
+    }
+  }
+}
+`
 }

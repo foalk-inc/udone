@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -87,9 +88,10 @@ func TestNewProxy(t *testing.T) {
 func TestNewProxy_ViteOptions(t *testing.T) {
 	env := map[string]string{"API": "http://127.0.0.1:9000"}
 	tests := map[string]struct {
-		written string // the prefix /api's value
-		want    string // the origin
-		wantErr string
+		written  string // the prefix /api's value
+		want     string // the origin
+		keepHost bool
+		wantErr  string
 	}{
 		"target":                    {written: `{"target": "http://127.0.0.1:8080"}`, want: "http://127.0.0.1:8080"},
 		"changeOrigin and ws":       {written: `{"target": "http://127.0.0.1:8080", "changeOrigin": true, "ws": true}`, want: "http://127.0.0.1:8080"},
@@ -99,7 +101,8 @@ func TestNewProxy_ViteOptions(t *testing.T) {
 		"no target":                 {written: `{"changeOrigin": true}`, wantErr: `"/api": target is the origin, a string`},
 		"target not a string":       {written: `{"target": {"host": "x"}}`, wantErr: `"/api": target is the origin, a string`},
 		"target not an origin":      {written: `{"target": "127.0.0.1:8080"}`, wantErr: `"/api": "127.0.0.1:8080" is not an origin`},
-		"changeOrigin false":        {written: `{"target": "http://127.0.0.1:8080", "changeOrigin": false}`, wantErr: `"/api": changeOrigin is false: the backend always gets its own Host; take it out`},
+		"changeOrigin false":        {written: `{"target": "http://127.0.0.1:8080", "changeOrigin": false}`, want: "http://127.0.0.1:8080", keepHost: true},
+		"changeOrigin not boolean":  {written: `{"target": "http://127.0.0.1:8080", "changeOrigin": "yes"}`, wantErr: `"/api": changeOrigin is "yes": write true, for the backend's own Host, or false, for the page's`},
 		"ws false":                  {written: `{"target": "http://127.0.0.1:8080", "ws": false}`, wantErr: `"/api": ws is false: WebSocket upgrades always pass through; take it out`},
 		"neither string nor object": {written: `8080`, wantErr: `"/api": 8080 is not an origin, such as "http://127.0.0.1:8080"`},
 	}
@@ -115,6 +118,32 @@ func TestNewProxy_ViteOptions(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, p, 1)
 			assert.Equal(t, tt.want, p[0].origin)
+			assert.Equal(t, tt.keepHost, p[0].keepHost)
+		})
+	}
+}
+
+func TestReverseProxy_Host(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.Host+" "+r.Header.Get("X-Forwarded-Host"))
+	}))
+	defer backend.Close()
+	target, err := url.Parse(backend.URL)
+	require.NoError(t, err)
+	tests := map[string]struct {
+		keepHost bool
+		want     string
+	}{
+		"the backend's own": {keepHost: false, want: target.Host + " page.test:5199"},
+		"the page's":        {keepHost: true, want: "page.test:5199 page.test:5199"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://page.test:5199/api/me", nil)
+			rec := httptest.NewRecorder()
+			reverseProxy("/api", target, tt.keepHost, slog.New(slog.DiscardHandler)).ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, tt.want, rec.Body.String())
 		})
 	}
 }
