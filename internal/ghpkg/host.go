@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -30,6 +31,9 @@ type Source struct {
 	http  *http.Client
 	netrc []netrcEntry
 	git   string // git executable for fallback; "" disables it
+
+	gitEnvOnce sync.Once
+	gitEnv     []string // environment for git, set on its first run
 }
 
 // NewSource returns a source that fetches over HTTP(S). hosts may override
@@ -151,22 +155,23 @@ func isProbeMiss(err error) bool {
 // was refused with 401, 403 or 404, the same paths are tried with the user's
 // git, whose credentials may reach a private repository.
 func (s *Source) Discover(ctx context.Context, spec Spec, cache map[string]map[string]TagRef) (repoURL, subdir string, tags map[string]TagRef, err error) {
-	repoURL, subdir, tags, err = s.discover(ctx, spec, cache, s.Tags)
-	if err == nil || s.git == "" || ctx.Err() != nil || !isFallbackEligible(err) {
+	repoURL, subdir, tags, refused, err := s.discover(ctx, spec, cache, s.Tags)
+	if err == nil || !refused || s.git == "" || ctx.Err() != nil {
 		return repoURL, subdir, tags, err
 	}
-	repoURL, subdir, tags, gitErr := s.discover(ctx, spec, cache, s.tagsGit)
+	repoURL, subdir, tags, _, gitErr := s.discover(ctx, spec, cache, s.tagsGit)
 	if gitErr != nil {
 		return "", "", nil, errors.Join(err, fmt.Errorf("git fallback: %w", gitErr))
 	}
 	return repoURL, subdir, tags, nil
 }
 
-// discover probes spec's path prefixes with tagsOf, longest first. Its error
-// is the first probe's.
+// discover probes spec's path prefixes with tagsOf, longest first. When every
+// probe misses, its error is the first probe's, and refused reports whether
+// any was answered with 401, 403 or 404.
 func (s *Source) discover(ctx context.Context, spec Spec, cache map[string]map[string]TagRef,
 	tagsOf func(context.Context, string) (map[string]TagRef, error),
-) (repoURL, subdir string, tags map[string]TagRef, err error) {
+) (repoURL, subdir string, tags map[string]TagRef, refused bool, err error) {
 	parts := strings.Split(spec.Path, "/")
 	var firstErr error
 	probes := 0
@@ -176,23 +181,24 @@ func (s *Source) discover(ctx context.Context, spec Spec, cache map[string]map[s
 		sub := strings.Join(parts[i:], "/")
 		url := s.RepoURL(Spec{Host: spec.Host, Path: repoPath})
 		if cache != nil && cache[url] != nil {
-			return url, sub, cache[url], nil
+			return url, sub, cache[url], false, nil
 		}
 		got, err := tagsOf(ctx, url)
 		if err == nil {
 			if cache != nil {
 				cache[url] = got
 			}
-			return url, sub, got, nil
+			return url, sub, got, false, nil
 		}
 		if firstErr == nil {
 			firstErr = err
 		}
 		if ctx.Err() != nil || !isProbeMiss(err) {
-			return "", "", nil, err
+			return "", "", nil, false, err
 		}
+		refused = refused || isFallbackEligible(err)
 	}
-	return "", "", nil, firstErr
+	return "", "", nil, refused, firstErr
 }
 
 func (s *Source) do(req *http.Request) ([]byte, error) {

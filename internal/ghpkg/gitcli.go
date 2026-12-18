@@ -13,11 +13,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const (
 	maxGitRefs   = 8 << 20
 	maxGitStderr = 64 << 10
+	// gitTimeout bounds each git command as the HTTP client's timeout bounds
+	// a request: a remote that stops answering must not stall the build.
+	gitTimeout = 2 * time.Minute
 )
 
 // isFallbackEligible reports whether err is an HTTP response that may succeed
@@ -52,7 +56,13 @@ func (s *Source) tagsGit(ctx context.Context, gitURL string) (tags map[string]Ta
 	if err != nil {
 		return nil, err
 	}
-	return parseGitTags(out), nil
+	tags = parseGitTags(out)
+	if len(tags) == 0 {
+		// A web page at the path reads to git as a dumb-HTTP repository with
+		// no refs, so a path with no tags is probed past, as over HTTP.
+		return nil, fmt.Errorf("git ls-remote %s: no tags: %w", gitURL, errNotGitAdvertisement)
+	}
+	return tags, nil
 }
 
 // parseGitTags reads `git ls-remote --tags` output into the same tag map
@@ -105,7 +115,7 @@ func (s *Source) fetchPackGit(ctx context.Context, gitURL, wantSHA string) (pack
 		return nil, err
 	}
 	gitDir := filepath.Join(dir, "repo.git")
-	if _, err := s.runGit(ctx, dir, maxGitRefs, "init", "--bare", "--quiet", "--template=", gitDir); err != nil {
+	if _, err := s.runGit(ctx, dir, maxGitRefs, "init", "--bare", "--quiet", "--template=", "--object-format=sha1", gitDir); err != nil {
 		return nil, err
 	}
 	if _, err := s.runGit(ctx, dir, maxGitRefs,
@@ -137,14 +147,23 @@ func validateGitRepoURL(gitURL string) error {
 }
 
 func (s *Source) runGit(ctx context.Context, dir string, maxOut int, args ...string) ([]byte, error) {
+	s.gitEnvOnce.Do(func() { s.gitEnv = gitEnv(s.userSSHCommand(dir)) })
+	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
+	defer cancel()
 	stdout := &limitedBuffer{limit: maxOut}
 	stderr := &limitedBuffer{limit: maxGitStderr}
 	cmd := exec.CommandContext(ctx, s.git, args...)
 	cmd.Dir = dir
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	cmd.Env = gitEnv()
+	cmd.Env = s.gitEnv
+	// An ssh that git started may keep the output open after git is killed.
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			// Not an *exec.ExitError: a remote that timed out is not a probe miss.
+			return nil, fmt.Errorf("git %s: %w", args[0], ctx.Err())
+		}
 		if stdout.exceeded {
 			return nil, fmt.Errorf("git %s: output exceeds %d bytes", args[0], maxOut)
 		}
@@ -159,25 +178,37 @@ func (s *Source) runGit(ctx context.Context, dir string, maxOut int, args ...str
 	return stdout.buf.Bytes(), nil
 }
 
+// userSSHCommand reports whether the user's git config names an ssh command,
+// such as one that picks a key, which GIT_SSH_COMMAND would override.
+func (s *Source) userSSHCommand(dir string) bool {
+	cmd := exec.Command(s.git, "config", "--get", "core.sshCommand")
+	cmd.Dir = dir
+	cmd.Env = gitEnv(true)
+	out, err := cmd.Output()
+	return err == nil && strings.TrimSpace(string(out)) != ""
+}
+
 // gitEnv is the environment for git fallback commands: the user's config,
 // credential helpers and SSH settings stay, but repository-local variables are
 // cleared and nothing may prompt, as in cmd/go: a build must not wait on a
-// password, a passphrase or a sign-in window.
-func gitEnv() []string {
+// password, a passphrase or a sign-in window. An empty GIT_ASKPASS also keeps
+// git from core.askPass and SSH_ASKPASS, such as an editor's sign-in prompt.
+// userSSH leaves the ssh command to the user's core.sshCommand.
+func gitEnv(userSSH bool) []string {
 	env := os.Environ()
-	out := make([]string, 0, len(env)+3)
+	out := make([]string, 0, len(env)+4)
 	for _, item := range env {
 		key, _, _ := strings.Cut(item, "=")
 		switch strings.ToUpper(key) {
 		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
 			"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
-			"GIT_TERMINAL_PROMPT":
+			"GIT_TERMINAL_PROMPT", "GIT_ASKPASS", "SSH_ASKPASS":
 			continue
 		}
 		out = append(out, item)
 	}
-	out = append(out, "GIT_TERMINAL_PROMPT=0")
-	if os.Getenv("GIT_SSH") == "" && os.Getenv("GIT_SSH_COMMAND") == "" {
+	out = append(out, "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=")
+	if !userSSH && os.Getenv("GIT_SSH") == "" && os.Getenv("GIT_SSH_COMMAND") == "" {
 		out = append(out, "GIT_SSH_COMMAND=ssh -o ControlMaster=no -o BatchMode=yes")
 	}
 	if os.Getenv("GCM_INTERACTIVE") == "" {

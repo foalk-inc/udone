@@ -570,6 +570,13 @@ func TestSource_RealGit_FallbackAuth(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, pass, ok := r.BasicAuth()
 		if !ok || user != "user" || pass != "secret" {
+			// The longest path answers with a web page, so only a shorter
+			// probe's 401 shows that git may reach the repository.
+			if strings.HasPrefix(r.URL.Path, "/acme/mono/packages/ui.git/") {
+				_, err := w.Write([]byte("<!doctype html><html></html>"))
+				assert.NoError(t, err)
+				return
+			}
 			w.Header().Set("WWW-Authenticate", `Basic realm="git"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -644,6 +651,9 @@ func TestSource_RealGit_Fallback404InsteadOf(t *testing.T) {
 	cfg := filepath.Join(t.TempDir(), "gitconfig")
 	require.NoError(t, os.WriteFile(cfg, []byte(fmt.Sprintf(
 		"[url \"file://%s/\"]\n\tinsteadOf = %s/\n", fileRoot, srv.URL)), 0o644))
+	// A sha256 default must not reach the temporary repository the fallback
+	// fetches into.
+	t.Setenv("GIT_DEFAULT_HASH", "sha256")
 	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 
@@ -684,7 +694,13 @@ func TestSource_RealGit_FallbackFailsFastWithoutCredentials(t *testing.T) {
 	require.NoError(t, os.WriteFile(cfg, nil, 0o644))
 	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_ASKPASS", filepath.Join(t.TempDir(), "no-askpass"))
+	// An askpass, such as an editor's sign-in prompt, must not be asked.
+	asked := filepath.Join(t.TempDir(), "asked")
+	askpass := filepath.Join(t.TempDir(), "askpass.sh")
+	require.NoError(t, os.WriteFile(askpass,
+		[]byte("#!/bin/sh\ntouch '"+filepath.ToSlash(asked)+"'\necho secret\n"), 0o755))
+	t.Setenv("GIT_ASKPASS", askpass)
+	t.Setenv("SSH_ASKPASS", askpass)
 
 	src := NewSource(map[string]string{"github.com": srv.URL}, srv.Client())
 	require.NotEmpty(t, src.git, "git must be installed for this test")
@@ -699,4 +715,5 @@ func TestSource_RealGit_FallbackFailsFastWithoutCredentials(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "401")
 	assert.ErrorContains(t, err, "git fallback")
+	assert.NoFileExists(t, asked)
 }
