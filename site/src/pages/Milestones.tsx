@@ -123,9 +123,11 @@ const milestones: readonly Milestone[] = [
       },
       {
         name: "Lighter pages",
-        body:
-          "Each route loads only its own code, unused package code is dropped, and style sheets arrive as one file.",
-        links: [{ href: `${repo}/issues/109`, label: "Issue" }],
+        body: "Unused package code is dropped, and the style sheets a sheet imports arrive as one file.",
+        links: [
+          { href: `${repo}/pull/266`, label: "Tree shaking" },
+          { href: `${repo}/pull/316`, label: "Joined sheets" },
+        ],
       },
       {
         name: "udone test",
