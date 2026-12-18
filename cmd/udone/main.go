@@ -65,6 +65,7 @@ import (
 	"github.com/foalk-inc/udone/internal/baseline"
 	"github.com/foalk-inc/udone/internal/browser"
 	"github.com/foalk-inc/udone/internal/build"
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/dev"
 	"github.com/foalk-inc/udone/internal/experiment"
 	"github.com/foalk-inc/udone/internal/files"
@@ -109,7 +110,8 @@ func usage() string {
 Usage: udone <command> [flags] [DIR]
 
 The app:
-  new [flags] DIR      write a new app into DIR (-template react, preact or solid)
+  new [flags] DIR      write a new app into DIR (-template react, preact, solid,
+                       lit or vanilla)
   dev [flags] [DIR]    serve the app for development
   build [flags] [DIR]  write static files for production
   check [flags] [DIR]  report the app's type errors (-baseline widely: and
@@ -515,6 +517,9 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	experiments, experimentWarnings := experiment.Read(declared.Udone.Experiments)
 	for _, w := range experimentWarnings {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+	}
+	if slices.Contains([]string{"dev", "build", "check"}, cfg.command) && compat.ExperimentalDecorators(appDir) {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", decoratorsWarning)
 	}
 	if experiments.On(experiment.Packages) {
 		client.EnableGit(ghpkg.NewSource(gitHosts(), nil))
@@ -950,6 +955,11 @@ func leftOutNote(leftOut []string) string {
 }
 
 // warn tells the user what in the app makes its page slow.
+// decoratorsWarning is for an app whose tsconfig.json turns on
+// experimentalDecorators, which udone does not read.
+const decoratorsWarning = "tsconfig.json turns on experimentalDecorators, which udone ignores: it compiles decorators as standard (TC39) ones.\n" +
+	"  With Lit, add accessor to each property, as @property() accessor count = 0, and delete experimentalDecorators and useDefineForClassFields."
+
 // writtenByUdone reports whether the file at path is a tsconfig.json that
 // udone 0.4.0 wrote for the editor, which starts so.
 func writtenByUdone(path string) bool {

@@ -189,6 +189,7 @@ const flags = [
     name: "-template",
     value: "name",
     body: "new only: the app it writes, react, preact or solid. Default: react.",
+    more: { text: "Also lit or vanilla, plain TypeScript.", since: "0.6.0" },
   },
   {
     name: "-min-age",

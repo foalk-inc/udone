@@ -26,7 +26,7 @@ The installer puts the binary from the [latest release](https://github.com/udone
 ## Quick start
 
 ```sh
-udone new my-app        # -template react (default), preact or solid
+udone new my-app        # -template react (default), preact, solid, lit or vanilla
 cd my-app
 udone dev               # http://127.0.0.1:5199/, edits apply as you save
 udone build             # static files in dist/

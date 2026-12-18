@@ -184,7 +184,7 @@ jobs:
               return 1
             fi
           }
-          for app in react preact solid demo-react demo-preact demo-solid site docs play; do
+          for app in react preact solid demo-react demo-preact demo-solid demo-lit demo-vanilla site docs play; do
             render "$RUNNER_TEMP/$app"
           done
       # The playground's preview takes each kind of edit as udone dev's page
