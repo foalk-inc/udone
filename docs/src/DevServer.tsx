@@ -92,7 +92,7 @@ export default function DevServer() {
           as <code>rewrite</code>, is an error that names it: the backend gets the path as the page
           asked for it.
         </li>
-        <li data-since="0.5.1">
+        <li data-since="0.6.0">
           With <code>"changeOrigin": false</code>, the backend gets the page's{" "}
           <code>Host</code> instead, as behind a reverse proxy that keeps it, such as a CDN in front
           of your server. Use it when the backend decides by <code>Host</code>, as when it checks

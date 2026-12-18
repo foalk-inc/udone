@@ -7,9 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- `udone.proxy` takes `"changeOrigin": false`, Vite's default, in a target's object form: the backend then gets the page's `Host`, as behind a reverse proxy that keeps it, rather than its own. A backend that decides by `Host`, such as one that checks a return URL after login is on its own host, works in `dev` as in production. Before, `false` was an error. `X-Forwarded-Host` carries the page's host either way, and a target written as a string still gets the backend's own `Host`.
 ### Added
 
 - `udone test` supports `?__udone_prelude=<path>` when serving worker scripts so test packages such as `synctest` can inject a same-origin prelude into module and classic workers without modifying worker source.
@@ -23,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `packages` experiment now uses canonical host/path names with `"git:<version>"` (such as `"github.com/owner/repo": "git:^0.1.0"`), matching `jsr:`'s `"canonical name": "platform:version"` convention, rejecting aliases whose key does not match the repository's canonical name or `package.json` `"name"`, and fetching source files over git smart HTTP (`git-upload-pack`) from any HTTPS git host without host-specific archive URLs.
 - The playground updates its preview in place on an edit, as `udone dev` updates its page, instead of loading the page anew: the page keeps running, so React and the other packages are not fetched and run again, a component takes its new code through React Fast Refresh or Solid's hot reload, and a style sheet its new text. React's components keep their state, as in `dev`. An edit that `dev` would reload the page for loads the preview anew, as before: of `index.html`, `package.json` or a JSON file, of a module that does not accept updates (one with no components, or any of Preact's), a package imported anew, a file added or removed, and the first edit after the preview threw. On the playground benchmark, an edit shows in 49 ms instead of 137 with React, and in 46 ms instead of 125 with Solid (Sandpack: 66). The playground runs Solid's development build, as `dev` does, which has its hot reload, and its React template has the `react-refresh` plugin.
 - `build` takes the license comments of the packages, those esbuild calls legal comments (`/*! … */`, `//!`, and comments with `@license` or `@preserve`), out of the files the page loads, and writes them into one file, `udone/licenses.txt`, under the name and version of each package, each once; there is none when no package has any. The page does not load it, so it downloads less: the React counter 0.7 kB less gzipped (77.2 kB to 76.5; Vite: 71.4) and 0.3 kB less with brotli, and the notices still ship with the app. The app's own modules keep none, as before.
+- `udone.proxy` takes `"changeOrigin": false`, Vite's default, in a target's object form: the backend then gets the page's `Host`, as behind a reverse proxy that keeps it, rather than its own. A backend that decides by `Host`, such as one that checks a return URL after login is on its own host, works in `dev` as in production. Before, `false` was an error. `X-Forwarded-Host` carries the page's host either way, and a target written as a string still gets the backend's own `Host`.
 
 ### Fixed
 
