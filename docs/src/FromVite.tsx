@@ -14,6 +14,13 @@ export default function FromVite() {
         <code>import.meta.env</code> with the <code>vite-env</code> plugin. Moving one takes a few
         steps, and udone says each one when it is missing.
       </p>
+      <p data-since="0.6.0">
+        A Solid app must be on Solid 2 first, with <code>solid-js</code> 2 and{" "}
+        <code>@solidjs/web</code>: udone compiles Solid with Solid's own 2.0 compiler, whose code
+        needs Solid 2's runtime, and Solid 1 has no compiler that runs without Node. With{" "}
+        <code>solid-js</code> 1 declared, <code>tidy</code>, <code>dev</code> and{" "}
+        <code>build</code> stop and say so. React and Preact apps move as they are.
+      </p>
 
       <h2>1. Run tidy, and turn on the plugins it names</h2>
       <p>
@@ -33,7 +40,8 @@ export default function FromVite() {
         <code>@/</code> is <code>src/</code>, as shadcn/ui writes it, with nothing to declare:{" "}
         <code>@/lib/utils</code> works as it is. udone reads no other alias; <code>tidy</code>{" "}
         names each import through one, such as <code>~/lib/utils</code>, to write as{" "}
-        <code>@/lib/utils</code>.
+        <code>@/lib/utils</code>. udone reads no <code>tsconfig.json</code>, so its{" "}
+        <code>paths</code> change nothing; keep the file for other tools if you like.
       </p>
 
       <h2>2. Mark where the import map goes</h2>
@@ -52,12 +60,29 @@ export default function FromVite() {
         <code>index.html</code>.
       </p>
 
+      <h2 data-since="0.6.0">With a coding agent</h2>
+      <p data-since="0.6.0">
+        <code>vite.config.*</code> and <code>deno.json</code> say more than these steps cover: a
+        proxy, <code>define</code>, aliases, plugins of the app's own. The{" "}
+        <a href="https://github.com/udone-dev/udone/tree/main/skills/move-to-udone">
+          move-to-udone
+        </a>{" "}
+        skill tells an agent such as Claude Code how each moves, and what to report rather than work
+        around. Put it in the app's <code>.claude/skills/</code> and ask the agent to move the app.
+      </p>
+
       <h2>What stays behind</h2>
       <p>
         <code>vite.config.*</code> is not read, and neither it nor another package manager's
-        lockfile goes into the build or to the browser. A Vite plugin with no udone plugin that does
+        lockfile goes into the build or to the browser. A <code>server.proxy</code> moves to{" "}
+        <code>udone.proxy</code> in <code>package.json</code>, in the same form: see{" "}
+        <a href="/dev-server">Dev server</a>. A Vite plugin with no udone plugin that does
         its work does not move; <a href="/plugins">Plugins</a> lists what udone has, and{" "}
         <a href="/scope">What udone does</a> what it does not do.
+      </p>
+      <p data-since="0.6.0">
+        Decorators compile as standard (TC39) ones; <code>experimentalDecorators</code> is ignored,
+        with a warning. In Lit, write <code>@property() accessor count = 0</code>.
       </p>
     </>
   );

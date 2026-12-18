@@ -1,11 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="105 220 486 486">
   <!-- The udone mascot, simplified to stay legible at 16px. -->
+  <style>
+    .chopsticks { stroke: #2c2627; }
+    @media (prefers-color-scheme: dark) {
+      .chopsticks { stroke: #f2f2f2; }
+    }
+  </style>
   <defs>
     <path id="body" d="M180 357C208 320 249 296 296 296C351 296 396 330 421 378C502 389 573 430 573 500C573 567 523 621 461 621C424 621 393 603 373 574C340 586 304 594 266 594C186 594 123 536 123 461C123 417 146 380 180 357Z"/>
     <clipPath id="body-clip">
       <use href="#body"/>
     </clipPath>
   </defs>
+  <g class="chopsticks" stroke-width="26" stroke-linecap="round">
+    <path d="M380 420L462 246"/>
+    <path d="M418 432L522 262"/>
+  </g>
   <use href="#body" fill="#fdf3dd"/>
   <path clip-path="url(#body-clip)" d="M205 320C310 300 355 370 390 440C430 525 465 570 580 530" fill="none" stroke="#dfc293" stroke-width="28" stroke-linecap="round"/>
   <use href="#body" fill="none" stroke="#2c2627" stroke-width="30" stroke-linejoin="round"/>
@@ -14,4 +24,8 @@
     <circle cx="313" cy="460" r="25"/>
   </g>
   <path d="M234 502C244 526 274 526 284 502" fill="none" stroke="#2c2627" stroke-width="20" stroke-linecap="round"/>
+  <g fill="#f7a39a" opacity="0.7">
+    <ellipse cx="170" cy="500" rx="24" ry="14"/>
+    <ellipse cx="348" cy="500" rx="24" ry="14"/>
+  </g>
 </svg>

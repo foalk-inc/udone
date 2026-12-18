@@ -121,7 +121,7 @@ func (j sheetJoiner) joined(entry, namespace, name string) (css []byte, hoisted 
 				if importmap.PackageImport(app, importer, args.Path) {
 					file, _, ok := j.made.Style(args.Path)
 					if !ok {
-						return external, fmt.Errorf("%s imports %q, which js.importmap.json does not list as a style sheet; run udone tidy", importer, args.Path)
+						return external, fmt.Errorf("%s imports %q, which is neither a file beside it nor a style sheet in js.importmap.json; if it is a package's, run udone tidy", importer, args.Path)
 					}
 					return api.OnResolveResult{Path: file, Namespace: hostedSheetNamespace}, nil
 				}
@@ -226,7 +226,7 @@ func (j sheetJoiner) packageSheet(file string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("package file %s: %w", file, err)
 	}
-	if integrity(css) != j.made.Integrity[file] {
+	if importmap.Integrity(css) != j.made.Integrity[file] {
 		return nil, fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and build again", file, j.pkgDir)
 	}
 	return css, nil

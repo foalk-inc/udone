@@ -45,8 +45,9 @@ type lockPackage struct {
 // lockAnswer is what the resolver answers to a frozen resolve of reqs
 // ("name@range") with lock, or ok false if it cannot tell: the lock is not
 // as the resolver writes it, does not match reqs, or a range is not one it
-// knows how the resolver writes.
-func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte, ok bool) {
+// knows how the resolver writes. jsrRegistry is JSR's registry, as the
+// resolver is told it.
+func lockAnswer(reqs []string, lock []byte, jsrRegistry string) (packages []Package, written []byte, ok bool) {
 	text := strings.ReplaceAll(string(lock), "\r\n", "\n")
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.DisallowUnknownFields()
@@ -56,9 +57,7 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 	}
 	// The specifiers must be the requirements, written as the resolver
 	// writes them.
-	if len(file.Specifiers) != len(reqs) {
-		return nil, nil, false
-	}
+	seenSpecs := map[string]bool{}
 	var roots []string
 	for _, req := range reqs {
 		name, version, ok := splitNameAt(req)
@@ -69,11 +68,16 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 		if !ok {
 			return nil, nil, false
 		}
-		locked, ok := file.Specifiers["npm:"+name+"@"+normalized]
+		specKey := "npm:" + name + "@" + normalized
+		locked, ok := file.Specifiers[specKey]
 		if !ok {
 			return nil, nil, false
 		}
+		seenSpecs[specKey] = true
 		roots = append(roots, name+"@"+locked)
+	}
+	if len(seenSpecs) != len(file.Specifiers) {
+		return nil, nil, false
 	}
 	// How deno_lockfile reads a dependency written as a name alone: the
 	// version of the package of that name, the last one by id.
@@ -87,10 +91,16 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 		versionByName[name] = version
 	}
 	// What the resolver walks: dependencies and optional ones. An optional
-	// peer it writes is among the dependencies too.
+	// peer it writes is among the dependencies too; one that is not, it drops
+	// or fails on.
 	deps := map[string][]string{} // by id
 	for _, id := range ids {
 		p := file.NPM[id]
+		for _, peer := range p.OptionalPeers {
+			if !slices.Contains(p.Dependencies, peer) {
+				return nil, nil, false
+			}
+		}
 		for _, dep := range slices.Concat(p.Dependencies, p.OptionalDependencies) {
 			_, target, ok := readDep(dep, versionByName)
 			if !ok {
@@ -123,8 +133,8 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 	for _, id := range slices.Sorted(maps.Keys(reached)) {
 		p := file.NPM[id]
 		name, version, _ := splitNameAt(id)
-		version, _, _ = strings.Cut(version, "_") // the peers' part of the id
-		if !lockVersion.MatchString(version) {
+		version, peers, hasPeers := strings.Cut(version, "_")
+		if !lockVersion.MatchString(version) || hasPeers && !lockPeers(peers) {
 			return nil, nil, false
 		}
 		// The resolver merges variants of one version that differ only in how
@@ -134,6 +144,16 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 			return nil, nil, false
 		}
 		seen[name+"@"+version] = true
+		// The resolver writes a tarball only for a package of JSR's registry,
+		// and takes back only one on that registry; any other lock it
+		// rewrites, or refuses with what to do.
+		if strings.HasPrefix(name, jsrScope) {
+			if p.Tarball == nil || !strings.HasPrefix(*p.Tarball, jsrRegistry) {
+				return nil, nil, false
+			}
+		} else if p.Tarball != nil {
+			return nil, nil, false
+		}
 		var pkg Package
 		pkg.ID, pkg.Name, pkg.Version = id, name, version
 		pkg.Dist.Tarball = defaultTarball(name, version)
@@ -151,6 +171,20 @@ func lockAnswer(reqs []string, lock []byte) (packages []Package, written []byte,
 // lockVersion is a version as the resolver prints it, which the id holds
 // as it is: no leading zeros, no build metadata.
 var lockVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$`)
+
+// lockPeers reports whether peers, the part of an id after its version, is
+// name@version ones joined by "_", as the resolver prints them. The resolver
+// rejects an empty one. A name with "_" in it, which this cannot split, is
+// left to the resolver too.
+func lockPeers(peers string) bool {
+	for _, peer := range strings.Split(peers, "_") {
+		_, version, ok := splitNameAt(peer)
+		if !ok || !lockVersion.MatchString(version) {
+			return false
+		}
+	}
+	return true
+}
 
 // splitNameAt splits "name@rest" at the "@" after the name, which may start
 // with one, as "@scope/name" does.
@@ -193,7 +227,7 @@ func defaultTarball(name, version string) string {
 	if strings.HasPrefix(name, "@") {
 		_, base, _ = strings.Cut(name, "/")
 	}
-	return Registry + name + "/-/" + base + "-" + version + ".tgz"
+	return Public.NPM + name + "/-/" + base + "-" + version + ".tgz"
 }
 
 // printLock prints the lock as deno_lockfile does, with only the packages
@@ -241,6 +275,8 @@ func printLock(file lockFile, reached map[string]bool) (string, bool) {
 	b.WriteString("\n}\n")
 	return b.String(), true
 }
+
+var sha512Integrity = regexp.MustCompile(`^sha512-[A-Za-z0-9+/]{86}==$`)
 
 // printPackage prints one package of the npm section, at its indent.
 func printPackage(b *bytes.Buffer, p lockPackage, multiple map[string]bool) bool {
@@ -312,6 +348,12 @@ func printPackage(b *bytes.Buffer, p lockPackage, multiple map[string]bool) bool
 			field(name)
 			b.WriteString("true")
 		}
+	}
+	// The resolver prints an integrity only if it reads one, as "0" or ""
+	// it does not. Rather than learn its rules, any but a sha512 one, as
+	// the registry gives today, goes to the resolver.
+	if p.Integrity != nil && !sha512Integrity.MatchString(*p.Integrity) {
+		return false
 	}
 	b.WriteByte('{')
 	if p.Integrity != nil {

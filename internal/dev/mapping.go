@@ -38,6 +38,17 @@ type mapping struct {
 	mu        sync.Mutex
 	refreshMu sync.Mutex
 	made      importmap.Record
+	// esm is what of made runs as ES modules, made on first use; nil
+	// until then and after made changes.
+	esm *esm
+	// nonce makes the URLs of the modules of esm differ from those of
+	// another run of dev, which may have made them differently.
+	nonce string
+	// generation counts the changes of made, for the same.
+	generation int
+	// local is whether dev serves the package files from pkgDir, below
+	// /@udone/npm/, rather than the page getting them from the CDN.
+	local bool
 	// walked is what the last walk of the app saw, so that an edit that
 	// imports nothing new need not walk it again. It is nil before the first
 	// walk and after one that failed, when only a walk can tell.
@@ -98,13 +109,114 @@ func (m *mapping) head(prefix, udone string) (string, error) {
 func (m *mapping) loader(prefix string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.made.Loader(prefix, "development")
+	e, err := m.esmLocked()
+	if err != nil {
+		return "", err
+	}
+	urls := make(map[string]string, len(e.modules))
+	for file := range e.modules {
+		urls[file] = e.url(file)
+	}
+	return m.made.Loader(prefix, "development", urls)
 }
 
-func (m *mapping) wrapper(specifier string) (string, bool) {
+func (m *mapping) wrapper(specifier string) (string, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.made.Wrapper(specifier)
+	e, err := m.esmLocked()
+	if err != nil {
+		return "", false, err
+	}
+	code, ok := m.made.ModuleWrapper(specifier, e.modules, e.url)
+	return code, ok, nil
+}
+
+// esm is the CommonJS files of a record that dev serves as ES modules of
+// their own, below dir.
+type esm struct {
+	modules map[string]bool
+	dir     string            // the path below udone's own files, ending in /
+	codes   map[string]string // the modules made so far
+}
+
+// url is the URL of a package file for a module of e: the module of a
+// CommonJS file of modules, or the file itself.
+func (e *esm) url(file string) string {
+	if e.modules[file] {
+		return "/@udone/" + e.dir + file
+	}
+	return "/@udone/npm/" + file
+}
+
+// esmLocked is m.esm, made if need be, with m.mu held. Without the packages
+// on disk to serve, when the page gets them from the CDN, nothing runs as a
+// module.
+func (m *mapping) esmLocked() (*esm, error) {
+	if m.esm != nil {
+		return m.esm, nil
+	}
+	e := &esm{dir: fmt.Sprintf("esm/%s-%d/", m.nonce, m.generation), modules: map[string]bool{}, codes: map[string]string{}}
+	if m.local {
+		var err error
+		if e.modules, err = m.made.Modules(m.read); err != nil {
+			return nil, err
+		}
+	}
+	m.esm = e
+	return e, nil
+}
+
+// read is the package file in pkgDir.
+func (m *mapping) read(file string) ([]byte, error) {
+	treePath, err := importmap.TreePath(file)
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(filepath.Join(m.pkgDir, filepath.FromSlash(treePath)))
+}
+
+// source is the package file as published, checked against the record.
+func (m *mapping) source(file string) ([]byte, error) {
+	code, err := m.read(file)
+	if err != nil {
+		return nil, err
+	}
+	if importmap.Integrity(code) != m.made.Integrity[file] {
+		return nil, fmt.Errorf("%s in the cache does not match js.importmap.json; delete %s and restart dev", file, m.pkgDir)
+	}
+	return code, nil
+}
+
+// module is what dev serves at rel, a path below udone's own files in the
+// directory of the modules: the module of a CommonJS file, made if need be,
+// or else the package file at that path, to redirect to, such as the
+// source map a module's comment names. Both are empty for any other path.
+func (m *mapping) module(rel string) (code, file string, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, err := m.esmLocked()
+	if err != nil {
+		return "", "", err
+	}
+	file, ok := strings.CutPrefix(rel, e.dir)
+	if !ok || !m.local {
+		return "", "", nil
+	}
+	if !e.modules[file] {
+		return "", file, nil
+	}
+	if code, ok := e.codes[file]; ok {
+		return code, file, nil
+	}
+	source, err := m.source(file)
+	if err != nil {
+		return "", "", err
+	}
+	if code, err = m.made.Module(file, source, "development", e.url); err != nil {
+		return "", "", err
+	}
+	e.codes[file] = code
+	return code, file, nil
 }
 
 func (m *mapping) style(specifier string) (file, integrity string, ok bool) {
@@ -115,6 +227,9 @@ func (m *mapping) style(specifier string) (file, integrity string, ok bool) {
 
 // sheet points the @imports of packages' sheets in css, the style sheet name
 // of app, plain or a compiled CSS module, at url of their files, as importmap.Map.Sheet does.
+// When url is the CDN's, such a package sheet loads from the CDN without
+// integrity, as a CSS @import has no way to carry it; build hosts the sheet
+// and checks it.
 func (m *mapping) sheet(app fs.FS, name string, css []byte, url func(file string) string) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -244,8 +359,8 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	var missing []string
 	for specifier := range app.Imports {
 		if _, ok := cur.Imports[specifier]; !ok {
-			if name := importmap.PackageName(specifier); !m.declared.Declares(name) && !importmap.Provided(m.declared.Udone.Plugins, specifier) {
-				return false, fmt.Errorf("%q: %s is not in package.json; run tidy and restart dev", specifier, name)
+			if _, ok := m.declared.DeclaredPackage(specifier); !ok && !importmap.Provided(m.declared.Udone.Plugins, specifier) {
+				return false, fmt.Errorf("%q: %s is not in package.json; run tidy and restart dev", specifier, importmap.PackageName(specifier))
 			}
 			missing = append(missing, specifier)
 		}
@@ -269,7 +384,7 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	if err := m.fetcher.Fetch(ctx, cacheDir, pkgDir, m.packages); err != nil {
 		return false, err
 	}
-	made, err := importmap.Make(ctx, m.c, m.production, m.appDir, pkgDir, m.packages, m.declared.Udone.Plugins)
+	made, err := importmap.Make(ctx, m.c, m.production, m.appDir, pkgDir, m.packages, m.declared.JSR(), m.declared.Udone.Plugins)
 	if err != nil {
 		return false, err
 	}
@@ -279,6 +394,8 @@ func (m *mapping) walk(ctx context.Context) (updated bool, err error) {
 	}
 	m.mu.Lock()
 	m.made = *made
+	m.esm = nil
+	m.generation++
 	m.mu.Unlock()
 	m.log.Info("import map updated", "for", strings.Join(missing, ", "), "took", time.Since(start).Round(time.Millisecond))
 	m.warnMade(made)

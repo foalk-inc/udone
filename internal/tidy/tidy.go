@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/foalk-inc/udone/internal/compat"
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/npm"
 )
@@ -42,8 +43,10 @@ var npmName = regexp.MustCompile(`^(@[a-z0-9-][a-z0-9._-]*/)?[a-z0-9-][A-Za-z0-9
 
 // Tidy makes "dependencies" in package.json match what src imports. A package
 // that js.lock already holds is declared at that version, and another one at
-// the newest version r allows. devDependencies are left alone. content and
-// lock are package.json and js.lock as they are.
+// the newest version r allows. devDependencies are left alone. What only
+// tests import is not added, as the tool that runs them may find it elsewhere,
+// but a dependency a test still mentions is kept. content and lock are
+// package.json and js.lock as they are.
 func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, lock []byte) (Result, error) {
 	unchanged := Result{Manifest: content, Lock: lock}
 	m, err := npm.ParseManifest(content)
@@ -74,6 +77,10 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 	used := map[string]bool{}
 	for specifier := range walked.Imports {
 		if importmap.Provided(m.Udone.Plugins, specifier) {
+			continue
+		}
+		if name, ok := m.DeclaredPackage(specifier); ok {
+			used[name] = true
 			continue
 		}
 		if name := importmap.PackageName(specifier); npmName.MatchString(name) {
@@ -148,8 +155,9 @@ func versionsByName(packages []npm.Package) map[string]string {
 	return versions
 }
 
-// sources lists every module and style sheet below src, with their text. Unlike
-// dev, tidy looks at all of them, not only what main.tsx reaches.
+// sources lists every module and style sheet below src but the tests and
+// declaration files, with the text of all of them, theirs too. Unlike dev, tidy looks at all of
+// them, not only what main.tsx reaches.
 func sources(appDir string) (files []string, text string, err error) {
 	srcDir := filepath.Join(appDir, "src")
 	if _, err := os.Stat(srcDir); errors.Is(err, fs.ErrNotExist) {
@@ -160,9 +168,6 @@ func sources(appDir string) (files []string, text string, err error) {
 		if err != nil || entry.IsDir() {
 			return err
 		}
-		if strings.HasSuffix(name, ".d.ts") {
-			return nil
-		}
 		switch filepath.Ext(name) {
 		case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".css":
 		default:
@@ -172,7 +177,14 @@ func sources(appDir string) (files []string, text string, err error) {
 		if err != nil {
 			return err
 		}
-		files = append(files, name)
+		rel, err := filepath.Rel(appDir, name)
+		if err != nil {
+			return err
+		}
+		// A declaration file is no module, but what it names is used.
+		if !compat.IsTest(filepath.ToSlash(rel)) && !strings.HasSuffix(name, ".d.ts") {
+			files = append(files, name)
+		}
 		all.Write(content)
 		all.WriteByte('\n')
 		return nil

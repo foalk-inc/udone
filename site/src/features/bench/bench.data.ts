@@ -1,5 +1,5 @@
 // Copied from the Bench workflow's run of bench/worktree;
-// docs.udone.dev/benchmarks has every benchmark graph and links to raw JSON.
+// docs.udone.dev/benchmarks has the charts and links to the run with the JSON.
 export interface Row {
   readonly tool: string;
   readonly warmMs: number;
@@ -15,14 +15,14 @@ export interface Bench {
 }
 
 export const bench: Bench = {
-  date: "2026-12-14",
+  date: "2026-12-18",
   machine: "linux/amd64, 4 cpus",
   worktrees: 10,
   rows: [
-    { tool: "udone", warmMs: 230, bytes: 12533, atOnceMs: 1364 },
-    { tool: "Vite, npm", warmMs: 1415, bytes: 83122020, atOnceMs: 7776 },
-    { tool: "Vite, pnpm", warmMs: 1057, bytes: 2837558, atOnceMs: 6046 },
-    { tool: "Vite, Bun", warmMs: 606, bytes: 2805043, atOnceMs: 3411 },
-    { tool: "Vite, Deno", warmMs: 605, bytes: 2808578, atOnceMs: 3297 },
+    { tool: "udone", warmMs: 199, bytes: 12533, atOnceMs: 956 },
+    { tool: "Vite, npm", warmMs: 1142, bytes: 83122020, atOnceMs: 5659 },
+    { tool: "Vite, pnpm", warmMs: 815, bytes: 2837558, atOnceMs: 4360 },
+    { tool: "Vite, Bun", warmMs: 454, bytes: 2805043, atOnceMs: 2279 },
+    { tool: "Vite, Deno", warmMs: 464, bytes: 2808578, atOnceMs: 2454 },
   ],
 };

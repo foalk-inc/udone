@@ -1,12 +1,14 @@
 {
-  "lock": "36981be430860601",
+  "lock": "ddd75114580f6b25",
   "plugins": [
     "commonjs",
-    "react"
+    "react",
+    "react-refresh"
   ],
   "imports": {
     "react": "react@19.3.1/index.js",
     "react-dom/client": "react-dom@19.3.1/client.js",
+    "react-refresh/runtime": "react-refresh@0.19.0/runtime.js",
     "react/jsx-dev-runtime": "react@19.3.1/jsx-dev-runtime.js"
   },
   "integrity": {
@@ -14,6 +16,8 @@
     "react-dom@19.3.1/cjs/react-dom.development.js": "sha384-eernvsDfqKlOdRHw9AuzufpFSdTDA5W3WZErn2uO3u9ZKaCy4vRj9zKQXav9CPdy",
     "react-dom@19.3.1/client.js": "sha384-8ZTuq8DGnTeed6U1IMLEC5u0JzLp8Ok+Z1KmxzObPvypoEs3DcjqMvriOO2eUIt0",
     "react-dom@19.3.1/index.js": "sha384-HiKRb2wv1W/26LJldWWMTd3UgCRCCLMrXaXx8qgeRt3VFb+4vrrZJfTqRIkSxAho",
+    "react-refresh@0.19.0/cjs/react-refresh-runtime.development.js": "sha384-iv53t1WKKzsqkrA8OAndqrPK/WNfGkD5XCZ9Tnko7JOlTngg1Q/oqRddMVhKZEV1",
+    "react-refresh@0.19.0/runtime.js": "sha384-tP3g9Yc/NuucH2xSf4lZm4bREjQT15SRM+Q7HrpCg5UuhycL6+rftDt3KinU8gr7",
     "react@19.3.1/cjs/react-jsx-dev-runtime.development.js": "sha384-mal+mJa02Kt0nGjif3Tvieawt/0w7Ke7aTKiKtd/ePOyiOFMg/us+O1z/ExeFxFp",
     "react@19.3.1/cjs/react.development.js": "sha384-awkybx4D5SEYpJ022bKMdA9S6Z2kYxEiB+5K3g1DDIOHA7L/d+rCe0C7K00pSzkE",
     "react@19.3.1/index.js": "sha384-FCv1cf5NltNjJ1CO1oKdBRrZdUM2CuQdmf8lVeciDDdZ8wmkLaKndyPFl5O4RuxF",
@@ -24,6 +28,7 @@
   "commonjs": [
     "react",
     "react-dom/client",
+    "react-refresh/runtime",
     "react/jsx-dev-runtime"
   ],
   "requires": {
@@ -40,6 +45,10 @@
     },
     "react-dom@19.3.1/index.js": {
       "./cjs/react-dom.development.js": "react-dom@19.3.1/cjs/react-dom.development.js"
+    },
+    "react-refresh@0.19.0/cjs/react-refresh-runtime.development.js": {},
+    "react-refresh@0.19.0/runtime.js": {
+      "./cjs/react-refresh-runtime.development.js": "react-refresh@0.19.0/cjs/react-refresh-runtime.development.js"
     },
     "react@19.3.1/cjs/react-jsx-dev-runtime.development.js": {
       "react": "react@19.3.1/index.js"
@@ -61,6 +70,19 @@
       "createRoot",
       "hydrateRoot",
       "version"
+    ],
+    "react-refresh@0.19.0/runtime.js": [
+      "_getMountedRootCount",
+      "collectCustomHooksForSignature",
+      "createSignatureFunctionForTransform",
+      "getFamilyByID",
+      "getFamilyByType",
+      "hasUnrecoverableErrors",
+      "injectIntoGlobalHook",
+      "isLikelyComponentType",
+      "performReactRefresh",
+      "register",
+      "setSignature"
     ],
     "react@19.3.1/index.js": [
       "Activity",

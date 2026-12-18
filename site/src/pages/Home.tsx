@@ -1,4 +1,5 @@
-import { For } from "solid-js";
+import { For, Show } from "solid-js";
+import BrandIcon, { type BrandName } from "../components/BrandIcon.tsx";
 import ButtonLink from "../components/ButtonLink.tsx";
 import FeatureGrid from "../components/FeatureGrid.tsx";
 import type { Feature } from "../components/FeatureGrid.tsx";
@@ -11,7 +12,7 @@ import DemoFrame from "../features/demo/DemoFrame.tsx";
 import Benchmarks from "../features/bench/Benchmarks.tsx";
 import Footprint from "../features/bench/Footprint.tsx";
 
-const repo = "https://github.com/foalk-inc/udone";
+const repo = "https://github.com/udone-dev/udone";
 const docs = "https://docs.udone.dev";
 
 const session: readonly Line[] = [
@@ -25,10 +26,34 @@ const session: readonly Line[] = [
   { kind: "dim", text: "no node_modules · no install scripts · nothing bundled" },
 ];
 
-const frameworks = [
-  { name: "React", note: "as npm publishes it", class: "fw-react" },
-  { name: "Preact", note: "with preact-compat", class: "fw-preact" },
-  { name: "Solid", note: "official compiler", class: "fw-solid" },
+// What udone builds with, in two kinds: the UI frameworks it compiles, named
+// alone, and what it works with beside them, with how.
+type StackItem = { name: BrandName; note?: string };
+
+const stack: readonly { label: string; items: readonly StackItem[] }[] = [
+  {
+    label: "UI frameworks",
+    items: [
+      { name: "React" },
+      { name: "Preact" },
+      { name: "Solid" },
+    ],
+  },
+  {
+    label: "Works with",
+    items: [
+      { name: "Hono", note: "typed calls to your API" },
+      { name: "Tailwind CSS", note: "built in, no Node" },
+      { name: "npm", note: "packages as published" },
+    ],
+  },
+];
+
+// Projects built with udone, as listed in ADOPTERS.md.
+const adopters = [
+  { name: "udone.dev", href: "https://udone.dev" },
+  { name: "docs.udone.dev", href: "https://docs.udone.dev" },
+  { name: "foalk", href: "https://foalk.app" },
 ] as const;
 
 const features: readonly Feature[] = [
@@ -42,13 +67,13 @@ const features: readonly Feature[] = [
     icon: "layers",
     title: "Edits that keep state",
     body:
-      "Changes apply in place, and Solid components keep their state.",
+      "Changes apply in place. Solid components keep their state, and React's with react-refresh.",
   },
   {
     icon: "globe",
     title: "Static, optimized output",
     body:
-      "Plain files for any host: your code bundled, each package file minified and hashed.",
+      "Plain files for any host: your code bundled, each package minified and hashed.",
   },
 ];
 
@@ -61,12 +86,12 @@ const steps = [
   {
     title: "Compiled when the browser asks",
     body:
-      "Solid's own compiler or esbuild, inside one binary.",
+      "TypeScript and each framework's JSX, compiled inside one binary.",
   },
   {
     title: "Packages served as published",
     body:
-      "Never bundled: an import map points to each file, with its hash.",
+      "Never bundled with your code: an import map points to each, with its hash.",
   },
 ] as const;
 
@@ -81,13 +106,13 @@ const safety: readonly Feature[] = [
     icon: "box",
     title: "Every file checked",
     body:
-      "npm's sha512 on download, and a sha384 the browser checks before running it.",
+      "npm's sha512 on download, and a hash the browser checks before running it.",
   },
   {
     icon: "globe",
     title: "No telemetry",
     body:
-      "udone talks to the npm registry and the CDN, and nothing else.",
+      "udone talks to the npm registry, the CDN and GitHub's releases of udone and Tailwind, and nothing else.",
   },
 ];
 
@@ -124,18 +149,27 @@ export default function Home() {
         </div>
       </section>
 
-      <section class="frameworks" aria-label="Frameworks">
-        <p>Works with the JS, TS, JSX and TSX you already write</p>
-        <ul>
-          <For each={frameworks}>
-            {(fw) => (
-              <li class={fw.class}>
-                <strong>{fw.name}</strong>
-                <span>{fw.note}</span>
-              </li>
-            )}
-          </For>
-        </ul>
+      <section class="frameworks" aria-label="Frameworks and tools">
+        <For each={stack}>
+          {(group) => (
+            <>
+              <p>{group.label}</p>
+              <ul>
+                <For each={group.items}>
+                  {(item) => (
+                    <li>
+                      <strong>
+                        <BrandIcon name={item.name} />
+                        {item.name}
+                      </strong>
+                      <Show when={item.note}>{(note) => <span>{note()}</span>}</Show>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </>
+          )}
+        </For>
       </section>
 
       <section class="section" aria-labelledby="dx-title">
@@ -191,13 +225,13 @@ export default function Home() {
             {": "}
             <span class="t-str">"/@udone/cjs/react.js"</span>
             {",\n    "}
-            <span class="t-key">"solid-js"</span>
+            <span class="t-key">"nanoid"</span>
             {": "}
-            <span class="t-str">"https://cdn.jsdelivr.net/npm/solid-js@2.0.5/dist/solid.js"</span>
+            <span class="t-str">"https://cdn.jsdelivr.net/npm/nanoid@5.1.5/index.browser.js"</span>
             {"\n  },\n  "}
             <span class="t-key">"integrity"</span>
             {": {\n    "}
-            <span class="t-str">"https://cdn.jsdelivr.net/…/solid.js"</span>
+            <span class="t-str">"https://cdn.jsdelivr.net/…/index.browser.js"</span>
             {": "}
             <span class="t-str">"sha384-…"</span>
             {"\n  }\n}\n"}
@@ -212,7 +246,7 @@ export default function Home() {
         <p class="kicker">Safe by default</p>
         <h2 id="safe-title" class="section-title">Nothing runs that you did not write</h2>
         <p class="section-lead">Package code runs only in the browser, after the browser checks it.</p>
-        <FeatureGrid items={safety} />
+        <FeatureGrid items={safety} cards />
       </section>
 
       <section class="section oss" aria-labelledby="oss-title">
@@ -230,10 +264,27 @@ export default function Home() {
           <ButtonLink variant="ghost" href={`${repo}/discussions`}>
             Discussions
           </ButtonLink>
-          <ButtonLink variant="ghost" href={`${docs}/decisions`}>
-            Design decisions
+          <ButtonLink variant="ghost" href="https://discord.gg/Wzc9tfnwZ6">
+            <BrandIcon name="Discord" />
+            Discord
           </ButtonLink>
         </div>
+      </section>
+
+      <section class="adopters" aria-labelledby="adopters-title">
+        <p id="adopters-title">Used by</p>
+        <ul>
+          <For each={adopters}>
+            {(adopter) => (
+              <li>
+                <a href={adopter.href}>{adopter.name}</a>
+              </li>
+            )}
+          </For>
+        </ul>
+        <a class="adopters-add" href={`${repo}/blob/main/ADOPTERS.md`}>
+          Add your project
+        </a>
       </section>
 
       <section class="cta" aria-labelledby="cta-title">

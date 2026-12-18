@@ -32,9 +32,14 @@ func Serve(ctx context.Context, c Config, in io.Reader, out, logs io.Writer) err
 	app := filepath.ToSlash(c.AppDir)
 	// The server looks for tsconfig.json; udone's stands in for the app's,
 	// whose aliases it holds.
-	fs, err := appFS(c, app, "tsconfig.json")
+	o, err := appOverlay(c, app, "tsconfig.json", []string{"src", envTypesName})
 	if err != nil {
 		return err
+	}
+	inReader, outWriter := lsp.ToReader(in), lsp.ToWriter(out)
+	if o.tree != "" {
+		inReader = &remapReader{r: lsproto.NewBaseReader(in), rewrite: inwardRewrite(o)}
+		outWriter = &remapWriter{w: lsproto.NewBaseWriter(out), plain: outWriter, rewrite: outwardRewrite(o)}
 	}
 	docs := &documents{
 		app:      app,
@@ -46,11 +51,11 @@ func Serve(ctx context.Context, c Config, in io.Reader, out, logs io.Writer) err
 		text: map[lsproto.DocumentUri]string{},
 	}
 	s := lsp.NewServer(&lsp.ServerOptions{
-		In:                 lsp.ToReader(in),
-		Out:                lsp.ToWriter(out),
+		In:                 inReader,
+		Out:                outWriter,
 		Err:                logs,
 		Cwd:                app,
-		FS:                 fs,
+		FS:                 bundled.WrapFS(o),
 		DefaultLibraryPath: bundled.LibPath(),
 		// No TypingsLocation and no NpmInstall: types come from the lock's
 		// packages, never from npm at the editor's request.

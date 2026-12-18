@@ -64,6 +64,10 @@ export default function Plugins() {
         {" "}
         <code>package.json</code> declares.
       </p>
+      <p data-since="0.6.0">
+        Plain TypeScript and Lit need no runtime. Lit's decorators are TC39's, with{" "}
+        <code>accessor</code> on a property: udone reads no <code>experimentalDecorators</code>.
+      </p>
 
       <h2>commonjs</h2>
       <p>
@@ -86,6 +90,18 @@ export default function Plugins() {
         From 0.5.0, the loader runs each file as a script from a <code>blob:</code>{" "}
         URL instead, after checking its integrity, so a Content Security Policy needs{" "}
         <code>blob:</code> in <code>script-src</code>, not <code>unsafe-eval</code>.
+      </p>
+      <p data-since="0.5.0">
+        In <code>dev</code>, with the packages in udone's cache, a CommonJS file that starts with
+        {" "}
+        <code>"use strict"</code>, as React's do, and requires only files that do too, is an ES
+        module of its own instead, as in a build, at a URL the browser may keep. The browser keeps
+        the code it compiled from it as well, so a reload does not compile React again: a reload of
+        the React counter shows the page in about 76 ms instead of 128. The URL changes each time
+        {" "}
+        <code>dev</code>{" "}
+        starts. Other files, and the packages <code>dev</code>{" "}
+        takes from the CDN, still go through the loader.
       </p>
       <p>
         <code>build</code>{" "}

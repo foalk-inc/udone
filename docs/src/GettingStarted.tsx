@@ -44,7 +44,7 @@ export default function GettingStarted() {
       <CodeBlock code={installWindows} label="PowerShell command" />
       <p>
         The installer downloads the binary for your system from the{" "}
-        <a href="https://github.com/foalk-inc/udone/releases">GitHub release</a>, checks it against
+        <a href="https://github.com/udone-dev/udone/releases">GitHub release</a>, checks it against
         the release's <code>SHA256SUMS</code>, and puts it in{" "}
         <code>~/.udone/bin</code>, adding that to your <code>PATH</code>. Set{" "}
         <code>UDONE_VERSION</code> to install a given version, such as <code>0.1.0</code>. The
@@ -66,6 +66,10 @@ export default function GettingStarted() {
         <code>http://127.0.0.1:5199/</code>; edits under <code>src</code> apply as you save.{" "}
         <code>udone build</code> writes the app as static files to <code>dist</code>.
       </p>
+      <p data-since="0.6.0">
+        <code>-template lit</code> and <code>-template vanilla</code> write a Lit or a plain
+        TypeScript app.
+      </p>
 
       <h2>React and Preact</h2>
       <p>
@@ -80,7 +84,11 @@ export default function GettingStarted() {
         React is published as CommonJS only. Turn on the <code>commonjs</code> plugin in{" "}
         <code>package.json</code>{" "}
         and a small loader runs React's files in the browser as they are published, checked against
-        their hashes; nothing is converted.{" "}
+        their hashes.{" "}
+        <span data-since="0.5.0">
+          With the packages in udone's cache, <code>dev</code> serves React's files as ES modules
+          instead.
+        </span>{" "}
         <span>
           <code>build</code> minifies them and makes them ES modules.
         </span>{" "}
@@ -135,8 +143,8 @@ export default function GettingStarted() {
         <code>composes</code> from another file, and Tailwind in a CSS module, are not supported.
       </p>
       <p data-since="0.5.0">
-        A style sheet of yours, a CSS module too, may <code>@import</code> a package's sheet by its
-        name, as <code>@import "@fontsource/inter/700.css"</code>: <code>dev</code> and{" "}
+        A style sheet of yours under <code>src</code>, a CSS module too, may <code>@import</code> a
+        package's sheet by its name, as <code>@import "@fontsource/inter/700.css"</code>: <code>dev</code> and{" "}
         <code>build</code> point it at the package's file. That sheet loads on its own, so a CSS
         module leaves its class names as they are, for the package's markup uses them as published.
       </p>
@@ -188,6 +196,14 @@ export default function GettingStarted() {
       <div data-since="0.5.0">
         <CodeBlock code={neovim} label="init.lua" />
       </div>
+      <p data-since="0.6.0">
+        Going to the definition of a name a package exports opens the package's file in udone's
+        cache, where it is, not in an app's <code>node_modules</code>, which is not there.{" "}
+        <code>udonels doc PACKAGE [SYMBOL]</code> reads the same types from the terminal: every
+        export of a package with its JSDoc, or one export in full, with the members of a class,
+        interface or enum; a member follows a dot, as <code>Box.get</code>. It takes the app from
+        the current directory, through <code>udone env</code>.
+      </p>
       <p data-since="0.5.0">
         At the top of <code>index.html</code>, a code lens says which browsers run the whole app,
         as <code>udone check -browsers</code> counts them: <code>Runs in Chrome 111, Edge 111,
