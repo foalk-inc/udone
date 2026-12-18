@@ -302,8 +302,10 @@ func TestSources_Run_Globbed(t *testing.T) {
 		want   string
 	}{
 		"a matched file changes": {
-			change: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "content", "posts", "a.md"), "# A, again\n") },
-			want:   "content/posts/a.md",
+			change: func(t *testing.T, dir string) {
+				write(t, filepath.Join(dir, "content", "posts", "a.md"), "# A, again\n")
+			},
+			want: "content/posts/a.md",
 		},
 		"a file comes that the glob matches": {
 			change: func(t *testing.T, dir string) { write(t, filepath.Join(dir, "content", "posts", "b.md"), "# B\n") },
