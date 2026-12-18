@@ -7,12 +7,11 @@ import (
 	"github.com/foalk-inc/udone/internal/viteglob"
 )
 
-// rewriter gives the app's compiled modules what its plugins add to
-// import.meta: the env (vite-env) and glob (vite-glob).
+// rewriter gives the app's compiled modules what udone adds to import.meta:
+// the env and glob, as Vite defines them.
 type rewriter struct {
-	env  viteenv.Env
-	glob viteglob.Glob
-	app  fs.FS
+	env viteenv.Env
+	app fs.FS
 }
 
 // Module rewrites code, the compiled module of the app file named name.
@@ -21,6 +20,6 @@ func (r rewriter) Module(name, code string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	code, _, err = r.glob.Module(r.app, name, code)
+	code, _, err = viteglob.Module(r.app, name, code)
 	return code, err
 }

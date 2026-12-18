@@ -1,8 +1,7 @@
 // Package viteenv gives the app's modules import.meta.env as Vite defines
-// it, when the vite-env plugin is on: the VITE_ variables of the app's .env
-// files and of the environment, and MODE, DEV, PROD, SSR and BASE_URL. A
-// browser's import.meta has no env, so without the plugin a module that reads
-// it is an error, rather than a blank page.
+// it: the VITE_ variables of the app's .env files and of the environment, and
+// MODE, DEV, PROD, SSR and BASE_URL. udone does it for every app since 0.6.1;
+// it took the vite-env plugin before.
 //
 // The values are written into the app's code, which anyone can read: as with
 // Vite, only names that start with VITE_ get there, and they must hold no
@@ -27,7 +26,8 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 )
 
-// Plugin is the name package.json turns it on by.
+// Plugin is the name package.json turned it on by before 0.6.1, which only
+// warns now.
 const Plugin = "vite-env"
 
 // prefix starts the names that reach the page.
@@ -37,7 +37,6 @@ var jsIdent = regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
 
 // Env is what the app's modules get as import.meta.env.
 type Env struct {
-	on     bool
 	define map[string]string // what esbuild replaces, with what
 	unset  *unset            // the reads of names that have no value
 }
@@ -53,10 +52,7 @@ type unset struct {
 // "production", if plugins has Plugin. Its files are read in Vite's order,
 // a later one winning: .env, .env.local, .env.[mode], .env.[mode].local. A
 // variable of the environment wins over them all.
-func New(plugins []string, appDir, mode string) (Env, error) {
-	if !slices.Contains(plugins, Plugin) {
-		return Env{}, nil
-	}
+func New(appDir, mode string) (Env, error) {
 	values := map[string]string{}
 	for _, name := range Files(mode) {
 		content, err := os.ReadFile(filepath.Join(appDir, name))
@@ -98,7 +94,7 @@ func New(plugins []string, appDir, mode string) (Env, error) {
 		return Env{}, err
 	}
 	define["import.meta.env"] = string(object)
-	return Env{on: true, define: define, unset: &unset{reads: map[string]bool{}}}, nil
+	return Env{define: define, unset: &unset{reads: map[string]bool{}}}, nil
 }
 
 // Files are the names of the env files New reads for mode, in its order.
@@ -170,9 +166,8 @@ func parseValue(value string) string {
 	return value
 }
 
-// marker is what import.meta.env becomes when the plugin is off, to find out
-// whether code reads it: esbuild replaces the expression, not text in strings
-// or comments.
+// marker is what import.meta.env becomes to find out which names code reads:
+// esbuild replaces the expression, not text in strings or comments.
 const marker = "__udoneImportMetaEnv"
 
 // WithoutUnset returns a copy of e that skips tracking unset env reads.
@@ -182,21 +177,15 @@ func (e Env) WithoutUnset() Env {
 }
 
 // Module gives code, the compiled module of the app file named file, the
-// env. Without the plugin, one that reads import.meta.env is an error.
+// env.
 func (e Env) Module(file, code string) (string, error) {
 	if !strings.Contains(code, "import.meta.env") {
 		return code, nil
 	}
-	if !e.on || e.unset != nil {
+	if e.unset != nil {
 		reads, err := marked(file, code, api.LoaderJS)
 		if err != nil {
 			return "", err
-		}
-		if !e.on {
-			if bytes.Contains(reads, []byte(marker)) {
-				return "", missing(file)
-			}
-			return code, nil
 		}
 		e.noteUnset(file, reads)
 	}
@@ -245,29 +234,4 @@ func (e Env) Unset() []string {
 	e.unset.mu.Lock()
 	defer e.unset.mu.Unlock()
 	return slices.Sorted(maps.Keys(e.unset.reads))
-}
-
-// Reads reports whether source, the app file named file as written, reads
-// import.meta.env.
-func Reads(file string, source []byte) (bool, error) {
-	if !bytes.Contains(source, []byte("import.meta.env")) {
-		return false, nil
-	}
-	loader, ok := loaders[filepath.Ext(file)]
-	if !ok {
-		return false, nil
-	}
-	reads, err := marked(file, string(source), loader)
-	return bytes.Contains(reads, []byte(marker)), err
-}
-
-// loaders read the app's modules as written.
-var loaders = map[string]api.Loader{
-	".js": api.LoaderJS, ".mjs": api.LoaderJS, ".jsx": api.LoaderJSX, ".ts": api.LoaderTS, ".tsx": api.LoaderTSX,
-}
-
-// missing is the error for a module that reads import.meta.env without the
-// plugin.
-func missing(file string) error {
-	return fmt.Errorf("%s reads import.meta.env, which a browser does not have; add %q to udone.plugins in package.json", file, Plugin)
 }

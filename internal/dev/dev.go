@@ -780,7 +780,7 @@ func (s *server) module(name, code string) (string, error) {
 	}
 	if err == nil {
 		var patterns []string
-		code, patterns, err = viteglob.New(s.plugins).Module(s.app, name, code)
+		code, patterns, err = viteglob.Module(s.app, name, code)
 		s.globbed(name, patterns)
 	}
 	if err == nil {
@@ -799,12 +799,8 @@ func (s *server) resolver() *compat.Resolver {
 	return s.files.Load()
 }
 
-// env is import.meta.env as the .env files have it now. Without the vite-env
-// plugin it is empty, and no file is looked at.
+// env is import.meta.env as the .env files have it now.
 func (s *server) env() (viteenv.Env, error) {
-	if !slices.Contains(s.plugins, viteenv.Plugin) {
-		return viteenv.Env{}, nil
-	}
 	// Read before the files are looked at: a change after that moves it.
 	watched, changes := s.envWatched.Load(), s.envChanges.Load()
 	s.envMu.Lock()
@@ -822,7 +818,7 @@ func (s *server) env() (viteenv.Env, error) {
 	s.envMu.Lock()
 	defer s.envMu.Unlock()
 	if !s.envReady || s.envStamps != stamps {
-		env, err := viteenv.New(s.plugins, s.dir, "development")
+		env, err := viteenv.New(s.dir, "development")
 		if err != nil {
 			return viteenv.Env{}, err
 		}

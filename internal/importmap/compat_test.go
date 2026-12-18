@@ -274,18 +274,43 @@ func TestMake_NeedPlugins_LinkedSheet(t *testing.T) {
 	assert.ErrorContains(t, err, "tailwind       src/style.css uses Tailwind")
 }
 
-func TestMake_NeedPlugins_ViteEnv(t *testing.T) {
+// import.meta.env needs no plugin since 0.6.1, and the plugin's name of 0.6.0
+// is taken still, which PluginWarnings says to take out.
+func TestMake_ViteEnvBuiltIn(t *testing.T) {
 	app, pkgDir := t.TempDir(), t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(app, "src"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(app, "index.html"), []byte(`<script type="module" src="/src/main.tsx"></script>`), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(app, "src", "main.tsx"), []byte(`const api: string = import.meta.env.VITE_API; console.log(api);`), 0o644))
 	c := jsx.Compiler{ImportSource: "react"}
+	tests := map[string][]string{
+		"no plugin":                   nil,
+		"the plugin's name, of 0.6.0": {viteenv.Plugin},
+	}
+	for name, plugins := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil, plugins)
 
-	_, err := Make(t.Context(), c, c, app, pkgDir, nil, nil, nil)
-	assert.ErrorContains(t, err, "vite-env       src/main.tsx reads import.meta.env, to read import.meta.env as Vite defines it")
+			assert.NoError(t, err)
+		})
+	}
+}
 
-	_, err = Make(t.Context(), c, c, app, pkgDir, nil, nil, []string{viteenv.Plugin})
-	assert.NoError(t, err)
+func TestPluginWarnings(t *testing.T) {
+	tests := map[string]struct {
+		plugins []string
+		want    []string
+	}{
+		"none": {plugins: []string{"react", "tailwind"}},
+		"retired": {plugins: []string{"react", "vite-env", "vite-glob"}, want: []string{
+			`udone.plugins: udone does what the vite-env plugin did with no plugin since 0.6.1 (a module reads import.meta.env as Vite defines it); take "vite-env" out of it`,
+			`udone.plugins: udone does what the vite-glob plugin did with no plugin since 0.6.1 (a module calls import.meta.glob as Vite defines it); take "vite-glob" out of it`,
+		}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, PluginWarnings(tt.plugins))
+		})
+	}
 }
 
 // An asset needs no plugin, though esbuild has no loader for it.

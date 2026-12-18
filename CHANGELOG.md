@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `import.meta.env` and `import.meta.glob` as Vite defines them are built in: every app has what the `vite-env` and `vite-glob` plugins gave, with no plugin. Naming either in `udone.plugins` is a warning that says to take it out, not an error, so an app of 0.6.0 keeps working.
 - `udone tidy` turns on the `tailwind` plugin when a style sheet of the app imports Tailwind, and adds `tailwindcss` 4 to `devDependencies` unless declared, printing `turned on the tailwind plugin`: writing `@import "tailwindcss";` and running `tidy` is all it takes. It stopped there before, naming the plugin and the package to add by hand.
 - `udone new` names the other templates after it writes an app, as `other templates: -template lit, preact, solid or vanilla`, and with no directory lists them, each with what it is. In a directory that holds an app already it still writes nothing, and says what to do instead: for a `vite.config.*`, the guide to moving from Vite; for a `package.json`, `udone tidy`.
 

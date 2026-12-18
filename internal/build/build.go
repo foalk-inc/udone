@@ -25,7 +25,6 @@ import (
 	"github.com/foalk-inc/udone/internal/reach"
 	"github.com/foalk-inc/udone/internal/tailwind"
 	"github.com/foalk-inc/udone/internal/viteenv"
-	"github.com/foalk-inc/udone/internal/viteglob"
 	"github.com/tdewolff/parse/v2"
 	htmllex "github.com/tdewolff/parse/v2/html"
 )
@@ -112,8 +111,8 @@ func Build(ctx context.Context, c compiler, styles styleCompiler, appDir, outDir
 	// fails: then the walk's error comes first, as it would without the
 	// bundle, and nothing is written before the record is checked.
 	files := compat.NewResolver(appDir) // the bundle's, the walk's and the copy's
-	viteEnv, envErr := viteenv.New(plugins, appDir, "production")
-	env := rewriter{env: viteEnv, glob: viteglob.New(plugins), app: os.DirFS(appDir)}
+	viteEnv, envErr := viteenv.New(appDir, "production")
+	env := rewriter{env: viteEnv, app: os.DirFS(appDir)}
 	var scripts *bundled
 	bundleErr := envErr
 	if envErr == nil {

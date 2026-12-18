@@ -42,7 +42,7 @@ console.log(posts, logos, pages);`,
 		return out, err
 	}
 
-	t.Run("with the plugin", func(t *testing.T) {
+	t.Run("with the plugin's name, of 0.6.0", func(t *testing.T) {
 		out, err := run(t, []string{viteglob.Plugin})
 
 		require.NoError(t, err)
@@ -57,9 +57,11 @@ console.log(posts, logos, pages);`,
 		assert.True(t, os.IsNotExist(err), "the ?raw text is in the module, so its file is not written")
 	})
 
-	t.Run("without it", func(t *testing.T) {
-		_, err := run(t, nil)
+	t.Run("without it, as since 0.6.1", func(t *testing.T) {
+		out, err := run(t, nil)
 
-		assert.ErrorContains(t, err, `src/main.tsx calls import.meta.glob, which a browser does not have: add "vite-glob"`)
+		require.NoError(t, err)
+		_, main := readHashed(t, out, "src/main.js")
+		assert.Contains(t, main, "# A post")
 	})
 }

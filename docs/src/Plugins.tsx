@@ -130,6 +130,10 @@ export default function Plugins() {
       </p>
 
       <h2>vite-env</h2>
+      <p data-since="0.6.1">
+        Built in from 0.6.1: every app has it, and the name in <code>udone.plugins</code> only
+        warns, to be taken out.
+      </p>
       <p>
         Gives your modules <code>import.meta.env</code> as Vite defines it: the{" "}
         <code>VITE_</code> variables from <code>.env</code>, <code>.env.local</code>,{" "}
@@ -141,10 +145,15 @@ export default function Plugins() {
       <p>
         The values end up in code anyone can read: put no secret in them.{" "}
         <code>build</code> warns of a name with no value; <code>${"{NAME}"}</code> is not
-        expanded. Without the plugin, reading <code>import.meta.env</code> is an error.
+        expanded. Before 0.6.1, reading <code>import.meta.env</code> without the plugin is an
+        error.
       </p>
 
       <h2 data-since="0.5.1">vite-glob</h2>
+      <p data-since="0.6.1">
+        Built in from 0.6.1: every app has it, and the name in <code>udone.plugins</code> only
+        warns, to be taken out.
+      </p>
       <p data-since="0.5.1">
         Gives your modules <code>import.meta.glob</code> as Vite defines it, in its eager form: an
         object of the files a pattern matches, keyed by path. Each is the file's module, its text
@@ -168,7 +177,8 @@ export default function Plugins() {
         <code>build</code> writes with a hashed name. <code>dev</code> watches what the patterns
         match, wherever it is in the app, and reloads the page when a file changes, comes or goes.
         Only <code>eager: true</code> is taken for now, and the queries <code>?raw</code> and{" "}
-        <code>?url</code>. Without the plugin, calling <code>import.meta.glob</code> is an error.
+        <code>?url</code>. Before 0.6.1, calling <code>import.meta.glob</code> without the plugin
+        is an error.
       </p>
       <p data-since="0.5.1">
         Media a CMS writes, which Markdown names by a fixed URL such as{" "}

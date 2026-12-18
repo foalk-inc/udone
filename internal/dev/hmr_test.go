@@ -152,8 +152,8 @@ func TestServer_Watch_EnvFile(t *testing.T) {
 		plugins []string
 		want    string
 	}{
-		"with vite-env": {plugins: []string{viteenv.Plugin}, want: "reload"},
-		"without":       {want: ""},
+		"with the vite-env plugin's name, of 0.6.0": {plugins: []string{viteenv.Plugin}, want: "reload"},
+		"without it, as since 0.6.1":                {want: "reload"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
