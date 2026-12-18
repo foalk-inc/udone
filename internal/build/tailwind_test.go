@@ -56,5 +56,5 @@ func TestBuild_TailwindWithoutThePlugin(t *testing.T) {
 
 	err := build(t, ctx, wasmtest.Helper(t).Production(), nil, app, filepath.Join(app, "dist"), importmap.LockID([]byte(testLock)), nil)
 
-	assert.ErrorContains(t, err, `add "tailwind" to udone.plugins`)
+	assert.ErrorContains(t, err, `run udone tidy, which turns on the "tailwind" plugin`)
 }

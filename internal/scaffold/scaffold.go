@@ -32,8 +32,23 @@ func Templates() []string {
 	return names
 }
 
+// descriptions say what each template is, for udone new's usage.
+var descriptions = map[string]string{
+	"react":   "React 19, with Fast Refresh (the default)",
+	"preact":  "Preact",
+	"solid":   "Solid 2",
+	"lit":     "Lit web components",
+	"vanilla": "TypeScript and no framework",
+}
+
+// Describe is what the template named name is.
+func Describe(name string) string {
+	return descriptions[name]
+}
+
 // Write writes the template named name into dir, which must be missing or
-// empty, so that nothing of the user's is ever overwritten.
+// empty, so that nothing of the user's is ever overwritten. Of a directory
+// that holds an app already, the error says what to do instead.
 func Write(dir, name string) error {
 	if !slices.Contains(Templates(), name) {
 		return fmt.Errorf("unknown template %q; the templates are: %s", name, strings.Join(Templates(), ", "))
@@ -43,6 +58,16 @@ func Write(dir, name string) error {
 		return err
 	}
 	if len(entries) > 0 {
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "vite.config.") {
+				return fmt.Errorf("%s is not empty\n  it has %s: to move a Vite app, see https://docs.udone.dev/from-vite", dir, e.Name())
+			}
+		}
+		for _, e := range entries {
+			if e.Name() == "package.json" {
+				return fmt.Errorf("%s is not empty\n  it has package.json: to use udone there, run udone tidy %s", dir, dir)
+			}
+		}
 		return fmt.Errorf("%s is not empty", dir)
 	}
 	root, err := fs.Sub(templates, "templates/"+name)

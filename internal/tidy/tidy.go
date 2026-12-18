@@ -20,6 +20,7 @@ import (
 	"github.com/foalk-inc/udone/internal/importmap"
 	"github.com/foalk-inc/udone/internal/localpkg"
 	"github.com/foalk-inc/udone/internal/npm"
+	"github.com/foalk-inc/udone/internal/tailwind"
 )
 
 type compiler interface {
@@ -36,7 +37,11 @@ type Result struct {
 	Lock     []byte   // the lock to install it from
 	Added    []string // "name@range"
 	Removed  []string // names
+	TurnedOn []string // plugins
 }
+
+// tailwindPackage is what the tailwind plugin runs, of the version declared.
+const tailwindPackage = "tailwindcss"
 
 // Rejects what only looks like a package, such as "@/x", which is src/x, and
 // the alias "~/x".
@@ -49,8 +54,9 @@ var npmName = regexp.MustCompile(`^(@[a-z0-9-][a-z0-9._-]*/)?[a-z0-9-][A-Za-z0-9
 // range is "jsr:". devDependencies are left alone, and so are local packages,
 // which only the app's author can declare. What only tests import is not
 // added, as the tool that runs them may find it elsewhere, but a dependency a
-// test still mentions is kept. content and lock are package.json and js.lock
-// as they are.
+// test still mentions is kept. A style sheet that uses Tailwind turns on the
+// tailwind plugin, and adds tailwindcss 4 to devDependencies unless declared.
+// content and lock are package.json and js.lock as they are.
 func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, lock []byte) (Result, error) {
 	unchanged := Result{Manifest: content, Lock: lock}
 	m, err := npm.ParseManifest(content)
@@ -61,6 +67,16 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 	if err != nil {
 		return Result{}, err
 	}
+	sheets, err := tailwind.Sheets(os.DirFS(appDir))
+	if err != nil {
+		return Result{}, err
+	}
+	var turnedOn []string
+	if len(sheets) > 0 && !slices.Contains(m.Udone.Plugins, tailwind.Plugin) {
+		turnedOn = append(turnedOn, tailwind.Plugin)
+		m.Udone.Plugins = append(m.Udone.Plugins, tailwind.Plugin)
+	}
+	addTailwind := len(sheets) > 0 && !m.Declares(tailwindPackage)
 	walked := &importmap.App{}
 	if len(files) > 0 {
 		walked, err = importmap.WalkApp(ctx, c, compat.NewResolver(appDir), files)
@@ -129,11 +145,15 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 			added = append(added, name)
 		}
 	}
-	if len(added) == 0 && len(result.Removed) == 0 {
+	if len(added) == 0 && len(result.Removed) == 0 && len(turnedOn) == 0 && !addTailwind {
 		return unchanged, nil
 	}
+	set := map[string]any{"dependencies": deps}
+	if len(turnedOn) > 0 {
+		set["udone.plugins"] = turnedOn
+	}
 
-	if len(added) > 0 {
+	if len(added) > 0 || addTailwind {
 		// The resolver prefers a version the lock already holds, so "*" keeps it.
 		updated := m
 		updated.Dependencies = maps.Clone(deps)
@@ -141,6 +161,13 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 			if updated.Dependencies[name], err = wanted(locals, name); err != nil {
 				return Result{}, err
 			}
+		}
+		if addTailwind {
+			updated.DevDependencies = maps.Clone(m.DevDependencies)
+			if updated.DevDependencies == nil {
+				updated.DevDependencies = map[string]string{}
+			}
+			updated.DevDependencies[tailwindPackage] = "^4" // the plugin compiles Tailwind 4
 		}
 		packages, resolved, err := r.Resolve(ctx, updated.Reqs(), lock, false)
 		if err != nil {
@@ -161,12 +188,22 @@ func Tidy(ctx context.Context, c compiler, r resolver, appDir string, content, l
 			deps[name] = declared + version
 			result.Added = append(result.Added, name+"@"+declared+version)
 		}
+		if addTailwind {
+			version, ok := versions[tailwindPackage]
+			if !ok {
+				return Result{}, fmt.Errorf("%s: no version resolved", tailwindPackage)
+			}
+			updated.DevDependencies[tailwindPackage] = "^" + version
+			set["devDependencies"] = updated.DevDependencies
+			result.Added = append(result.Added, tailwindPackage+"@^"+version)
+		}
 	}
 
-	result.Manifest, err = withDependencies(content, deps)
+	result.Manifest, err = withFields(content, set)
 	if err != nil {
 		return Result{}, err
 	}
+	result.TurnedOn = turnedOn
 	return result, nil
 }
 
@@ -295,40 +332,103 @@ func mentions(text, name string) bool {
 	return false
 }
 
-// withDependencies replaces "dependencies", keeping the other fields, their order
-// and the line endings.
-func withDependencies(content []byte, deps map[string]string) ([]byte, error) {
+// withFields sets fields of package.json, keeping the others, their order
+// and the line endings: "dependencies" and "devDependencies" to a map, which
+// is written sorted, as npm writes it, and "udone.plugins" to plugins added
+// after the ones it names.
+func withFields(content []byte, set map[string]any) ([]byte, error) {
+	keys, fields, err := objectFields(content)
+	if err != nil {
+		return nil, fmt.Errorf("package.json: %w", err)
+	}
+	for _, key := range []string{"dependencies", "devDependencies"} {
+		value, ok := set[key]
+		if !ok {
+			continue
+		}
+		if _, ok := fields[key]; !ok {
+			keys = append(keys, key)
+		}
+		if fields[key], err = encodeJSON(value); err != nil {
+			return nil, err
+		}
+	}
+	if added, ok := set["udone.plugins"].([]string); ok {
+		udone := json.RawMessage("{}")
+		if raw, ok := fields["udone"]; ok {
+			udone = raw
+		} else {
+			keys = append(keys, "udone")
+		}
+		if fields["udone"], err = withPlugins(udone, added); err != nil {
+			return nil, err
+		}
+	}
+	compact, err := encodeObject(keys, fields)
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	if err := json.Indent(&out, compact, "", "  "); err != nil {
+		return nil, err
+	}
+	out.WriteByte('\n')
+	if bytes.Contains(content, []byte("\r\n")) {
+		return bytes.ReplaceAll(out.Bytes(), []byte("\n"), []byte("\r\n")), nil
+	}
+	return out.Bytes(), nil
+}
+
+// withPlugins is the "udone" object udone, with added after the plugins it
+// names.
+func withPlugins(udone json.RawMessage, added []string) (json.RawMessage, error) {
+	keys, fields, err := objectFields(udone)
+	if err != nil {
+		return nil, fmt.Errorf("package.json: udone: %w", err)
+	}
+	var plugins []string
+	if raw, ok := fields["plugins"]; ok {
+		if err := json.Unmarshal(raw, &plugins); err != nil {
+			return nil, fmt.Errorf("package.json: udone.plugins: %w", err)
+		}
+	} else {
+		keys = append([]string{"plugins"}, keys...)
+	}
+	if fields["plugins"], err = encodeJSON(append(plugins, added...)); err != nil {
+		return nil, err
+	}
+	return encodeObject(keys, fields)
+}
+
+// objectFields reads a JSON object's fields, and their keys in order.
+func objectFields(content []byte) ([]string, map[string]json.RawMessage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(content))
 	if _, err := decoder.Token(); err != nil { // the opening brace
-		return nil, fmt.Errorf("package.json: %w", err)
+		return nil, nil, err
 	}
 	var keys []string
 	fields := map[string]json.RawMessage{}
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
-			return nil, fmt.Errorf("package.json: %w", err)
+			return nil, nil, err
 		}
 		key, ok := token.(string)
 		if !ok {
-			return nil, fmt.Errorf("package.json: unexpected %v", token)
+			return nil, nil, fmt.Errorf("unexpected %v", token)
 		}
 		var value json.RawMessage
 		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("package.json: %w", err)
+			return nil, nil, err
 		}
 		keys = append(keys, key)
 		fields[key] = value
 	}
-	if _, ok := fields["dependencies"]; !ok {
-		keys = append(keys, "dependencies")
-	}
-	encoded, err := encodeJSON(deps) // sorted by name, as npm writes it
-	if err != nil {
-		return nil, err
-	}
-	fields["dependencies"] = encoded
+	return keys, fields, nil
+}
 
+// encodeObject is the object of fields, compact, in the order of keys.
+func encodeObject(keys []string, fields map[string]json.RawMessage) (json.RawMessage, error) {
 	var compact bytes.Buffer
 	compact.WriteByte('{')
 	for i, key := range keys {
@@ -344,15 +444,7 @@ func withDependencies(content []byte, deps map[string]string) ([]byte, error) {
 		compact.Write(fields[key])
 	}
 	compact.WriteByte('}')
-	var out bytes.Buffer
-	if err := json.Indent(&out, compact.Bytes(), "", "  "); err != nil {
-		return nil, err
-	}
-	out.WriteByte('\n')
-	if bytes.Contains(content, []byte("\r\n")) {
-		return bytes.ReplaceAll(out.Bytes(), []byte("\n"), []byte("\r\n")), nil
-	}
-	return out.Bytes(), nil
+	return compact.Bytes(), nil
 }
 
 // encodeJSON keeps "<" and ">" in version ranges readable.

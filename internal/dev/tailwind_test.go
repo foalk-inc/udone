@@ -31,7 +31,7 @@ func TestServer_Source_Tailwind(t *testing.T) {
 		"compiled":           {plugin: true, path: "/src/app.css", status: http.StatusOK, body: "/* tailwind of src/app.css */"},
 		"through an @import": {plugin: true, path: "/src/index.css", status: http.StatusOK, body: "/* tailwind of src/index.css */"},
 		"plain CSS as it is": {plugin: true, path: "/src/plain.css", status: http.StatusOK, body: "p { color: red }"},
-		"without the plugin": {path: "/src/app.css", status: http.StatusInternalServerError, body: `add "tailwind" to udone.plugins`},
+		"without the plugin": {path: "/src/app.css", status: http.StatusInternalServerError, body: `run udone tidy, which turns on the "tailwind" plugin`},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

@@ -314,3 +314,18 @@ func TestRun_EnvWithoutTailwindPin(t *testing.T) {
 
 	assert.NoError(t, err)
 }
+
+func TestOtherTemplates(t *testing.T) {
+	tests := map[string]struct {
+		chosen string
+		want   string
+	}{
+		"react":   {chosen: "react", want: "lit, preact, solid or vanilla"},
+		"vanilla": {chosen: "vanilla", want: "lit, preact, react or solid"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tt.want, otherTemplates(tt.chosen))
+		})
+	}
+}

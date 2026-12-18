@@ -227,7 +227,7 @@ func TrackedSheets(app fs.FS) (map[string]bool, error) {
 // NotEnabled is the error for a style sheet that Tailwind has to compile in an
 // app without the plugin, whose page would otherwise be silently unstyled.
 func NotEnabled(file string) error {
-	return fmt.Errorf("%s uses Tailwind; add %q to udone.plugins in package.json and run udone tidy", file, Plugin)
+	return fmt.Errorf("%s uses Tailwind; run udone tidy, which turns on the %q plugin", file, Plugin)
 }
 
 // PinFor returns the pin of the tailwindcss version that packages hold:
