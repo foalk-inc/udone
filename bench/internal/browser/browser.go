@@ -54,8 +54,18 @@ type Browser struct {
 
 	next    atomic.Int64
 	mu      sync.Mutex
-	waiting map[int64]chan json.RawMessage
+	waiting map[int64]chan reply
+	done    chan struct{} // closed when the connection is
 }
+
+// reply is the browser's answer to a call: its result, or its error.
+type reply struct {
+	result json.RawMessage
+	err    string
+}
+
+// closeTimeout bounds closing a page, which a stuck browser may never answer.
+const closeTimeout = 10 * time.Second
 
 // Launch starts the browser at the path chrome, with flags added to its own.
 func Launch(ctx context.Context, chrome string, flags ...string) (*Browser, error) {
@@ -69,13 +79,14 @@ func Launch(ctx context.Context, chrome string, flags ...string) (*Browser, erro
 	cmd := exec.Command(chrome, append(args, "about:blank")...)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 	endpoint := make(chan string, 1)
 	go func() {
+		defer close(endpoint) // with no endpoint when the browser exits first
 		buf := make([]byte, 0, 4096)
 		chunk := make([]byte, 1024)
 		for {
@@ -93,10 +104,18 @@ func Launch(ctx context.Context, chrome string, flags ...string) (*Browser, erro
 		}
 		go func() { _, _ = io.Copy(io.Discard, stderr) }() // not actionable: keeps Chrome from blocking on a full pipe
 	}()
-	b := &Browser{cmd: cmd, dir: dir, waiting: map[int64]chan json.RawMessage{}}
+	b := &Browser{cmd: cmd, dir: dir, waiting: map[int64]chan reply{}, done: make(chan struct{})}
 	var url string
 	select {
-	case url = <-endpoint:
+	case u, ok := <-endpoint:
+		if !ok {
+			b.Close()
+			return nil, errors.New("the browser exited before it started")
+		}
+		url = u
+	case <-ctx.Done():
+		b.Close()
+		return nil, ctx.Err()
 	case <-time.After(30 * time.Second):
 		b.Close()
 		return nil, errors.New("the browser did not start")
@@ -132,7 +151,9 @@ func (b *Browser) Close() {
 }
 
 // read hands each answer to the call that waits for it; events are ignored.
+// When the connection ends, it closes done for the calls still waiting.
 func (b *Browser) read() {
+	defer close(b.done)
 	for {
 		var m struct {
 			ID     int64           `json:"id"`
@@ -155,19 +176,24 @@ func (b *Browser) read() {
 			continue
 		}
 		if m.Error != nil {
-			ch <- json.RawMessage(`{"error":` + fmt.Sprintf("%q", m.Error.Message) + `}`)
+			ch <- reply{err: m.Error.Message}
 			continue
 		}
-		ch <- m.Result
+		ch <- reply{result: m.Result}
 	}
 }
 
 func (b *Browser) call(ctx context.Context, session, method string, params, result any) error {
 	id := b.next.Add(1)
-	ch := make(chan json.RawMessage, 1)
+	ch := make(chan reply, 1)
 	b.mu.Lock()
 	b.waiting[id] = ch
 	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		delete(b.waiting, id)
+		b.mu.Unlock()
+	}()
 	msg := map[string]any{"id": id, "method": method}
 	if params != nil {
 		msg["params"] = params
@@ -178,21 +204,25 @@ func (b *Browser) call(ctx context.Context, session, method string, params, resu
 	if err := wsjson.Write(ctx, b.conn, msg); err != nil {
 		return err
 	}
+	var r reply
 	select {
-	case raw := <-ch:
-		var e struct {
-			Error string `json:"error"`
+	case r = <-ch:
+	case <-b.done:
+		select {
+		case r = <-ch: // answered just before the connection ended
+		default:
+			return fmt.Errorf("%s: the browser closed the connection", method)
 		}
-		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
-			return fmt.Errorf("%s: %s", method, e.Error)
-		}
-		if result != nil {
-			return json.Unmarshal(raw, result)
-		}
-		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	if r.err != "" {
+		return fmt.Errorf("%s: %s", method, r.err)
+	}
+	if result != nil {
+		return json.Unmarshal(r.result, result)
+	}
+	return nil
 }
 
 // Network is the connection to emulate.
@@ -313,8 +343,10 @@ func (b *Browser) Open(ctx context.Context, url string) (*Page, error) {
 
 // Close closes the page and its context.
 func (p *Page) Close() {
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
 	// not actionable: the context only holds this page, and the browser ends with the run
-	_ = p.b.call(context.Background(), "", "Target.disposeBrowserContext", map[string]any{"browserContextId": p.context}, nil)
+	_ = p.b.call(ctx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": p.context}, nil)
 }
 
 // Eval evaluates the JavaScript expr in the page and returns its value as a

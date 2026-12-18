@@ -324,33 +324,53 @@ func newHandler(cfg config) http.Handler {
 	return mux
 }
 
+// gzipped compresses the bodies of next's responses for a client that takes
+// gzip. A HEAD, a range, and a response without a body, such as 304, are
+// left as they are.
 func gzipped(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Add("Vary", "Accept-Encoding")
+		if r.Method == http.MethodHead || r.Header.Get("Range") != "" || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 			next.ServeHTTP(w, r)
 			return
 		}
-		w.Header().Set("Content-Encoding", "gzip")
-		w.Header().Add("Vary", "Accept-Encoding")
-		zw := gzip.NewWriter(w)
-		defer func() { _ = zw.Close() }()
-		next.ServeHTTP(gzipWriter{ResponseWriter: w, w: zw}, r)
+		g := &gzipWriter{ResponseWriter: w}
+		next.ServeHTTP(g, r)
+		if g.zw == nil {
+			return
+		}
+		if err := g.zw.Close(); err != nil {
+			log.Printf("gzip %s: %v", r.URL.Path, err)
+		}
 	})
 }
 
+// gzipWriter compresses what is written to it once its status allows a body.
 type gzipWriter struct {
 	http.ResponseWriter
-	w io.Writer
+	zw          *gzip.Writer
+	wroteHeader bool
 }
 
-func (g gzipWriter) WriteHeader(code int) {
-	g.Header().Del("Content-Length")
+func (g *gzipWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	if code >= http.StatusOK && code != http.StatusNoContent && code != http.StatusNotModified {
+		g.Header().Del("Content-Length")
+		g.Header().Set("Content-Encoding", "gzip")
+		g.zw = gzip.NewWriter(g.ResponseWriter)
+	}
 	g.ResponseWriter.WriteHeader(code)
 }
 
-func (g gzipWriter) Write(b []byte) (int, error) {
-	g.Header().Del("Content-Length")
-	return g.w.Write(b)
+func (g *gzipWriter) Write(b []byte) (int, error) {
+	g.WriteHeader(http.StatusOK)
+	if g.zw == nil {
+		return g.ResponseWriter.Write(b)
+	}
+	return g.zw.Write(b)
 }
 
 // ---------- CDP Client ----------
