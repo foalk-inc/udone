@@ -717,3 +717,44 @@ func TestSource_RealGit_FallbackFailsFastWithoutCredentials(t *testing.T) {
 	assert.ErrorContains(t, err, "git fallback")
 	assert.NoFileExists(t, asked)
 }
+
+func TestReleased_RealGit(t *testing.T) {
+	root := t.TempDir()
+	createBareGitRepo(t, root, "acme/greet", func(workDir string, git func(string, ...string) string) {
+		writeTestFile(t, filepath.Join(workDir, "package.json"), `{"name":"github.com/acme/greet"}`)
+		git(workDir, "add", "-A")
+		t.Setenv("GIT_COMMITTER_DATE", "2020-01-02T03:04:05Z")
+		git(workDir, "commit", "-m", "v1.0.0")
+		git(workDir, "tag", "v1.0.0")
+		// The tagger's date, not the commit's, dates an annotated tag.
+		t.Setenv("GIT_COMMITTER_DATE", "2024-05-06T07:08:09Z")
+		git(workDir, "tag", "-a", "v1.1.0", "-m", "v1.1.0")
+	})
+	srv := startGitHTTPServer(t, root)
+	src := NewSource(map[string]string{"github.com": srv.URL}, srv.Client())
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	repoURL := srv.URL + "/acme/greet.git"
+	tags, err := src.Tags(ctx, repoURL)
+	require.NoError(t, err)
+
+	tests := map[string]struct {
+		tag  string
+		want time.Time
+	}{
+		"lightweight tag: committer date": {tag: "v1.0.0", want: time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)},
+		"annotated tag: tagger date":      {tag: "v1.1.0", want: time.Date(2024, 5, 6, 7, 8, 9, 0, time.UTC)},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			ref := tags[tt.tag]
+			pack, err := src.FetchPack(ctx, repoURL, ref.RefSHA)
+			require.NoError(t, err)
+
+			got, err := Released(pack, ref.RefSHA)
+
+			require.NoError(t, err)
+			assert.True(t, tt.want.Equal(got), "got %s", got)
+		})
+	}
+}

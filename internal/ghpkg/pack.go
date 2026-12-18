@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/mod/sumdb/dirhash"
 )
@@ -68,6 +69,44 @@ func Hash(pack []byte, wantSHA, expectedCommitSHA, subdir string) (sum string, m
 		return "", nil, errors.New("packfile: no package.json at the top of the repository")
 	}
 	return sum, manifest, nil
+}
+
+// Released is when the tag naming wantSHA in pack was made, as git records
+// it: the tagger's date of an annotated tag, or the committer's of the commit
+// a lightweight tag names. Whoever made the tag set that date.
+func Released(pack []byte, wantSHA string) (time.Time, error) {
+	objs, err := parsePack(pack, defaultLimits)
+	if err != nil {
+		return time.Time{}, err
+	}
+	obj, ok := objs[wantSHA]
+	if !ok {
+		return time.Time{}, fmt.Errorf("packfile: wanted object %s missing", wantSHA)
+	}
+	field := "committer "
+	if obj.typ == objTag {
+		field = "tagger "
+	}
+	for line := range strings.SplitSeq(string(obj.data), "\n") {
+		if line == "" {
+			break // the headers end; the message follows
+		}
+		v, ok := strings.CutPrefix(line, field)
+		if !ok {
+			continue
+		}
+		// "Name <email> 1700000000 +0900"
+		fields := strings.Fields(v[strings.LastIndexByte(v, '>')+1:])
+		if len(fields) != 2 {
+			break
+		}
+		unix, err := strconv.ParseInt(fields[0], 10, 64)
+		if err != nil {
+			break
+		}
+		return time.Unix(unix, 0), nil
+	}
+	return time.Time{}, fmt.Errorf("packfile: %s %s has no %sdate", obj.typ, wantSHA, field)
 }
 
 type objType uint8
