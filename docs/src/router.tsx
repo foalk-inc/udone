@@ -9,13 +9,14 @@ function readPath(): string {
 }
 
 // createPath tracks the route. After a change it moves focus to the element
-// with mainId, so keyboard and screen reader users land on the content.
+// with mainId, so keyboard and screen reader users land on the content,
+// without scrolling the page past the header.
 export function createPath(mainId: string): Accessor<string> {
   const [path, setPath] = createSignal(readPath());
   const show = (): void => {
     setPath(readPath());
     window.scrollTo(0, 0);
-    document.getElementById(mainId)?.focus();
+    document.getElementById(mainId)?.focus({ preventScroll: true });
   };
   const onClick = (e: MouseEvent): void => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;

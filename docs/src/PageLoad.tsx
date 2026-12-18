@@ -42,7 +42,6 @@ export default function PageLoad() {
       <GroupedBarChart
         title="First content of the built counter"
         cue="Shorter is better"
-        compare={{ better: "faster", worse: "slower" }}
         series={[
           { label: "udone", tone: "udone" },
           { label: "Vite", tone: "other" },

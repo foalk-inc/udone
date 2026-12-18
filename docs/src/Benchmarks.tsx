@@ -59,10 +59,6 @@ export default function Benchmarks() {
           <span class="bench-key-range" aria-hidden="true" />
           range across runs
         </span>
-        <span class="bench-key-item">
-          <span class="chart-delta">19% faster</span>
-          difference between highlighted and comparison bars
-        </span>
       </div>
 
       <nav class="bench-jump" aria-label="Benchmarks on this page">
