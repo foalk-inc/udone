@@ -86,6 +86,7 @@ func (o *overlay) same(a, b string) bool {
 	return strings.EqualFold(a, b)
 }
 
+// memory is the content of the file at path, if it is one in memory.
 func (o *overlay) memory(path string) (string, bool) {
 	for name, content := range o.files {
 		if o.same(name, path) {

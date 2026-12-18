@@ -52,6 +52,11 @@ export declare enum Color {
   Blue = 2,
 }
 export declare const pi: 3.14;
+/** A runner. */
+export declare class Runner<T extends () => (a: number) => void> {
+  /** takes the function */
+  constructor(fn: T, times?: number);
+}
 export { type Value as Renamed } from "dep";
 export declare namespace Util {
   /** hi there */
@@ -93,6 +98,9 @@ type Pair<T> = [T, T]
   A generic pair.
 
 type Renamed = { n: number; }
+
+class Runner<T extends () => (a: number) => void>
+  A runner.
 
 interface Shape
   A shape.
@@ -164,6 +172,15 @@ const pi: 3.14
     gets
   static count: number
     A static.
+`,
+		},
+		"a class whose type parameter has arrows": {
+			pkg:    "kit",
+			symbol: "Runner",
+			want: `class Runner<T extends () => (a: number) => void>
+  A runner.
+  constructor(fn: T, times?: number)
+    takes the function
 `,
 		},
 		"a member": {
