@@ -16,6 +16,8 @@ const (
 	PreactPlugin = "preact"
 	ReactPlugin  = "react"
 	SolidPlugin  = "solid"
+	// VuePlugin compiles .vue files with vize. PROTOTYPE: see VUE-PROTOTYPE.md.
+	VuePlugin = "vue"
 )
 
 // runtimePlugin is a runtime plugin, with the imports that show an app is
@@ -33,6 +35,7 @@ var runtimes = []runtimePlugin{
 	{PreactPlugin, regexp.MustCompile(`^preact(/|$)`)},
 	{ReactPlugin, regexp.MustCompile(`^react(-dom)?(/|$)`)},
 	{SolidPlugin, regexp.MustCompile(`^(solid-js|@solidjs/web)(/|$)`)},
+	{VuePlugin, regexp.MustCompile(`^vue(/|$)`)},
 }
 
 // onRuntime are the plugins that work only on top of one runtime.
@@ -80,11 +83,11 @@ func JSXImportSource(runtime string) string {
 }
 
 // RendersInPlace reports whether the render of runtime draws in place of
-// what its element holds, as React's and Preact's do. Solid's adds to it, as
-// may any other: a page prerendered for it needs what was written removed
-// once the app has drawn.
+// what its element holds, as React's, Preact's and Vue's mount do. Solid's
+// adds to it, as may any other: a page prerendered for it needs what was
+// written removed once the app has drawn.
 func RendersInPlace(runtime string) bool {
-	return runtime == ReactPlugin || runtime == PreactPlugin
+	return runtime == ReactPlugin || runtime == PreactPlugin || runtime == VuePlugin
 }
 
 // RuntimeOf is the runtime plugin that an import or a dependency named

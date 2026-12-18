@@ -1,0 +1,19 @@
+[package]
+name = "vizewasi"
+# The differential driver: one .vue per run, args <file> <dev|prod|ssr> [full|map|raw].
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+vize_atelier_sfc = { version = "=0.918.0", default-features = false }
+vize_atelier_core = { version = "=0.918.0", default-features = false }
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = 3
+
+[workspace]

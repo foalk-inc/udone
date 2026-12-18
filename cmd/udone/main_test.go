@@ -35,6 +35,8 @@ func TestCompilerFor(t *testing.T) {
 		"react, production": {plugins: []string{"react"}, production: true, want: jsx.Compiler{ImportSource: "react", Production: true}},
 		"preact":            {plugins: []string{"preact", "preact-compat"}, want: jsx.Compiler{ImportSource: "preact"}},
 		"hono":              {plugins: []string{"hono"}, want: jsx.Compiler{ImportSource: "hono/jsx/dom"}},
+		"vue":               {plugins: []string{"vue"}, want: vueCompilerSet{sfc: h, rest: jsx.Compiler{}}},
+		"vue, production":   {plugins: []string{"vue"}, production: true, want: vueCompilerSet{sfc: h.Production(), rest: jsx.Compiler{Production: true}}},
 		"none":              {want: jsx.Compiler{}},
 		"none, production":  {production: true, want: jsx.Compiler{Production: true}},
 		"declared, not a plugin": {
@@ -54,7 +56,7 @@ func TestCompilerFor(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m := npm.Manifest{Dependencies: tt.deps}
 			m.Udone.Plugins = tt.plugins
-			got, err := compilerFor(m, h, tt.production)
+			got, err := compilerFor(m, h, h, tt.production)
 
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, err, tt.wantErr)

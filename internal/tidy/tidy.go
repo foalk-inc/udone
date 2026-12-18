@@ -169,7 +169,7 @@ func sources(appDir string) (files []string, text string, err error) {
 			return err
 		}
 		switch filepath.Ext(name) {
-		case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".css":
+		case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".css", ".vue":
 		default:
 			return nil
 		}

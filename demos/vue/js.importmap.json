@@ -1,0 +1,45 @@
+{
+  "lock": "799856455c33fd41",
+  "plugins": [
+    "vue"
+  ],
+  "imports": {
+    "@vue/reactivity": "@vue/reactivity@3.5.47/dist/reactivity.esm-bundler.js",
+    "@vue/runtime-core": "@vue/runtime-core@3.5.47/dist/runtime-core.esm-bundler.js",
+    "@vue/runtime-dom": "@vue/runtime-dom@3.5.47/dist/runtime-dom.esm-bundler.js",
+    "@vue/shared": "@vue/shared@3.5.47/dist/shared.esm-bundler.js",
+    "vue": "vue@3.5.47/dist/vue.runtime.esm-bundler.js"
+  },
+  "integrity": {
+    "@vue/reactivity@3.5.47/dist/reactivity.esm-bundler.js": "sha384-4ksvnVOqDH8LUconEcByHRSiw3IgT1+XNlwF4ZrAEKpzBKqWO+E+/2jvYOUb2l4f",
+    "@vue/runtime-core@3.5.47/dist/runtime-core.esm-bundler.js": "sha384-xKXMOWXRIAVDXGpyHc6DewIuRzrPKisgJm87icTK/xHtJyyj3LrCUOe391F8GiqC",
+    "@vue/runtime-dom@3.5.47/dist/runtime-dom.esm-bundler.js": "sha384-vx49ySZVTXW6sAvBRSwm+FxF6TeBMs69vYt3co+xgAG7vrgBVdHCxUg8hFqGkiCx",
+    "@vue/shared@3.5.47/dist/shared.esm-bundler.js": "sha384-iHcLrl8+e5HiUEeeYy4l+wp0WpmQrKJnanMDA/nKojGcnCGQ7f/0KMGD3Dgel1qE",
+    "vue@3.5.47/dist/vue.runtime.esm-bundler.js": "sha384-tSLDrwYZQ4YKpsImr2xaIwCCt01zZHqgE32GKVOrBX5/46IicMu8ipXcSLOoAfUD"
+  },
+  "process": true,
+  "production": {
+    "imports": {
+      "@vue/reactivity": "@vue/reactivity@3.5.47/dist/reactivity.esm-bundler.js",
+      "@vue/runtime-core": "@vue/runtime-core@3.5.47/dist/runtime-core.esm-bundler.js",
+      "@vue/runtime-dom": "@vue/runtime-dom@3.5.47/dist/runtime-dom.esm-bundler.js",
+      "@vue/shared": "@vue/shared@3.5.47/dist/shared.esm-bundler.js",
+      "vue": "vue@3.5.47/dist/vue.runtime.esm-bundler.js"
+    },
+    "integrity": {
+      "@vue/reactivity@3.5.47/dist/reactivity.esm-bundler.js": "sha384-4ksvnVOqDH8LUconEcByHRSiw3IgT1+XNlwF4ZrAEKpzBKqWO+E+/2jvYOUb2l4f",
+      "@vue/runtime-core@3.5.47/dist/runtime-core.esm-bundler.js": "sha384-xKXMOWXRIAVDXGpyHc6DewIuRzrPKisgJm87icTK/xHtJyyj3LrCUOe391F8GiqC",
+      "@vue/runtime-dom@3.5.47/dist/runtime-dom.esm-bundler.js": "sha384-vx49ySZVTXW6sAvBRSwm+FxF6TeBMs69vYt3co+xgAG7vrgBVdHCxUg8hFqGkiCx",
+      "@vue/shared@3.5.47/dist/shared.esm-bundler.js": "sha384-iHcLrl8+e5HiUEeeYy4l+wp0WpmQrKJnanMDA/nKojGcnCGQ7f/0KMGD3Dgel1qE",
+      "vue@3.5.47/dist/vue.runtime.esm-bundler.js": "sha384-tSLDrwYZQ4YKpsImr2xaIwCCt01zZHqgE32GKVOrBX5/46IicMu8ipXcSLOoAfUD"
+    },
+    "process": true,
+    "preload": [
+      "@vue/reactivity@3.5.47/dist/reactivity.esm-bundler.js",
+      "@vue/runtime-core@3.5.47/dist/runtime-core.esm-bundler.js",
+      "@vue/runtime-dom@3.5.47/dist/runtime-dom.esm-bundler.js",
+      "@vue/shared@3.5.47/dist/shared.esm-bundler.js",
+      "vue@3.5.47/dist/vue.runtime.esm-bundler.js"
+    ]
+  }
+}

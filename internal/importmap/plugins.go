@@ -23,6 +23,7 @@ var builtIn = []builtInPlugin{
 	{ReactRefreshPlugin, "keep React components' state across edits in dev"},
 	{SolidPlugin, "compile JSX with Solid's compiler (a runtime)"},
 	{tailwind.Plugin, "compile Tailwind CSS 4"},
+	{VuePlugin, "compile .vue files with vize (a runtime; prototype)"},
 	{viteenv.Plugin, "read import.meta.env as Vite defines it: the VITE_ variables of .env files, MODE, DEV and PROD"},
 }
 

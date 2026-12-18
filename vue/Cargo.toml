@@ -1,0 +1,23 @@
+[package]
+name = "udone-vue"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# A wasm of its own, apart from udone-solid: both embed oxc, and one module
+# with both compiles in 5.5 s where Solid's alone takes 1.7 s. Build it with
+#   cargo +1.100 build --release --target wasm32-wasip1 --manifest-path vue/Cargo.toml --target-dir target
+# PROTOTYPE: see VUE-PROTOTYPE.md.
+
+[dependencies]
+# vize is alpha and its Rust API changes between releases: pinned exactly.
+vize_atelier_sfc = { version = "=0.918.0", default-features = false }
+serde_json = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = 3
+
+[workspace]

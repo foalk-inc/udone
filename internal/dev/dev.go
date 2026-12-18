@@ -577,7 +577,7 @@ func (s *server) source(w http.ResponseWriter, r *http.Request) {
 	}
 	code, err := string(source), nil
 	if !plain {
-		code, err = s.c.Compile(r.Context(), path.Base(name), source)
+		code, err = s.c.Compile(r.Context(), importmap.CompileName(name), source)
 	}
 	if err == nil {
 		code, err = s.module(name, code)

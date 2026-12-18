@@ -371,7 +371,7 @@ func appModules(ctx context.Context, c compiler, loads bool, env viteenv.Env, ap
 				// Neither the env nor ownURL rewrites it.
 				loader = jsx.Loader(args.Path)
 			default:
-				code, err = c.Compile(ctx, filepath.Base(args.Path), source)
+				code, err = c.Compile(ctx, importmap.CompileName(filepath.ToSlash(rel)), source)
 			}
 			compiled := code
 			if err == nil {

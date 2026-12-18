@@ -199,7 +199,7 @@ func (s *server) change(ctx context.Context, name string) (m message, code strin
 		if err != nil {
 			return message{Type: "reload"}, "", false
 		}
-		code, err = s.c.Compile(ctx, path.Base(name), source)
+		code, err = s.c.Compile(ctx, importmap.CompileName(name), source)
 		if err == nil {
 			// For its errors, which the page then shows.
 			_, err = s.module(name, code)

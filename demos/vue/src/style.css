@@ -1,0 +1,10 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color-scheme: light dark;
+}
+
+button {
+  font: inherit;
+  padding: 0.5em 1em;
+  border-radius: 0.5em;
+}

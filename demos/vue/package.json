@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "udone": {
+    "plugins": [
+      "vue"
+    ]
+  },
+  "dependencies": {
+    "vue": "^3.5.0"
+  }
+}

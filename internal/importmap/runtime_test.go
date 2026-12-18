@@ -17,6 +17,7 @@ func TestRuntime(t *testing.T) {
 		"preact with preact-compat":     {plugins: []string{"preact", "preact-compat"}, want: PreactPlugin},
 		"solid":                         {plugins: []string{"solid"}, want: SolidPlugin},
 		"hono":                          {plugins: []string{"hono"}, want: HonoPlugin},
+		"vue":                           {plugins: []string{"vue"}, want: VuePlugin},
 		"two runtimes":                  {plugins: []string{"react", "solid"}, wantErr: "more than one runtime: react, solid"},
 		"react-refresh without runtime": {plugins: []string{"react-refresh"}, wantErr: `the react-refresh plugin works on the react runtime`},
 		"react-refresh on preact":       {plugins: []string{"preact", "react-refresh"}, wantErr: `the react-refresh plugin works on the react runtime`},
@@ -64,11 +65,24 @@ func TestRendersInPlace(t *testing.T) {
 		PreactPlugin: true,
 		SolidPlugin:  false,
 		HonoPlugin:   false,
+		VuePlugin:    true,
 		"":           false,
 	}
 	for runtime, want := range tests {
 		t.Run(runtime, func(t *testing.T) {
 			assert.Equal(t, want, RendersInPlace(runtime))
+		})
+	}
+}
+
+func TestCompileName(t *testing.T) {
+	tests := map[string]string{
+		"src/main.tsx":             "main.tsx",
+		"src/components/Hello.vue": "src/components/Hello.vue",
+	}
+	for rel, want := range tests {
+		t.Run(rel, func(t *testing.T) {
+			assert.Equal(t, want, CompileName(rel))
 		})
 	}
 }

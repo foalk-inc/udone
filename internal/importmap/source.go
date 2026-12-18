@@ -19,7 +19,7 @@ import (
 // compiledExts are the extensions of app files that are compiled. A plain .js
 // is served and built as it is. Every import names its file with the
 // extension, so these are never guessed.
-var compiledExts = []string{".tsx", ".ts", ".jsx"}
+var compiledExts = []string{".tsx", ".ts", ".jsx", ".vue"}
 
 // compiledFilter matches the files that are compiled, as an esbuild filter.
 var compiledFilter = `\.(` + strings.ReplaceAll(strings.Join(compiledExts, "|"), ".", "") + `)$`
@@ -27,6 +27,16 @@ var compiledFilter = `\.(` + strings.ReplaceAll(strings.Join(compiledExts, "|"),
 // Compiled reports whether a file with this extension is compiled, and so is
 // built as a .js file.
 func Compiled(ext string) bool { return slices.Contains(compiledExts, ext) }
+
+// CompileName is the name a compiler is given for the app file at the slash
+// path rel: its base name, but for a Vue component its path, whose hash names
+// its scoped styles and its hot updates. PROTOTYPE: see VUE-PROTOTYPE.md.
+func CompileName(rel string) string {
+	if path.Ext(rel) == ".vue" {
+		return rel
+	}
+	return path.Base(rel)
+}
 
 // Entries lists the modules index.html loads itself: the src of its module
 // scripts (PageEntries), on disk. The app's imports are followed

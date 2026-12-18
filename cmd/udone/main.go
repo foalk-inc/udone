@@ -144,6 +144,8 @@ Environment:
   UDONELS        the udonels that check and dev run, in place of udone's
   UDONE_WASM     a udone-solid.wasm to use in place of the built-in one,
                  for developing udone
+  UDONE_VUE_WASM a udone-vue.wasm to use in place of the built-in one
+                 (prototype)
 
 DIR is the app, the current directory by default. Flags come before it.
 Run "udone <command> -h" for a command's own flags. Docs: https://docs.udone.dev
@@ -455,6 +457,19 @@ func solidCompiler(path string) ([]byte, error) {
 	return binary, err
 }
 
+// vueCompiler is the WASM at path, UDONE_VUE_WASM's, or else the one built
+// in. PROTOTYPE: see VUE-PROTOTYPE.md.
+func vueCompiler(path string) ([]byte, error) {
+	if path != "" {
+		return os.ReadFile(path)
+	}
+	binary, err := embedded.ReadFile("embed/udone-vue.wasm")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, errors.New("this udone was built without udone-vue.wasm: set UDONE_VUE_WASM")
+	}
+	return binary, err
+}
+
 func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 	if cfg.command == "build" && os.Getenv("GOGC") == "" {
 		// A build allocates its way through esbuild's parses and exits: a
@@ -552,13 +567,23 @@ func run(ctx context.Context, cfg config, log *slog.Logger) (err error) {
 		return fmt.Errorf("package.json: solid-js is %q, Solid 1: udone compiles Solid 2 only, with Solid's own 2.0 compiler, whose code needs Solid 2's runtime; move the app to solid-js 2 and @solidjs/web first (https://docs.udone.dev/from-vite)", r)
 	}
 	jsxSource := importmap.JSXImportSource(runtime) // for the types
-	var development, production compiler
-	if cfg.command != "env" && cfg.command != "check" {
-		development, err = compilerFor(declared, h, false)
+	// Vue's compiler is a module of its own, loaded only for a Vue app.
+	var vue *wasm.Helper
+	if runtime == importmap.VuePlugin && cfg.command != "env" && cfg.command != "check" {
+		binary, err := vueCompiler(os.Getenv("UDONE_VUE_WASM"))
 		if err != nil {
 			return err
 		}
-		production, err = compilerFor(declared, h, true)
+		vue = wasm.New(ctx, binary, filepath.Join(cacheDir, "wazero"), log)
+		defer func() { err = errors.Join(err, vue.Close(context.WithoutCancel(ctx))) }()
+	}
+	var development, production compiler
+	if cfg.command != "env" && cfg.command != "check" {
+		development, err = compilerFor(declared, h, vue, false)
+		if err != nil {
+			return err
+		}
+		production, err = compilerFor(declared, h, vue, true)
 		if err != nil {
 			return err
 		}
@@ -980,23 +1005,43 @@ type compiler interface {
 // compilerFor picks the TSX compiler for the runtime plugin of m, for
 // production or development. With none, TSX only loses its types. With the
 // react-refresh plugin the development compiler registers components for Fast
-// Refresh.
-func compilerFor(m npm.Manifest, h *wasm.Helper, production bool) (compiler, error) {
+// Refresh. With the vue plugin, vue compiles the .vue files.
+func compilerFor(m npm.Manifest, h, vue *wasm.Helper, production bool) (compiler, error) {
 	runtime, err := importmap.Runtime(m.Udone.Plugins)
 	if err != nil {
 		return nil, err
 	}
-	if runtime == importmap.SolidPlugin {
+	switch runtime {
+	case importmap.SolidPlugin:
 		if production {
 			return h.Production(), nil
 		}
 		return h, nil
+	case importmap.VuePlugin:
+		var sfc compiler = vue
+		if production {
+			sfc = vue.Production()
+		}
+		return vueCompilerSet{sfc: sfc, rest: jsx.Compiler{Production: production}}, nil
 	}
 	return jsx.Compiler{
 		ImportSource: importmap.JSXImportSource(runtime),
 		Production:   production,
 		Refresh:      !production && slices.Contains(m.Udone.Plugins, importmap.ReactRefreshPlugin),
 	}, nil
+}
+
+// vueCompilerSet compiles a Vue app: its .vue files with sfc, the rest, as
+// TypeScript without JSX, with rest. PROTOTYPE: see VUE-PROTOTYPE.md.
+type vueCompilerSet struct {
+	sfc, rest compiler
+}
+
+func (v vueCompilerSet) Compile(ctx context.Context, name string, source []byte) (string, error) {
+	if filepath.Ext(name) == ".vue" {
+		return v.sfc.Compile(ctx, name, source)
+	}
+	return v.rest.Compile(ctx, name, source)
 }
 
 // missingRuntime is a note, for an app with no runtime plugin that declares a

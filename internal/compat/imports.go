@@ -191,7 +191,7 @@ func HiddenAppPath(slashRel string) bool {
 }
 
 // compiledExts are the extensions of the files that are built as .js.
-var compiledExts = []string{".tsx", ".ts", ".jsx"}
+var compiledExts = []string{".tsx", ".ts", ".jsx", ".vue"}
 
 // moduleExts are the extensions of the files a browser can run, compiled or
 // not.
