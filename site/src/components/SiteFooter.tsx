@@ -1,4 +1,5 @@
-import { For } from "solid-js";
+import { For, Show } from "solid-js";
+import BrandIcon from "./BrandIcon.tsx";
 import Logo from "./Logo.tsx";
 
 const columns = [
@@ -24,7 +25,7 @@ const columns = [
       { label: "GitHub", href: "https://github.com/udone-dev/udone" },
       { label: "Discussions", href: "https://github.com/udone-dev/udone/discussions" },
       { label: "Issues", href: "https://github.com/udone-dev/udone/issues" },
-      { label: "Discord", href: "https://discord.gg/Wzc9tfnwZ6" },
+      { label: "Discord", href: "https://discord.gg/Wzc9tfnwZ6", brand: "Discord" },
     ],
   },
 ] as const;
@@ -46,7 +47,12 @@ export default function SiteFooter() {
               <For each={column.links}>
                 {(link) => (
                   <li>
-                    <a href={link.href}>{link.label}</a>
+                    <a href={link.href}>
+                      <Show when={"brand" in link ? link.brand : undefined}>
+                        {(brand) => <BrandIcon name={brand()} />}
+                      </Show>
+                      {link.label}
+                    </a>
                   </li>
                 )}
               </For>

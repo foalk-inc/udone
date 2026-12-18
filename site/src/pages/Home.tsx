@@ -265,6 +265,7 @@ export default function Home() {
             Discussions
           </ButtonLink>
           <ButtonLink variant="ghost" href="https://discord.gg/Wzc9tfnwZ6">
+            <BrandIcon name="Discord" />
             Discord
           </ButtonLink>
         </div>
