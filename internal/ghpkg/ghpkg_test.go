@@ -328,7 +328,7 @@ func TestSource_FetchPack(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, pack, gotRaw)
 
-	sum, _, err := Hash(gotSideband, wantSHA, commitSHA, "")
+	sum, _, _, err := Hash(gotSideband, wantSHA, commitSHA, "")
 	require.NoError(t, err)
 	assert.Regexp(t, `^h1:[A-Za-z0-9+/]{43}=$`, sum)
 
@@ -339,16 +339,16 @@ func TestSource_FetchPack(t *testing.T) {
 func TestHash(t *testing.T) {
 	files := map[string]string{"package.json": `{"name":"x"}`, "src/index.ts": "export const x = 1;\n"}
 	packAnnotated, wantAnn, commitAnn := buildRepoPack(t, files, true)
-	byTag, manifest, err := Hash(packAnnotated, wantAnn, commitAnn, "")
+	byTag, manifest, _, err := Hash(packAnnotated, wantAnn, commitAnn, "")
 	require.NoError(t, err)
 
 	packLight, wantLight, commitLight := buildRepoPack(t, files, false)
-	byCommit, _, err := Hash(packLight, wantLight, commitLight, "")
+	byCommit, _, _, err := Hash(packLight, wantLight, commitLight, "")
 	require.NoError(t, err)
 
 	files["src/index.ts"] = "export const x = 2;\n"
 	packChanged, wantCh, commitCh := buildRepoPack(t, files, true)
-	changed, _, err := Hash(packChanged, wantCh, commitCh, "")
+	changed, _, _, err := Hash(packChanged, wantCh, commitCh, "")
 	require.NoError(t, err)
 
 	assert.Equal(t, byTag, byCommit)
@@ -356,7 +356,7 @@ func TestHash(t *testing.T) {
 	assert.NotEqual(t, byTag, changed)
 	assert.Equal(t, `{"name":"x"}`, string(manifest))
 
-	_, _, err = Hash(packAnnotated, wantAnn, strings.Repeat("0", 40), "")
+	_, _, _, err = Hash(packAnnotated, wantAnn, strings.Repeat("0", 40), "")
 	assert.ErrorContains(t, err, "tag points to")
 }
 
@@ -381,7 +381,7 @@ func TestHash_Deltas(t *testing.T) {
 			{typ: objTree, data: treeData},
 			{typ: objCommit, data: commitData},
 		})
-		sum, manifest, err := Hash(pack, commitSHA, commitSHA, "")
+		sum, manifest, _, err := Hash(pack, commitSHA, commitSHA, "")
 		require.NoError(t, err)
 		assert.Regexp(t, `^h1:`, sum)
 		assert.Equal(t, target, manifest)
@@ -395,7 +395,7 @@ func TestHash_Deltas(t *testing.T) {
 			{typ: objTree, data: treeData},
 			{typ: objCommit, data: commitData},
 		})
-		sum, manifest, err := Hash(pack, commitSHA, commitSHA, "")
+		sum, manifest, _, err := Hash(pack, commitSHA, commitSHA, "")
 		require.NoError(t, err)
 		assert.Regexp(t, `^h1:`, sum)
 		assert.Equal(t, target, manifest)
@@ -431,7 +431,7 @@ func TestHash_UnsafePath(t *testing.T) {
 				{typ: objCommit, data: commitData},
 			})
 
-			_, _, err := Hash(pack, commitSHA, commitSHA, "")
+			_, _, _, err := Hash(pack, commitSHA, commitSHA, "")
 
 			assert.ErrorContains(t, err, "unsafe path")
 		})
@@ -854,7 +854,7 @@ func TestHash_Subdir(t *testing.T) {
 		"packages/other/index.ts":  "export const other = 2;\n",
 	}, false)
 
-	sum, manifest, err := Hash(pack, wantSHA, commitSHA, "packages/ui")
+	sum, manifest, _, err := Hash(pack, wantSHA, commitSHA, "packages/ui")
 	require.NoError(t, err)
 	assert.Contains(t, string(manifest), `"github.com/acme/mono/packages/ui"`)
 
@@ -869,9 +869,9 @@ func TestHash_Subdir(t *testing.T) {
 	_, err = os.Stat(filepath.Join(outDir, "packages"))
 	assert.ErrorIs(t, err, os.ErrNotExist)
 
-	_, _, err = Hash(pack, wantSHA, commitSHA, "packages/missing")
+	_, _, _, err = Hash(pack, wantSHA, commitSHA, "packages/missing")
 	assert.ErrorContains(t, err, `subdirectory "packages/missing" not found`)
 
-	_, _, err = Hash(pack, wantSHA, commitSHA, "../etc")
+	_, _, _, err = Hash(pack, wantSHA, commitSHA, "../etc")
 	assert.ErrorContains(t, err, `unsafe subdir`)
 }

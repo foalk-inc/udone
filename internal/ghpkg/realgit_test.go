@@ -155,7 +155,7 @@ func TestSource_RealGit_TagsAndDeltas(t *testing.T) {
 			pack, err := src.FetchPack(ctx, repoURL, ref.RefSHA)
 			require.NoError(t, err)
 
-			sum, manifest, err := Hash(pack, ref.RefSHA, ref.CommitSHA, "")
+			sum, manifest, _, err := Hash(pack, ref.RefSHA, ref.CommitSHA, "")
 			require.NoError(t, err)
 			assert.Contains(t, string(manifest), `"version":"1.1.0"`)
 
@@ -175,7 +175,7 @@ func TestSource_RealGit_TagsAndDeltas(t *testing.T) {
 			// Also verify lightweight tag fetch works with depth=1.
 			lightPack, err := src.FetchPack(ctx, repoURL, v100Commit)
 			require.NoError(t, err)
-			_, lightManifest, err := Hash(lightPack, v100Commit, v100Commit, "")
+			_, lightManifest, _, err := Hash(lightPack, v100Commit, v100Commit, "")
 			require.NoError(t, err)
 			assert.Contains(t, string(lightManifest), `"version":"1.0.0"`)
 		})
@@ -275,7 +275,7 @@ func TestSource_RealGit_Redirect(t *testing.T) {
 
 			pack, err := src.FetchPack(ctx, repoURL, commitSHA)
 			require.NoError(t, err)
-			_, manifest, err := Hash(pack, commitSHA, commitSHA, "")
+			_, manifest, _, err := Hash(pack, commitSHA, commitSHA, "")
 			require.NoError(t, err)
 			assert.Contains(t, string(manifest), `"name":"github.com/new/greet"`)
 		})
@@ -417,7 +417,7 @@ func TestSource_RealGit_MonorepoSubdir(t *testing.T) {
 
 			pack, err := src.FetchPack(ctx, repoURL, ref.RefSHA)
 			require.NoError(t, err)
-			sum, manifest, err := Hash(pack, ref.RefSHA, ref.CommitSHA, subdir)
+			sum, manifest, _, err := Hash(pack, ref.RefSHA, ref.CommitSHA, subdir)
 			require.NoError(t, err)
 			assert.Contains(t, string(manifest), uiName)
 
@@ -615,7 +615,7 @@ func TestSource_RealGit_FallbackAuth(t *testing.T) {
 
 	pack, err := src.FetchPack(ctx, repoURL, ref.RefSHA)
 	require.NoError(t, err)
-	sum, manifest, err := Hash(pack, ref.RefSHA, ref.CommitSHA, subdir)
+	sum, manifest, _, err := Hash(pack, ref.RefSHA, ref.CommitSHA, subdir)
 	require.NoError(t, err)
 	assert.Contains(t, string(manifest), pkgName)
 
@@ -678,7 +678,7 @@ func TestSource_RealGit_Fallback404InsteadOf(t *testing.T) {
 
 	pack, err := src.FetchPack(ctx, repoURL, ref.RefSHA)
 	require.NoError(t, err)
-	_, manifest, err := Hash(pack, ref.RefSHA, ref.CommitSHA, subdir)
+	_, manifest, _, err := Hash(pack, ref.RefSHA, ref.CommitSHA, subdir)
 	require.NoError(t, err)
 	assert.Contains(t, string(manifest), "github.com/acme/greet")
 }
@@ -718,7 +718,7 @@ func TestSource_RealGit_FallbackFailsFastWithoutCredentials(t *testing.T) {
 	assert.NoFileExists(t, asked)
 }
 
-func TestReleased_RealGit(t *testing.T) {
+func TestHash_Made_RealGit(t *testing.T) {
 	root := t.TempDir()
 	createBareGitRepo(t, root, "acme/greet", func(workDir string, git func(string, ...string) string) {
 		writeTestFile(t, filepath.Join(workDir, "package.json"), `{"name":"github.com/acme/greet"}`)
@@ -751,7 +751,7 @@ func TestReleased_RealGit(t *testing.T) {
 			pack, err := src.FetchPack(ctx, repoURL, ref.RefSHA)
 			require.NoError(t, err)
 
-			got, err := Released(pack, ref.RefSHA)
+			_, _, got, err := Hash(pack, ref.RefSHA, ref.CommitSHA, "")
 
 			require.NoError(t, err)
 			assert.True(t, tt.want.Equal(got), "got %s", got)

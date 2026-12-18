@@ -55,30 +55,34 @@ func Unpack(pack []byte, wantSHA, expectedCommitSHA, subdir, dir string) (string
 }
 
 // Hash verifies pack at wantSHA / expectedCommitSHA and returns the dirhash h1
-// sum of its files (within subdir when non-empty) and its package.json.
-func Hash(pack []byte, wantSHA, expectedCommitSHA, subdir string) (sum string, manifest []byte, err error) {
-	files, sum, err := readPackFiles(pack, wantSHA, expectedCommitSHA, subdir, defaultLimits)
+// sum of its files (within subdir when non-empty), its package.json, and when
+// the tag was made, as released gives it.
+func Hash(pack []byte, wantSHA, expectedCommitSHA, subdir string) (sum string, manifest []byte, made time.Time, err error) {
+	objs, err := parsePack(pack, defaultLimits)
 	if err != nil {
-		return "", nil, err
+		return "", nil, time.Time{}, err
+	}
+	files, sum, err := extractCommitFiles(objs, wantSHA, expectedCommitSHA, subdir, defaultLimits)
+	if err != nil {
+		return "", nil, time.Time{}, err
 	}
 	manifest, ok := files["package.json"]
 	if !ok {
 		if subdir != "" {
-			return "", nil, fmt.Errorf("packfile: no package.json in %s", subdir)
+			return "", nil, time.Time{}, fmt.Errorf("packfile: no package.json in %s", subdir)
 		}
-		return "", nil, errors.New("packfile: no package.json at the top of the repository")
+		return "", nil, time.Time{}, errors.New("packfile: no package.json at the top of the repository")
 	}
-	return sum, manifest, nil
+	if made, err = released(objs, wantSHA); err != nil {
+		return "", nil, time.Time{}, err
+	}
+	return sum, manifest, made, nil
 }
 
-// Released is when the tag naming wantSHA in pack was made, as git records
-// it: the tagger's date of an annotated tag, or the committer's of the commit
-// a lightweight tag names. Whoever made the tag set that date.
-func Released(pack []byte, wantSHA string) (time.Time, error) {
-	objs, err := parsePack(pack, defaultLimits)
-	if err != nil {
-		return time.Time{}, err
-	}
+// released is when the tag naming wantSHA was made, as git records it: the
+// tagger's date of an annotated tag, or the committer's of the commit a
+// lightweight tag names. Whoever made the tag set that date.
+func released(objs map[string]gitObject, wantSHA string) (time.Time, error) {
 	obj, ok := objs[wantSHA]
 	if !ok {
 		return time.Time{}, fmt.Errorf("packfile: wanted object %s missing", wantSHA)
