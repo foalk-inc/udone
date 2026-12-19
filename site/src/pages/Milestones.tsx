@@ -55,6 +55,7 @@ interface Release {
 // the top. The newest is the "you are here" mark at the start of the road; the
 // two newest are listed under it, with a link to all, and none is a stop.
 const releases: readonly [Release, ...Release[]] = [
+  { version: "0.6.1", date: "2026-12-19" },
   { version: "0.6.0", date: "2026-12-19" },
   { version: "0.5.0", date: "2026-12-18" },
   { version: "0.4.0", date: "2026-12-11" },
